@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+
+# Leo runtime data
+data/
+logs/
+*.db
+*.sqlite3
+
+# Secrets / local config overrides
+.env
+config/*.local.toml
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

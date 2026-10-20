@@ -1,0 +1,16 @@
+# Leo permission model: DENY BY DEFAULT.
+# Tools that touch the system arrive in Phase 2; this is the gate they will consult.
+# Nothing here grants network/trade access — those are separate opt-in modules.
+
+[filesystem]
+# Directories Leo may read from / write to. Empty = nothing allowed yet.
+allow_read = []
+allow_write = []
+
+[commands]
+# Allow-listed shell commands Leo may run. Empty = none allowed yet.
+allow = []
+
+[confirmation]
+# Action classes that ALWAYS require explicit user confirmation before executing.
+require_for = ["delete", "overwrite", "bulk_file_op", "run_command", "send", "trade_live"]

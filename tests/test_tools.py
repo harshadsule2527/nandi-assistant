@@ -1,0 +1,102 @@
+"""Tests for the Phase 1 tools and orchestrator tool-routing."""
+
+import os
+import tempfile
+
+from leo.config import load_config
+from leo.memory import MemoryStore
+from leo.models.mock_backend import MockBackend
+from leo.orchestrator import Orchestrator
+from leo.tools import ToolRegistry
+from leo.tools.calendar_read import CalendarReadTool, _parse_ics
+from leo.tools.file_lookup import FileLookupTool
+from leo.tools.permissions import Permissions
+from leo.scheduler import ReminderNotifier
+from leo.tools.reminders import ReminderStore, RemindersTool, _parse_due
+
+_SAMPLE_ICS = """BEGIN:VCALENDAR
+BEGIN:VEVENT
+SUMMARY:Dentist
+DTSTART:20260110T090000
+DTEND:20260110T093000
+END:VEVENT
+END:VCALENDAR
+"""
+
+
+def _orch_with_tools(tmp):
+    config = load_config()
+    store = ReminderStore(os.path.join(tmp, "r.db"))
+    perms = Permissions({}, config.root)  # no dirs allowed
+    registry = ToolRegistry([
+        RemindersTool(store),
+        FileLookupTool(perms),
+        CalendarReadTool(ics_path=""),
+    ])
+    memory = MemoryStore(os.path.join(tmp, "m.db"))
+    orch = Orchestrator(config, MockBackend(), memory, registry=registry, permissions=perms)
+    return orch, store
+
+
+def test_parse_due_relative():
+    due, text = _parse_due("call mom in 10 minutes")
+    assert due is not None
+    assert "call mom" in text
+
+
+def test_reminders_create_and_list():
+    with tempfile.TemporaryDirectory() as d:
+        store = ReminderStore(os.path.join(d, "r.db"))
+        try:
+            tool = RemindersTool(store)
+            args = tool.match("remind me to water plants at 6pm")
+            assert args and args["op"] == "create"
+            res = tool.run(args)
+            assert res.ok and "Reminder #" in res.message
+            listed = tool.run(tool.match("list my reminders"))
+            assert "water plants" in listed.message
+        finally:
+            store.close()
+
+
+def test_orchestrator_routes_to_tool_not_model():
+    with tempfile.TemporaryDirectory() as d:
+        orch, store = _orch_with_tools(d)
+        try:
+            reply = orch.handle("remind me to ship leo in 2 hours", "s")
+            assert "Reminder #" in reply          # tool ran
+            assert "[mock]" not in reply          # model did NOT run
+            chat = orch.handle("tell me a joke", "s")
+            assert "[mock]" in chat               # non-tool text falls back to model
+        finally:
+            store.close()
+            orch.memory.close()
+
+
+def test_file_lookup_denied_by_default():
+    tool = FileLookupTool(Permissions({}, load_config().root))
+    res = tool.run(tool.match("find file secret"))
+    assert res.ok is False and "allowed to search" in res.message
+
+
+def test_calendar_ics_parse():
+    events = _parse_ics(_SAMPLE_ICS)
+    assert len(events) == 1
+    assert events[0]["summary"] == "Dentist"
+    assert events[0]["start"].year == 2026
+
+
+def test_notifier_fires_due_reminder_once():
+    import time
+    with tempfile.TemporaryDirectory() as d:
+        store = ReminderStore(os.path.join(d, "r.db"))
+        try:
+            store.add("past task", time.time() - 5)      # already due
+            store.add("future task", time.time() + 9999)  # not due
+            got: list[str] = []
+            notifier = ReminderNotifier(store, poll_seconds=1, sink=lambda t, x: got.append(x))
+            assert notifier.tick() == 1       # the due one fires
+            assert got == ["past task"]
+            assert notifier.tick() == 0       # does not fire again
+        finally:
+            store.close()

@@ -1,0 +1,10 @@
+# Phase 1 (text core): no third-party dependencies — standard library only.
+# Run it right now with:  python -m leo chat
+#
+# Later phases (install when you reach them; see pyproject.toml extras):
+#   Voice  :  pip install -e ".[voice]"     # faster-whisper, openwakeword, piper-tts, sounddevice
+#   Memory :  pip install -e ".[memory]"    # chromadb
+#   Cloud  :  pip install -e ".[cloud]"     # anthropic  (opt-in heavy path, off by default)
+#
+# NOTE: voice/vector packages may not yet have wheels for Python 3.14.
+# If installs fail, create a Python 3.11/3.12 virtual environment for those phases.

@@ -1,0 +1,77 @@
+# Leo configuration. Edit freely; a copy with defaults is created if this file is missing.
+# For machine-local overrides that git ignores, use config/leo.local.toml (same keys).
+
+[app]
+name = "Leo"
+wake_word = "hey leo"
+default_session = "default"
+# System persona Leo uses for every conversation.
+persona = "You are Leo, a concise, helpful, voice-first personal assistant. Keep replies short and natural unless asked for detail."
+
+[models]
+# Which backend the orchestrator uses by default: "ollama" | "mock"
+# "mock" runs fully offline with canned replies (useful before Ollama is installed).
+default = "ollama"
+# Used automatically when the default backend is unavailable.
+fallback = "mock"
+
+[models.ollama]
+host = "http://localhost:11434"
+model = "qwen2.5:7b-instruct"           # resident local model (fits ~6 GB VRAM at Q4)
+heavy_model = "qwen2.5-coder:14b"        # on-demand heavy model (Phase 2)
+temperature = 0.7
+keep_alive = "30m"                       # keep the model loaded so turns stay fast ("-1" = forever)
+
+[models.cloud]
+# Opt-in heavy-reasoning path. OFF by default (local-only principle).
+enabled = false
+provider = "none"                        # e.g. "anthropic" when you enable it later
+model = ""
+
+[memory]
+db_path = "data/leo.db"
+context_turns = 12                       # recent turns included as conversation context
+
+[memory.ltm]
+# Long-term (vector) memory: facts/preferences that persist across sessions.
+enabled = true
+# "hashing" (default) is instant and uses no VRAM — the robust choice on 6 GB,
+# where an Ollama embed model would fight the chat model for memory. Switch to
+# "ollama" only if you have VRAM to spare (and have pulled embed_model).
+embedder = "hashing"                     # hashing | ollama | auto
+embed_model = "nomic-embed-text"         # used only when embedder is ollama/auto
+top_k = 4                                # memories retrieved per chat turn
+min_score = 0.15                         # similarity threshold (0..1)
+
+[logging]
+level = "INFO"                           # DEBUG | INFO | WARNING | ERROR
+dir = "logs"
+
+[voice]
+# engine mode when running `leo voice`: "auto" | "real" | "sim"
+# auto = use real engines where available, else console fallback per stage.
+engine = "auto"
+sample_rate = 16000
+# openWakeWord ships pretrained phrases: hey_jarvis | alexa | hey_mycroft.
+# "hey leo" needs a custom trained model (later); using hey_jarvis for now.
+wake_word = "hey_jarvis"
+wake_threshold = 0.5
+
+[voice.stt]
+model = "base.en"                        # faster-whisper size: tiny.en|base.en|small.en|...
+compute_type = "int8"                    # CPU-friendly
+language = "en"
+
+[voice.tts]
+# Path to a Piper voice (.onnx). Empty => console fallback (prints instead of speaks).
+# Download voices: https://github.com/rhasspy/piper/releases
+voice_path = ""
+
+[calendar]
+# Path to a local iCalendar (.ics) export for the calendar-read tool.
+# Empty => the tool tells you how to set it. Export one from your calendar app.
+ics_path = ""
+
+[reminders]
+# How often the notifier checks for due reminders, in seconds.
+poll_seconds = 15
