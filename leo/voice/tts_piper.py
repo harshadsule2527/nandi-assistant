@@ -52,35 +52,23 @@ class PiperTTS(TextToSpeech):
             self._voice = PiperVoice.load(self.voice_path)
 
     def speak(self, text: str, stop: threading.Event | None = None) -> None:
-        import numpy as np
         import sounddevice as sd
 
         self._ensure()
         text = text.strip()
         if not text:
             return
+        # Sample rate comes from the voice config (AudioChunk carries no rate).
         sr = getattr(getattr(self._voice, "config", None), "sample_rate", self.sample_rate)
 
         stream = sd.OutputStream(samplerate=sr, channels=1, dtype="int16")
         stream.start()
         try:
-            # piper-tts exposes streaming raw PCM; fall back to one-shot if absent.
-            if hasattr(self._voice, "synthesize_stream_raw"):
-                for chunk in self._voice.synthesize_stream_raw(text):
-                    if stop is not None and stop.is_set():
-                        break
-                    stream.write(np.frombuffer(chunk, dtype=np.int16))
-            else:  # pragma: no cover - depends on installed piper version
-                import io
-                import wave
-
-                buf = io.BytesIO()
-                with wave.open(buf, "wb") as wav:
-                    self._voice.synthesize(text, wav)
-                buf.seek(0)
-                with wave.open(buf, "rb") as wav:
-                    pcm = wav.readframes(wav.getnframes())
-                stream.write(np.frombuffer(pcm, dtype=np.int16))
+            # piper-tts >=1.3: synthesize() yields AudioChunk objects with int16 audio.
+            for chunk in self._voice.synthesize(text):
+                if stop is not None and stop.is_set():
+                    break
+                stream.write(chunk.audio_int16_array)
         finally:
             stream.stop()
             stream.close()

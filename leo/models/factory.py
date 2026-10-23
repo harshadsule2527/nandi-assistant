@@ -20,6 +20,7 @@ def _make(name: str, config) -> ModelBackend:
             model=o.get("model", "qwen2.5:7b-instruct"),
             temperature=o.get("temperature", 0.7),
             keep_alive=o.get("keep_alive", "30m"),
+            num_predict=o.get("num_predict", 0),
         )
     if name == "mock":
         return MockBackend()

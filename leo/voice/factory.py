@@ -25,7 +25,13 @@ def _real_engines(config):
     from .stt_whisper import WhisperListener
     from .tts_piper import PiperTTS
 
-    recorder = MicRecorder(sample_rate=sr)
+    rec = config.get("voice", "record", default={})
+    recorder = MicRecorder(
+        sample_rate=sr,
+        silence_ms=int(rec.get("silence_ms", 1500)),
+        max_ms=int(rec.get("max_ms", 15000)),
+        rms_threshold=float(rec.get("rms_threshold", 500)),
+    )
     wake = OpenWakeWordDetector(model_name=wake_name, threshold=wake_threshold, sample_rate=sr)
     listener = WhisperListener(
         recorder,
@@ -49,7 +55,9 @@ def voice_status(config) -> dict:
 
 def build_voice(config, orchestrator, mode: str = "auto") -> VoiceLoop:
     session = config.get("app", "default_session", default="default")
-    wake_label = config.get("app", "wake_word", default="hey leo")
+    # Label reflects the ACTUAL wake model phrase (e.g. hey_jarvis -> "hey jarvis"),
+    # so the user is told the phrase that really triggers it.
+    wake_label = config.get("voice", "wake_word", default="hey_jarvis").replace("_", " ")
 
     if mode == "sim":
         return VoiceLoop(ConsoleWakeWord(), ConsoleListener(), ConsoleTTS(),

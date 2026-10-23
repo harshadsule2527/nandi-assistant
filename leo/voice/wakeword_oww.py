@@ -47,7 +47,9 @@ class OpenWakeWordDetector(WakeWord):
                 openwakeword.utils.download_models()  # fetches base models on first run
             except Exception as exc:  # noqa: BLE001
                 log.warning("Could not pre-download openWakeWord models: %s", exc)
-            self._model = Model(wakeword_models=[self.model_name])
+            # Force ONNX: tflite_runtime has no Windows wheel, so the default path
+            # logs a noisy warning before falling back to ONNX anyway.
+            self._model = Model(wakeword_models=[self.model_name], inference_framework="onnx")
 
     def wait(self, stop: threading.Event | None = None) -> bool:
         import sounddevice as sd

@@ -21,12 +21,13 @@ class OllamaBackend(ModelBackend):
     name = "ollama"
 
     def __init__(self, host: str, model: str, temperature: float = 0.7,
-                 timeout: float = 120.0, keep_alive: str = "30m"):
+                 timeout: float = 120.0, keep_alive: str = "30m", num_predict: int = 0):
         self.host = host.rstrip("/")
         self.model = model
         self.temperature = temperature
         self.timeout = timeout
         self.keep_alive = keep_alive  # keep the model resident so it doesn't reload each turn
+        self.num_predict = num_predict  # cap reply length (tokens); 0 = unlimited
 
     def available(self) -> bool:
         """True if the Ollama server responds on /api/tags."""
@@ -40,12 +41,16 @@ class OllamaBackend(ModelBackend):
 
     def generate(self, messages: list[Message], **opts) -> Iterator[str]:
         model = opts.get("model", self.model)
+        options = {"temperature": opts.get("temperature", self.temperature)}
+        num_predict = opts.get("num_predict", self.num_predict)
+        if num_predict and num_predict > 0:
+            options["num_predict"] = num_predict
         payload = {
             "model": model,
             "messages": [m.as_dict() for m in messages],
             "stream": True,
             "keep_alive": opts.get("keep_alive", self.keep_alive),
-            "options": {"temperature": opts.get("temperature", self.temperature)},
+            "options": options,
         }
         data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(

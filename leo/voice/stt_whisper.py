@@ -44,6 +44,10 @@ class WhisperListener(Listener):
             self._model = WhisperModel(self.model_size, device="cpu",
                                        compute_type=self.compute_type)
 
+    def warmup(self) -> None:
+        """Load the Whisper model ahead of time (moves the ~8s load to startup)."""
+        self._ensure()
+
     def listen(self) -> str:
         import numpy as np
 

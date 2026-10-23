@@ -12,11 +12,20 @@ import threading
 
 from ..logging_setup import get_logger
 from .base import Listener, TextToSpeech, WakeWord
+from .speech_text import to_speech
 
 log = get_logger("leo.voice.loop")
 
 _STOP_PHRASES = {"stop", "goodbye", "good bye", "exit", "quit", "shut down", "shutdown", "that's all"}
-_SENTENCE_RE = re.compile(r"[^.!?]+[.!?]?")
+# Matches one leading sentence up to and including its terminator (. ! ?).
+_SENTENCE_PIECE = re.compile(r"\s*[^.!?]*[.!?]")
+
+# Appended to the system prompt for voice turns so replies are plain and short.
+VOICE_STYLE = (
+    "Your reply will be spoken aloud by text-to-speech. Reply in short, natural "
+    "spoken sentences. Do not use markdown, asterisks, bullet points, numbered "
+    "lists, headings, code blocks, or emoji. Keep it brief and conversational."
+)
 
 
 class VoiceLoop:
@@ -30,11 +39,20 @@ class VoiceLoop:
         self.wake_label = wake_label
         self._stop = threading.Event()
 
-    def _speak(self, text: str) -> None:
-        for sentence in _SENTENCE_RE.findall(text):
-            s = sentence.strip()
-            if s:
-                self.tts.speak(s, stop=self._stop)
+    def _speak_complete_sentences(self, buffer: str) -> str:
+        """Speak each complete sentence in ``buffer``; return the unfinished remainder.
+
+        Speaking as sentences arrive means playback starts after the first
+        sentence is generated, not after the whole reply — big latency win.
+        """
+        while True:
+            m = _SENTENCE_PIECE.match(buffer)
+            if not m:
+                return buffer
+            sentence = m.group().strip()
+            buffer = buffer[m.end():]
+            if sentence:
+                self.tts.speak(to_speech(sentence), stop=self._stop)
 
     def run_once(self) -> bool:
         """One wake/interaction cycle. Returns False to end the loop."""
@@ -51,21 +69,41 @@ class VoiceLoop:
             self.tts.speak("Goodbye.")
             return False
 
+        print("[leo] ", end="", flush=True)
+        buffer = ""
         try:
-            reply = self.orchestrator.handle(text, self.session)
+            for chunk in self.orchestrator.handle_stream(text, self.session, extra_system=VOICE_STYLE):
+                print(chunk, end="", flush=True)
+                buffer += chunk
+                buffer = self._speak_complete_sentences(buffer)
+            tail = buffer.strip()
+            if tail:
+                self.tts.speak(to_speech(tail), stop=self._stop)
         except Exception as exc:  # noqa: BLE001
             log.exception("orchestrator failed during voice turn")
+            print(f"\n[error] {exc}")
             self.tts.speak("Sorry, something went wrong.")
-            print(f"[error] {exc}")
-            return True
-
-        print(f"[leo] {reply}")
-        self._speak(reply)
+        print()
         return True
+
+    def _warmup(self) -> None:
+        """Preload models so the first interaction isn't slowed by cold loads."""
+        print("[warming up models... this takes a moment on first run]")
+        try:
+            if hasattr(self.listener, "warmup"):
+                self.listener.warmup()
+        except Exception as exc:  # noqa: BLE001
+            log.debug("listener warmup failed: %s", exc)
+        try:
+            if hasattr(self.orchestrator, "warmup"):
+                self.orchestrator.warmup()
+        except Exception as exc:  # noqa: BLE001
+            log.debug("model warmup failed: %s", exc)
 
     def run(self) -> None:
         print(f'Leo voice loop ready. Wake: "{self.wake_label}". Say "stop" to end.\n')
         print(f"[engines] wake={self.wake.name}  stt={self.listener.name}  tts={self.tts.name}")
+        self._warmup()
         try:
             while self.run_once():
                 pass

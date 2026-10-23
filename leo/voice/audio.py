@@ -18,7 +18,7 @@ class MicRecorder:
         self,
         sample_rate: int = 16000,
         frame_ms: int = 30,
-        silence_ms: int = 800,
+        silence_ms: int = 1500,
         max_ms: int = 15000,
         rms_threshold: float = 500.0,
     ):

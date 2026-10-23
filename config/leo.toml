@@ -21,6 +21,7 @@ model = "qwen2.5:7b-instruct"           # resident local model (fits ~6 GB VRAM 
 heavy_model = "qwen2.5-coder:14b"        # on-demand heavy model (Phase 2)
 temperature = 0.7
 keep_alive = "30m"                       # keep the model loaded so turns stay fast ("-1" = forever)
+num_predict = 220                        # cap reply length (tokens) for snappier voice; 0 = unlimited
 
 [models.cloud]
 # Opt-in heavy-reasoning path. OFF by default (local-only principle).
@@ -55,7 +56,19 @@ sample_rate = 16000
 # openWakeWord ships pretrained phrases: hey_jarvis | alexa | hey_mycroft.
 # "hey leo" needs a custom trained model (later); using hey_jarvis for now.
 wake_word = "hey_jarvis"
-wake_threshold = 0.5
+wake_threshold = 0.35                    # lower = easier to trigger (0..1); raise if it false-fires
+
+# Pipecat engine only: mute the mic while Leo speaks so it can't hear itself
+# (prevents echo/self-interruption on speakers). Set false + use headphones for
+# full-duplex barge-in.
+half_duplex = true
+
+[voice.record]
+# End of your turn is detected after this much trailing silence (ms).
+# Higher = more patient with mid-sentence pauses (raise if it cuts you off).
+silence_ms = 1500
+max_ms = 15000          # hard cap on a single utterance
+rms_threshold = 500     # loudness treated as speech (lower if soft speech is missed)
 
 [voice.stt]
 model = "base.en"                        # faster-whisper size: tiny.en|base.en|small.en|...

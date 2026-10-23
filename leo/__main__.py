@@ -48,9 +48,11 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--port", type=int, default=8765)
 
     p_voice = sub.add_parser("voice", help="run the voice loop (wake word, STT, TTS)")
-    p_voice.add_argument("--sim", action="store_true", help="console mode: no mic/models needed")
-    p_voice.add_argument("--real", action="store_true", help="force real engines (error if missing)")
-    p_voice.add_argument("--check", action="store_true", help="report engine readiness and exit")
+    p_voice.add_argument("--engine", choices=["legacy", "pipecat"], default="legacy",
+                         help="voice engine: legacy (hand-rolled) or pipecat (new pipeline, needs the 3.12 venv)")
+    p_voice.add_argument("--sim", action="store_true", help="legacy only: console mode, no mic/models")
+    p_voice.add_argument("--real", action="store_true", help="legacy only: force real engines")
+    p_voice.add_argument("--check", action="store_true", help="legacy only: report engine readiness and exit")
 
     p_notifier = sub.add_parser("notifier", help="fire reminders at their due time (always-on)")
     p_notifier.add_argument("--speak", action="store_true", help="also speak reminders aloud (needs a Piper voice)")
@@ -86,6 +88,22 @@ def main(argv: list[str] | None = None) -> int:
         notifier = start_reminder_notifier(config)
         try:
             serve(orch, host=args.host, port=args.port)
+        finally:
+            notifier.stop()
+        return 0
+
+    if args.command == "voice" and args.engine == "pipecat":
+        from .scheduler import start_reminder_notifier
+        from .voice_pipecat import run_pipecat_voice
+
+        notifier = start_reminder_notifier(config)
+        try:
+            run_pipecat_voice(config)
+        except ImportError as exc:
+            print("Pipecat/voice deps aren't in this interpreter "
+                  f"({exc}).\nRun it from the 3.12 venv:\n"
+                  "  .venv\\Scripts\\python -m leo voice --engine pipecat")
+            return 1
         finally:
             notifier.stop()
         return 0

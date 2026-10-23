@@ -32,6 +32,7 @@ model = "qwen2.5:7b-instruct"
 heavy_model = "qwen2.5-coder:14b"
 temperature = 0.7
 keep_alive = "30m"
+num_predict = 220
 
 [models.cloud]
 enabled = false
@@ -57,7 +58,13 @@ dir = "logs"
 engine = "auto"
 sample_rate = 16000
 wake_word = "hey_jarvis"
-wake_threshold = 0.5
+wake_threshold = 0.35
+half_duplex = true
+
+[voice.record]
+silence_ms = 1500
+max_ms = 15000
+rms_threshold = 500
 
 [voice.stt]
 model = "base.en"

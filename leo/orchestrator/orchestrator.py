@@ -49,6 +49,13 @@ class Orchestrator:
             log.exception("long-term memory recall failed")
             return []
 
+    def warmup(self) -> None:
+        """Warm the model backend so the first real reply isn't a cold load."""
+        try:
+            list(self.backend.generate([Message("user", "hi")]))
+        except Exception as exc:  # noqa: BLE001 - warmup is best-effort
+            log.debug("backend warmup failed: %s", exc)
+
     def classify_intent(self, text: str) -> str:
         """Name of the tool that would handle ``text``, else 'chat'."""
         if self.registry is not None:
@@ -57,8 +64,13 @@ class Orchestrator:
                 return hit[0].name
         return "chat"
 
-    def handle_stream(self, user_text: str, session: str) -> Iterator[str]:
-        """Handle one turn, yielding response chunks as they are produced."""
+    def handle_stream(self, user_text: str, session: str,
+                      extra_system: str | None = None) -> Iterator[str]:
+        """Handle one turn, yielding response chunks as they are produced.
+
+        ``extra_system`` appends a one-off instruction to the system prompt for
+        this turn (e.g. the voice loop asking for plain spoken-style replies).
+        """
         # 1) Tool dispatch.
         if self.registry is not None:
             hit = self.registry.dispatch(user_text)
@@ -84,6 +96,8 @@ class Orchestrator:
         if facts:
             system_text += "\n\nRelevant things you remember about the user:\n" + \
                 "\n".join(f"- {f}" for f in facts)
+        if extra_system:
+            system_text += "\n\n" + extra_system
 
         history = self.memory.recent(session, self.context_turns)
         messages = [Message("system", system_text), *history, Message("user", user_text)]
@@ -98,6 +112,6 @@ class Orchestrator:
         if reply:
             self.memory.add(session, "assistant", reply)
 
-    def handle(self, user_text: str, session: str) -> str:
+    def handle(self, user_text: str, session: str, extra_system: str | None = None) -> str:
         """Non-streaming convenience used by the HTTP service and voice loop."""
-        return "".join(self.handle_stream(user_text, session)).strip()
+        return "".join(self.handle_stream(user_text, session, extra_system=extra_system)).strip()
