@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 import re
 
-from .base import Tool, ToolResult
+from .base import Tool, ToolResult, function_spec
 from .permissions import Permissions
 
 _MATCH_RE = re.compile(
@@ -44,6 +44,19 @@ class FileLookupTool(Tool):
         if not query or len(query) > 100:
             return None
         return {"query": query}
+
+    def functions(self) -> list[dict]:
+        return [function_spec(
+            "find_files",
+            "List files whose names contain some text (without opening them). Use when the user "
+            "asks where a file is or which files exist.",
+            {"query": {"type": "string", "description": "Text the file name contains."}},
+            ["query"],
+        )]
+
+    def args_for(self, function: str, arguments: dict) -> dict | None:
+        query = str(arguments.get("query", "")).strip()
+        return {"query": query} if query else None
 
     def run(self, args: dict) -> ToolResult:
         query = args["query"].lower()

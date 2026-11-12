@@ -1,8 +1,9 @@
 """Tool registry + dispatch.
 
 ``dispatch`` returns the first tool whose ``match`` claims the text, together
-with the parsed args, or None if no tool applies (the orchestrator then falls
-back to the model).
+with the parsed args, or None if no tool applies. ``function_specs`` and
+``resolve_call`` serve model-driven calling: the model sees every tool's
+functions and its calls are mapped back to (tool, args).
 """
 
 from __future__ import annotations
@@ -25,4 +26,15 @@ class ToolRegistry:
             args = tool.match(text)
             if args is not None:
                 return tool, args
+        return None
+
+    def function_specs(self) -> list[dict]:
+        return [spec for tool in self.tools for spec in tool.functions()]
+
+    def resolve_call(self, function: str, arguments: dict) -> tuple[Tool, dict] | None:
+        """Map a model function call to (tool, args), or None if unknown/invalid."""
+        for tool in self.tools:
+            if any(s["function"]["name"] == function for s in tool.functions()):
+                args = tool.args_for(function, arguments or {})
+                return (tool, args) if args is not None else None
         return None

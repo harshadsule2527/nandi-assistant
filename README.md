@@ -98,9 +98,65 @@ To let file lookup search a folder, edit `config/permissions.toml`:
 allow_read = ["C:/Users/you/Documents"]
 ```
 
-Routing is deterministic in Phase 1 (keyword matching) so it works offline; Phase 2 upgrades
-to model-driven tool calling. The permission gate and confirmation classes are already wired
-for the riskier tools coming then.
+Routing is deterministic (keyword matching) so it works offline and the model can never
+trigger a tool on its own — only what *you* say can.
+
+## PC control (Phase 2)
+
+| Tool           | Say                                              | Gate (`config/permissions.toml`)          |
+|----------------|--------------------------------------------------|-------------------------------------------|
+| App launch     | "open notepad" / "launch calculator"             | Only names in `[apps.allow]`              |
+| Command runner | "run command git status" / "execute ipconfig"    | Only prefixes in `[commands] allow`; **always confirmed** |
+| File ops       | "create folder drafts", "copy a.txt to archive", "move / rename a.txt to b.txt", "delete old.txt" | Only inside `[filesystem] allow_write`; move & delete **confirmed** |
+
+```toml
+[filesystem]
+allow_write = ["C:/Users/you/Documents/Leo"]   # relative paths you say resolve here
+
+[apps.allow]
+chrome = "C:/Program Files/Google/Chrome/Application/chrome.exe"
+
+[commands]
+allow = ["git status", "ipconfig"]             # whole-word prefixes: not "git push"
+```
+
+**Confirmation:** for any action class in `[confirmation] require_for`, Leo asks *"Should I
+…? Say yes or no."* Answer yes/no (typed or spoken); saying anything else drops the action,
+and it expires after `[tools] confirm_timeout_secs` (default 60s).
+
+**Safety rules enforced in code:** nothing is overwritten (copy/move refuse an existing
+destination); delete sends to the **Recycle Bin** (needs `pip install -e ".[control]"`);
+commands run without a shell, so pipes/redirects/`&&` are rejected; an allowed root folder
+can't itself be moved or deleted.
+
+**Audit log:** every tool action — asked, confirmed, cancelled, refused, run or failed — is
+recorded in the `audit_log` table of `data/leo.db` (and the JSON log).
+
+## Coding agent (Phase 2)
+
+Leo hands coding tasks to [Aider](https://aider.chat) rather than reinventing a code-editing
+agent. Aider edits files, commits each change, and — with the repo's `test_cmd` — runs the
+tests after every edit and tries to fix failures.
+
+```bash
+uv tool install --python 3.12 aider-chat   # Aider, isolated from Leo's environments
+ollama pull qwen3-coder:30b                # ~19 GB; 30B MoE, ~3B active -> runs on 6 GB VRAM + RAM
+```
+
+| Say                                                   | What happens                                  |
+|-------------------------------------------------------|-----------------------------------------------|
+| "code in leo: add a test for the reminder time parser" | Asks to confirm, then runs in the background and announces the result |
+| "how's the coding job" / "coding status"              | Progress of the running job, or the last result |
+
+**Safety envelope:** only repos under `[coding.repos]` in `permissions.toml`; each job runs on a
+**new `leo/…` branch in its own git worktree** (under `[coding] worktree_dir`), so your checkout
+and uncommitted work are never touched; **nothing is merged or pushed** — review the branch and
+`git merge` it yourself. Jobs start from the repo's last commit. A job that changes nothing
+cleans up its branch. Aider's full output is saved next to the worktree as `*.aider.log`.
+
+**Model:** `[coding] model` uses Aider's naming. `ollama_chat/qwen3-coder:30b` is local and
+free; `groq/<model>` or `openrouter/<model>` use a cloud provider (opt-in: set that provider's
+API key in your environment, and your code leaves the machine).
 
 ### Reminder notifier
 
@@ -140,6 +196,11 @@ python -m leo serve                     # start the local HTTP service (127.0.0.
 python -m leo chat --remote http://127.0.0.1:8765
 ```
 
+`/chat` can act on your PC, so it needs the service token in an `X-Leo-Token` header. The
+token is generated on first `serve` into `data/service.token`; `leo chat --remote` on the same
+machine reads it automatically, and from another machine you set `LEO_TOKEN`. Requests from
+web pages (any `Origin` header) are refused.
+
 This split is what lets voice I/O and other devices become thin clients later
 ("desktop now, server later").
 
@@ -151,7 +212,9 @@ leo/
   logging_setup.py   # console + JSON file logs (input for self-healing later)
   models/            # ModelBackend interface: ollama | mock | cloud (stub)
   memory/            # short-term (conversation) + long-term (vector) memory + embedders
-  orchestrator/      # routing + context assembly + model call  (the brain stem)
+  orchestrator/      # routing + confirmation flow + context assembly + model call
+  tools/             # reminders, files, calendar, memory, app launch, commands, file ops, coding agent
+  audit.py           # action audit log (SQLite)
   voice/             # wake word / STT / TTS engines + the voice loop (+ console sim)
   service/           # HTTP wrapper around the orchestrator
   client/            # text REPL
@@ -171,5 +234,7 @@ python -m pytest        # if pytest is installed
 - `[models.cloud] enabled = false` — opt-in heavy path, **off by default** (local-only).
 - `[memory] context_turns` — how many recent turns feed back as context.
 
-Permissions (`config/permissions.toml`) are **deny-by-default**; system tools in Phase 2
-will consult this gate.
+- `[tools]` — confirmation timeout, command timeout and working directory.
+
+Permissions (`config/permissions.toml`) are **deny-by-default**; the PC-control tools
+consult this gate.

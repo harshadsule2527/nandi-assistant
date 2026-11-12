@@ -28,7 +28,7 @@ fallback = "mock"
 
 [models.ollama]
 host = "http://localhost:11434"
-model = "qwen2.5:7b-instruct"
+model = "qwen2.5:3b"
 heavy_model = "qwen2.5-coder:14b"
 temperature = 0.7
 keep_alive = "30m"
@@ -41,7 +41,7 @@ model = ""
 
 [memory]
 db_path = "data/leo.db"
-context_turns = 12
+context_turns = 6
 
 [memory.ltm]
 enabled = true
@@ -59,7 +59,8 @@ engine = "auto"
 sample_rate = 16000
 wake_word = "hey_jarvis"
 wake_threshold = 0.35
-half_duplex = true
+half_duplex = false
+vad_stop_secs = 0.6
 
 [voice.record]
 silence_ms = 1500
@@ -73,6 +74,17 @@ language = "en"
 
 [voice.tts]
 voice_path = ""
+
+[tools]
+confirm_timeout_secs = 60
+command_timeout_secs = 30
+command_cwd = ""
+
+[coding]
+model = "ollama_chat/qwen3-coder:30b"
+aider_cmd = "aider"
+timeout_secs = 1800
+worktree_dir = "~/.leo/worktrees"
 
 [calendar]
 ics_path = ""

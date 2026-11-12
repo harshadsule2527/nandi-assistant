@@ -19,6 +19,7 @@ def _init_logging(config) -> None:
     setup_logging(
         level=config.get("logging", "level", default="INFO"),
         log_dir=config.resolve_path(config.get("logging", "dir", default="logs")),
+        console_level=config.get("logging", "console_level", default="WARNING"),
     )
 
 

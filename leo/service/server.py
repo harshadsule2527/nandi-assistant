@@ -4,22 +4,79 @@ Endpoints:
     GET  /health            -> {"status": "ok", "backend": "..."}
     POST /chat {message, session?}  -> {"reply": "..."}
 
+/chat can act on the PC, so it is locked down:
+  - the caller must send the service token in ``X-Leo-Token`` (generated on
+    first run into ``data/service.token``; clients on this machine read it
+    from there, others pass it via the ``LEO_TOKEN`` environment variable);
+  - requests carrying an ``Origin`` header are refused: that is a web page in
+    a browser, never a Leo client;
+  - the ``Host`` header must name this machine (blocks DNS rebinding);
+  - the body must be ``application/json``.
+
 Phase 1 is non-streaming over HTTP for simplicity; the in-process text client
 streams. Streaming over HTTP (SSE/websocket) is a later refinement.
 """
 
 from __future__ import annotations
 
+import hmac
 import json
+import os
+import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 from ..logging_setup import get_logger
 from ..orchestrator import Orchestrator
 
 log = get_logger("leo.service")
 
+TOKEN_HEADER = "X-Leo-Token"
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
+_ANY_HOSTS = {"0.0.0.0", "::", ""}
+_MAX_BODY = 1_000_000
 
-def _make_handler(orch: Orchestrator):
+
+def token_path(config) -> Path:
+    db = config.resolve_path(config.get("memory", "db_path", default="data/leo.db"))
+    return Path(db).parent / "service.token"
+
+
+def load_or_create_token(path: Path) -> str:
+    """The service token, generated on first use."""
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+        if token:
+            return token
+    except OSError:
+        pass
+    token = secrets.token_urlsafe(32)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(token, encoding="utf-8")
+    return token
+
+
+def client_token(config) -> str:
+    """Token a client should send: ``LEO_TOKEN``, else this machine's token file."""
+    token = os.environ.get("LEO_TOKEN", "").strip()
+    if token:
+        return token
+    try:
+        return token_path(config).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _hostname(host_header: str) -> str:
+    h = host_header.strip().lower()
+    if h.startswith("["):
+        return h[:h.find("]") + 1]
+    return h.split(":", 1)[0]
+
+
+def _make_handler(orch: Orchestrator, token: str, allowed_hosts: set[str] | None = None):
+    """``allowed_hosts`` None disables the Host check (bound to all interfaces)."""
+
     class Handler(BaseHTTPRequestHandler):
         def _send(self, code: int, obj: dict) -> None:
             body = json.dumps(obj).encode("utf-8")
@@ -28,6 +85,18 @@ def _make_handler(orch: Orchestrator):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def _refusal(self) -> tuple[int, str] | None:
+            if self.headers.get("Origin") is not None:
+                return 403, "requests from web pages are not allowed"
+            if allowed_hosts is not None and _hostname(self.headers.get("Host", "")) not in allowed_hosts:
+                return 403, "unexpected Host header"
+            if not self.headers.get("Content-Type", "").lower().startswith("application/json"):
+                return 415, "Content-Type must be application/json"
+            sent = self.headers.get(TOKEN_HEADER, "")
+            if not hmac.compare_digest(sent.encode("utf-8"), token.encode("utf-8")):
+                return 401, f"missing or wrong {TOKEN_HEADER}"
+            return None
 
         def do_GET(self):  # noqa: N802
             if self.path == "/health":
@@ -39,8 +108,16 @@ def _make_handler(orch: Orchestrator):
             if self.path != "/chat":
                 self._send(404, {"error": "not found"})
                 return
+            refused = self._refusal()
+            if refused is not None:
+                log.warning("chat request refused: %s", refused[1])
+                self._send(refused[0], {"error": refused[1]})
+                return
             try:
                 length = int(self.headers.get("Content-Length", 0))
+                if length > _MAX_BODY:
+                    self._send(413, {"error": "request too large"})
+                    return
                 data = json.loads(self.rfile.read(length) or b"{}")
                 message = str(data.get("message", "")).strip()
                 session = str(data.get("session") or orch.config.get(
@@ -60,8 +137,11 @@ def _make_handler(orch: Orchestrator):
     return Handler
 
 
-def serve(orch: Orchestrator, host: str = "127.0.0.1", port: int = 8765) -> None:
-    server = ThreadingHTTPServer((host, port), _make_handler(orch))
+def serve(orch: Orchestrator, host: str = "127.0.0.1", port: int = 8765,
+          token: str | None = None) -> None:
+    token = token or load_or_create_token(token_path(orch.config))
+    allowed = None if host in _ANY_HOSTS else _LOCAL_HOSTS | {host.lower()}
+    server = ThreadingHTTPServer((host, port), _make_handler(orch, token, allowed))
     log.info("Leo service listening on http://%s:%d (backend=%s)", host, port, orch.backend.name)
     try:
         server.serve_forever()

@@ -19,6 +19,11 @@ voice = [
 memory = [
     "chromadb",
 ]
+# PC-control tools: Recycle Bin deletes; fuzzy app/file name matching.
+control = [
+    "send2trash",
+    "rapidfuzz",
+]
 # Opt-in cloud heavy-reasoning path (off by default).
 cloud = [
     "anthropic",

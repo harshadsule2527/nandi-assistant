@@ -1,8 +1,11 @@
 """Leo tools: capabilities the orchestrator can dispatch to.
 
-Phase 1 ships three safe tools: reminders, file lookup (permitted dirs only),
-and calendar read (local .ics). All are read-only or write only to Leo's own
-data, so none requires confirmation.
+Phase 1 safe tools: reminders, file lookup (permitted dirs only), calendar
+read (local .ics), remember/recall. Phase 2 PC-control tools: open any
+installed app, open files, write-and-open documents, command runner, file ops
+and the coding agent (drives Aider), all bounded by config/permissions.toml
+and confirmed per its ``[confirmation] require_for`` list. Each tool can be
+reached by its phrase pattern or by the model through function calling.
 """
 
 from __future__ import annotations
@@ -15,17 +18,51 @@ __all__ = ["Tool", "ToolResult", "ToolRegistry", "Permissions", "load_permission
 
 
 def build_registry(config, ltm=None) -> ToolRegistry:
+    from .app_launch import AppLaunchTool
     from .calendar_read import CalendarReadTool
+    from .command_runner import CommandRunnerTool
     from .file_lookup import FileLookupTool
+    from .file_ops import FileOpsTool
     from .reminders import ReminderStore, RemindersTool
+
+    from .app_index import AppIndex
+    from .open_file import OpenFileTool
+    from .write_document import WriteDocumentTool
 
     perms = load_permissions(config)
     store = ReminderStore(config.resolve_path(config.get("memory", "db_path", default="data/leo.db")))
+    try:  # Leo's own folder for documents it writes (also the default allow_write root)
+        perms.documents_dir().mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    apps = AppIndex(aliases=perms.allowed_apps(), deny=perms.denied_apps())
 
     registry = ToolRegistry()
     registry.register(RemindersTool(store))
     registry.register(FileLookupTool(perms))
     registry.register(CalendarReadTool(ics_path=config.get("calendar", "ics_path", default="")))
+    registry.register(OpenFileTool(perms))      # before app launch: "open the file x" / "open x.pdf"
+    registry.register(AppLaunchTool(perms, index=apps))
+    registry.register(WriteDocumentTool(perms, index=apps))
+    registry.register(CommandRunnerTool(
+        perms,
+        timeout=float(config.get("tools", "command_timeout_secs", default=30)),
+        cwd=config.get("tools", "command_cwd", default="") or None,
+    ))
+    registry.register(FileOpsTool(perms))
+
+    from ..scheduler.notify import deliver
+    from .coding_agent import CodingAgentTool
+    coding = config.get("coding", default={}) or {}
+    registry.register(CodingAgentTool(
+        perms,
+        model=coding.get("model", "ollama_chat/qwen3-coder:30b"),
+        api_base=config.get("models", "ollama", "host", default="http://localhost:11434"),
+        aider_cmd=coding.get("aider_cmd", "aider"),
+        timeout=float(coding.get("timeout_secs", 1800)),
+        worktree_dir=coding.get("worktree_dir", "~/.leo/worktrees"),
+        sink=deliver,
+    ))
 
     if ltm is not None:
         from .memory_tools import RecallTool, RememberTool

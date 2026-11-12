@@ -7,6 +7,7 @@ Leo the same way.
 
 from __future__ import annotations
 
+from .audit import AuditLog
 from .memory import LongTermMemory, MemoryStore, build_embedder
 from .models import build_backend
 from .orchestrator import Orchestrator
@@ -25,4 +26,4 @@ def build_orchestrator(config) -> Orchestrator:
     registry = build_registry(config, ltm=ltm)
     permissions = load_permissions(config)
     return Orchestrator(config, backend, memory, registry=registry,
-                        permissions=permissions, ltm=ltm)
+                        permissions=permissions, ltm=ltm, audit=AuditLog(db_path))

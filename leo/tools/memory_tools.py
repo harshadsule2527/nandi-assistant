@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 
-from .base import Tool, ToolResult
+from .base import Tool, ToolResult, function_spec
 
 _REMEMBER_RE = re.compile(
     r"^\s*(?:remember|note|keep in mind)\s+(?:that\s+)?(?P<fact>.+)$",
@@ -36,6 +36,19 @@ class RememberTool(Tool):
         if not m:
             return None
         fact = m.group("fact").strip().strip('"\'')
+        return {"fact": fact} if fact else None
+
+    def functions(self) -> list[dict]:
+        return [function_spec(
+            "remember",
+            "Save a fact or preference about the user to long-term memory, when they ask you to "
+            "remember something.",
+            {"fact": {"type": "string", "description": "The fact, as a full sentence."}},
+            ["fact"],
+        )]
+
+    def args_for(self, function: str, arguments: dict) -> dict | None:
+        fact = str(arguments.get("fact", "")).strip()
         return {"fact": fact} if fact else None
 
     def run(self, args: dict) -> ToolResult:

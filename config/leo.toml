@@ -17,11 +17,21 @@ fallback = "mock"
 
 [models.ollama]
 host = "http://localhost:11434"
-model = "qwen2.5:7b-instruct"           # resident local model (fits ~6 GB VRAM at Q4)
+model = "qwen2.5:3b"                     # resident local model (fits fully in 6 GB VRAM = fast)
 heavy_model = "qwen2.5-coder:14b"        # on-demand heavy model (Phase 2)
 temperature = 0.7
 keep_alive = "30m"                       # keep the model loaded so turns stay fast ("-1" = forever)
 num_predict = 220                        # cap reply length (tokens) for snappier voice; 0 = unlimited
+
+[agent]
+# Model-driven tool calling: for anything the fixed phrases don't catch, the
+# model decides whether to answer or to use tools (open apps/files, write
+# documents, manage files, reminders, commands). Same permission checks and
+# confirmations as the fixed phrases.
+enabled = true
+max_steps = 4                            # tool rounds per request (lets it chain steps)
+temperature = 0.3                        # lower = more reliable tool choices
+num_predict = 1500                       # room for documents it writes (overrides models.ollama num_predict)
 
 [models.cloud]
 # Opt-in heavy-reasoning path. OFF by default (local-only principle).
@@ -31,7 +41,7 @@ model = ""
 
 [memory]
 db_path = "data/leo.db"
-context_turns = 12                       # recent turns included as conversation context
+context_turns = 6                        # recent turns as context (smaller = faster prompt eval)
 
 [memory.ltm]
 # Long-term (vector) memory: facts/preferences that persist across sessions.
@@ -45,7 +55,8 @@ top_k = 4                                # memories retrieved per chat turn
 min_score = 0.15                         # similarity threshold (0..1)
 
 [logging]
-level = "INFO"                           # DEBUG | INFO | WARNING | ERROR
+level = "INFO"                           # DEBUG | INFO | WARNING | ERROR (log file)
+console_level = "WARNING"                # what's printed in the terminal (keeps chat readable)
 dir = "logs"
 
 [voice]
@@ -59,9 +70,15 @@ wake_word = "hey_jarvis"
 wake_threshold = 0.35                    # lower = easier to trigger (0..1); raise if it false-fires
 
 # Pipecat engine only: mute the mic while Leo speaks so it can't hear itself
-# (prevents echo/self-interruption on speakers). Set false + use headphones for
-# full-duplex barge-in.
+# (on speakers, Leo otherwise hears its own voice and replies to itself).
+# Set false ONLY with headphones, for full-duplex barge-in.
 half_duplex = true
+half_duplex_tail_secs = 0.5              # keep the mic muted this long after Leo stops (room echo)
+vad_stop_secs = 0.6                      # Pipecat: silence after speech before ending your turn (higher = fewer cut-offs)
+# Pipecat: Leo only responds after hearing one of these, then stays awake for
+# wake_timeout_secs after each exchange. Empty list = respond to all speech.
+wake_phrases = ["hey leo", "hi leo", "ok leo", "okay leo", "hello leo", "leo"]
+wake_timeout_secs = 20
 
 [voice.record]
 # End of your turn is detected after this much trailing silence (ms).
@@ -79,6 +96,22 @@ language = "en"
 # Path to a Piper voice (.onnx). Empty => console fallback (prints instead of speaks).
 # Download voices: https://github.com/rhasspy/piper/releases
 voice_path = ""
+
+[tools]
+# PC-control tools. What they may touch lives in config/permissions.toml.
+confirm_timeout_secs = 60                # a pending "Should I ...?" expires after this
+command_timeout_secs = 30                # allow-listed commands are killed after this
+command_cwd = ""                         # working dir for commands; empty = your home folder
+
+[coding]
+# Coding agent: Leo hands coding tasks to Aider (uv tool install --python 3.12 aider-chat).
+# Model uses Aider/LiteLLM naming: "ollama_chat/<model>" runs locally on Ollama; cloud
+# options like "groq/<model>" or "openrouter/<model>" need that provider's API key
+# in your environment. Which repos it may touch lives in config/permissions.toml.
+model = "ollama_chat/qwen3-coder:30b"
+aider_cmd = "aider"
+timeout_secs = 1800                      # a job is stopped after this
+worktree_dir = "~/.leo/worktrees"        # each job gets its own branch + worktree here
 
 [calendar]
 # Path to a local iCalendar (.ics) export for the calendar-read tool.

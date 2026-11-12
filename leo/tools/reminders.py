@@ -18,7 +18,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-from .base import Tool, ToolResult
+from .base import Tool, ToolResult, function_spec
 
 _CREATE_RE = re.compile(
     r"^\s*(?:remind me(?:\s+to)?|set(?:\s+up)?\s+a\s+reminder(?:\s+to)?|reminder:?)\s+(?P<body>.+)$",
@@ -111,7 +111,7 @@ class ReminderStore:
     def pending(self) -> list[sqlite3.Row]:
         with self._lock:
             return self._conn.execute(
-                "SELECT id, text, due_ts FROM reminders WHERE done = 0 "
+                "SELECT id, text, due_ts FROM reminders WHERE done = 0 AND fired = 0 "
                 "ORDER BY (due_ts IS NULL), due_ts ASC"
             ).fetchall()
 
@@ -125,9 +125,13 @@ class ReminderStore:
                 (now_ts,),
             ).fetchall()
 
-    def mark_fired(self, rid: int) -> None:
+    def mark_fired(self, rid: int) -> bool:
+        """Claim a reminder for firing. False if it was already claimed, e.g. by
+        another Leo process polling the same database."""
         with self._lock, self._conn:
-            self._conn.execute("UPDATE reminders SET fired = 1 WHERE id = ?", (rid,))
+            cur = self._conn.execute(
+                "UPDATE reminders SET fired = 1 WHERE id = ? AND fired = 0", (rid,))
+            return cur.rowcount == 1
 
     def close(self) -> None:
         with self._lock:
@@ -149,6 +153,32 @@ class RemindersTool(Tool):
         if m:
             return {"op": "create", "body": m.group("body").strip()}
         return None
+
+    def functions(self) -> list[dict]:
+        return [function_spec(
+            "reminders",
+            "Set a reminder, or list the pending reminders.",
+            {
+                "action": {"type": "string", "enum": ["set", "list"]},
+                "text": {"type": "string", "description": "What to remind about (set only)."},
+                "when": {"type": "string",
+                         "description": "When, like 'in 20 minutes', 'at 5pm', 'tomorrow at 9am' (set only)."},
+            },
+            ["action"],
+        )]
+
+    def args_for(self, function: str, arguments: dict) -> dict | None:
+        if str(arguments.get("action", "set")).lower() == "list":
+            return {"op": "list"}
+        text = str(arguments.get("text", "")).strip()
+        when = str(arguments.get("when", "") or "").strip()
+        if not text:
+            return None
+        # "20 minutes" / "20 minutes from now" -> "in 20 minutes" for the parser.
+        when = re.sub(r"\s+from\s+now$", "", when, flags=re.IGNORECASE)
+        if re.match(r"^\d+\s+\w+", when):
+            when = "in " + when
+        return {"op": "create", "body": f"{text} {when}".strip()}
 
     def run(self, args: dict) -> ToolResult:
         if args.get("op") == "list":

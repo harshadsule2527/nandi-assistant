@@ -1,9 +1,13 @@
 """Tool interface.
 
 A tool self-identifies via ``match`` (returns parsed args if it handles the
-text, else None) and executes via ``run``. Phase 1 routing is deterministic
-(keyword/regex matching) so it works offline and is fully testable; Phase 2
-can upgrade to model-driven function calling behind the same interface.
+text, else None) and executes via ``run``. ``match`` is the fast, deterministic
+path for common phrasings; anything it doesn't claim can still reach the tool
+through model-driven function calling (``functions`` / ``args_for``).
+
+Tools that change the system also implement ``validate`` (fail fast before
+asking for confirmation) and ``describe`` (the question Leo asks), and may
+pick their action class per call via ``confirm_action_for``.
 """
 
 from __future__ import annotations
@@ -33,3 +37,40 @@ class Tool(ABC):
     @abstractmethod
     def run(self, args: dict) -> ToolResult:
         """Execute the tool with matched args."""
+
+    def confirm_action_for(self, args: dict) -> str | None:
+        """Action class for these args (defaults to the tool-wide one)."""
+        return self.confirm_action
+
+    def validate(self, args: dict) -> ToolResult | None:
+        """Return a failed result if ``args`` can't run (checked BEFORE asking
+        for confirmation, so Leo never asks to do something impossible)."""
+        return None
+
+    def describe(self, args: dict) -> str:
+        """Human-readable summary of what ``run(args)`` would do."""
+        return f"run {self.name}"
+
+    # -- model-driven calling ---------------------------------------------------
+    # A tool can also be offered to the model as one or more functions. The
+    # model's call is converted to the same ``args`` that ``match`` produces,
+    # so it goes through the exact same validate / confirm / run path.
+
+    def functions(self) -> list[dict]:
+        """Function specs (Ollama/OpenAI ``tools`` format) offered to the model."""
+        return []
+
+    def args_for(self, function: str, arguments: dict) -> dict | None:
+        """Convert a model call of ``function`` into this tool's ``args``
+        (None if the call can't be understood)."""
+        return None
+
+
+def function_spec(name: str, description: str, properties: dict,
+                  required: list[str] | None = None) -> dict:
+    """Build one function spec for ``Tool.functions``."""
+    return {"type": "function", "function": {
+        "name": name, "description": description,
+        "parameters": {"type": "object", "properties": properties,
+                       "required": list(required or [])},
+    }}

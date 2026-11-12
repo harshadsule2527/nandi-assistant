@@ -32,8 +32,13 @@ class ReminderNotifier:
         """Fire all currently-due reminders. Returns how many fired."""
         fired = 0
         for row in self.store.due_now(time.time()):
-            self.sink("Reminder", row["text"])
-            self.store.mark_fired(row["id"])
+            # Claim it first, so two Leo processes never announce the same reminder.
+            if not self.store.mark_fired(row["id"]):
+                continue
+            try:
+                self.sink("Reminder", row["text"])
+            except Exception:  # noqa: BLE001 - one bad delivery must not block the rest
+                log.exception("reminder delivery failed")
             fired += 1
             log.info("reminder fired", extra={"id": row["id"]})
         return fired

@@ -1,16 +1,46 @@
-# Leo permission model: DENY BY DEFAULT.
-# Tools that touch the system arrive in Phase 2; this is the gate they will consult.
+# Leo permission model.
+# Opening apps and documents is allowed (they can't change anything by themselves);
+# everything that changes files or runs commands is limited to what's listed here,
+# and the risky action classes in [confirmation] always need your "yes".
 # Nothing here grants network/trade access — those are separate opt-in modules.
 
 [filesystem]
-# Directories Leo may read from / write to. Empty = nothing allowed yet.
-allow_read = []
-allow_write = []
+# Folders Leo may search and open files from ("open my resume", "find budget").
+# Missing folders are ignored. Add more, e.g. "G:/Projects" — big drives are
+# slower to search (games/program folders are skipped automatically).
+allow_read = ["~/Desktop", "~/Documents", "~/Downloads", "~/Pictures", "~/Videos",
+              "~/Music", "~/OneDrive", "G:/Downloads"]
+# Folders Leo may change (create folders, copy into, move, delete -> Recycle Bin).
+# Leo may also read anywhere it may write. Relative paths you say ("create folder
+# drafts") resolve against the FIRST entry here.
+allow_write = ["~/Documents/Leo"]
+# Where documents Leo writes for you ("draft a letter in Notepad") are saved.
+documents_dir = "~/Documents/Leo"
+
+[apps]
+# Leo can open ANY app in your Start menu (plus Store apps and Windows built-ins).
+# Names here are never opened, e.g. ["registry editor"].
+deny = []
+
+[apps.allow]
+# Optional extra names / nicknames: spoken name = executable, shortcut (.lnk) or URI.
+# Use this for apps that aren't in the Start menu or to add your own nicknames.
+# chrome = "C:/Program Files/Google/Chrome/Application/chrome.exe"
+# settings = "ms-settings:"
 
 [commands]
-# Allow-listed shell commands Leo may run. Empty = none allowed yet.
-allow = []
+# Allow-listed command prefixes, matched by whole words: "git status" allows
+# "git status -s" but not "git push". Runs without a shell (no pipes/redirects);
+# shell built-ins need e.g. "cmd /c dir". Every command is confirmed first.
+allow = ["ipconfig", "whoami", "hostname", "systeminfo", "tasklist", "ping"]
+
+[coding.repos]
+# Repos the coding agent may work on: spoken name = path, or a table with a
+# test_cmd that Aider runs after each edit (and tries to fix if it fails).
+# Every job runs on a new branch in its own worktree; nothing is merged or pushed.
+leo = { path = "G:/Leo_Assistant", test_cmd = "python -m pytest -q" }
 
 [confirmation]
-# Action classes that ALWAYS require explicit user confirmation before executing.
-require_for = ["delete", "overwrite", "bulk_file_op", "run_command", "send", "trade_live"]
+# Action classes that ALWAYS require an explicit "yes" before executing.
+# Add "launch_app", "copy" or "mkdir" here if you want those confirmed too.
+require_for = ["delete", "move", "overwrite", "bulk_file_op", "run_command", "code_change", "send", "trade_live"]

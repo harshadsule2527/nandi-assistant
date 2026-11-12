@@ -36,7 +36,8 @@ class _JsonFormatter(logging.Formatter):
 _RESERVED = set(vars(logging.makeLogRecord({})).keys()) | {"message", "asctime"}
 
 
-def setup_logging(level: str = "INFO", log_dir: str | Path = "logs") -> None:
+def setup_logging(level: str = "INFO", log_dir: str | Path = "logs",
+                  console_level: str | None = None) -> None:
     """Configure root logging once. Safe to call multiple times."""
     global _CONFIGURED
     if _CONFIGURED:
@@ -51,6 +52,8 @@ def setup_logging(level: str = "INFO", log_dir: str | Path = "logs") -> None:
     console = logging.StreamHandler()
     console.setFormatter(logging.Formatter("%(asctime)s  %(levelname)-7s %(name)s: %(message)s",
                                             datefmt="%H:%M:%S"))
+    if console_level:  # keep the console quiet (chat output) while the file log stays detailed
+        console.setLevel(getattr(logging, str(console_level).upper(), logging.WARNING))
     root.addHandler(console)
 
     file_handler = logging.handlers.RotatingFileHandler(

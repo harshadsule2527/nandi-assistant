@@ -38,11 +38,12 @@ def _run_in_process(session: str) -> None:
         while True:
             try:
                 user = input("you> ").lstrip("﻿").strip()
-            except EOFError:
+            except (EOFError, KeyboardInterrupt):  # Ctrl+Z / Ctrl+C quits cleanly
+                print()
                 break
             if not user:
                 continue
-            if user in ("/exit", "/quit"):
+            if user.lower() in ("/exit", "/quit", "exit", "quit", "bye", "bye."):
                 break
             if user == "/help":
                 _print_help()
@@ -57,6 +58,8 @@ def _run_in_process(session: str) -> None:
                 for chunk in orch.handle_stream(user, session):
                     sys.stdout.write(chunk)
                     sys.stdout.flush()
+            except KeyboardInterrupt:  # Ctrl+C during a reply stops just that reply
+                print("\n[stopped]")
             except Exception as exc:  # noqa: BLE001
                 print(f"\n[error] {exc}")
             print("\n")
@@ -66,7 +69,13 @@ def _run_in_process(session: str) -> None:
 
 
 def _run_remote(url: str, session: str) -> None:
+    from ..service.server import TOKEN_HEADER, client_token
+
     url = url.rstrip("/")
+    token = client_token(load_config())
+    if not token:
+        print("[no service token found: start `leo serve` on this machine first, "
+              "or set LEO_TOKEN to the server's data/service.token]\n")
     print(_BANNER)
     print(f"[remote: {url}]  [session: {session}]\n")
     while True:
@@ -83,7 +92,8 @@ def _run_remote(url: str, session: str) -> None:
             continue
         payload = json.dumps({"message": user, "session": session}).encode("utf-8")
         req = urllib.request.Request(f"{url}/chat", data=payload,
-                                     headers={"Content-Type": "application/json"}, method="POST")
+                                     headers={"Content-Type": "application/json",
+                                              TOKEN_HEADER: token}, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=180) as resp:
                 obj = json.loads(resp.read())
