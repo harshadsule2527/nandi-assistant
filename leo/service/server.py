@@ -108,17 +108,24 @@ def _make_handler(orch: Orchestrator, token: str, allowed_hosts: set[str] | None
             if self.path != "/chat":
                 self._send(404, {"error": "not found"})
                 return
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+            except ValueError:
+                length = -1
+            if not 0 <= length <= _MAX_BODY:
+                self.close_connection = True
+                self._send(413, {"error": "bad or too large Content-Length"})
+                return
+            # Read the body even when refusing: closing a socket with unread data
+            # resets the connection, and the caller never sees the error reply.
+            body = self.rfile.read(length)
             refused = self._refusal()
             if refused is not None:
                 log.warning("chat request refused: %s", refused[1])
                 self._send(refused[0], {"error": refused[1]})
                 return
             try:
-                length = int(self.headers.get("Content-Length", 0))
-                if length > _MAX_BODY:
-                    self._send(413, {"error": "request too large"})
-                    return
-                data = json.loads(self.rfile.read(length) or b"{}")
+                data = json.loads(body or b"{}")
                 message = str(data.get("message", "")).strip()
                 session = str(data.get("session") or orch.config.get(
                     "app", "default_session", default="default"))

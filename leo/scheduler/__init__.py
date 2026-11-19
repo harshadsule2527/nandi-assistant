@@ -6,10 +6,10 @@ health checks and research runs.
 
 from __future__ import annotations
 
-from .notify import deliver
+from .notify import deliver, set_speaker
 from .reminder_notifier import ReminderNotifier
 
-__all__ = ["ReminderNotifier", "deliver", "start_reminder_notifier"]
+__all__ = ["ReminderNotifier", "deliver", "set_speaker", "start_reminder_notifier"]
 
 
 def start_reminder_notifier(config, tts=None) -> ReminderNotifier:

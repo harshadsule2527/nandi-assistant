@@ -17,7 +17,8 @@ fallback = "mock"
 
 [models.ollama]
 host = "http://localhost:11434"
-model = "qwen2.5:3b"                     # resident local model (fits fully in 6 GB VRAM = fast)
+model = "qwen2.5:7b-instruct"            # resident local model: best tool-calling score (python -m leo eval);
+                                         # "qwen2.5:3b" is ~0.7 s faster per turn but less accurate
 heavy_model = "qwen2.5-coder:14b"        # on-demand heavy model (Phase 2)
 temperature = 0.7
 keep_alive = "30m"                       # keep the model loaded so turns stay fast ("-1" = forever)
@@ -46,13 +47,15 @@ context_turns = 6                        # recent turns as context (smaller = fa
 [memory.ltm]
 # Long-term (vector) memory: facts/preferences that persist across sessions.
 enabled = true
-# "hashing" (default) is instant and uses no VRAM — the robust choice on 6 GB,
-# where an Ollama embed model would fight the chat model for memory. Switch to
-# "ollama" only if you have VRAM to spare (and have pulled embed_model).
-embedder = "hashing"                     # hashing | ollama | auto
-embed_model = "nomic-embed-text"         # used only when embedder is ollama/auto
+# "auto" (default) uses a small semantic embedding model on the CPU (fastembed,
+# ~70 MB, downloaded once into models/fastembed; needs pip install -e ".[memory]")
+# and falls back to "hashing" (no install, matches on spelling only) without it.
+# "ollama" uses an Ollama embed model instead, which competes for VRAM.
+embedder = "auto"                        # auto | fastembed | hashing | ollama
+fastembed_model = "BAAI/bge-small-en-v1.5"
+embed_model = "nomic-embed-text"         # used only when embedder is ollama
 top_k = 4                                # memories retrieved per chat turn
-min_score = 0.15                         # similarity threshold (0..1)
+min_score = 0                            # similarity threshold (0..1); 0 = the embedder's own default
 
 [logging]
 level = "INFO"                           # DEBUG | INFO | WARNING | ERROR (log file)
@@ -78,7 +81,7 @@ vad_stop_secs = 0.6                      # Pipecat: silence after speech before 
 # Pipecat: Leo only responds after hearing one of these, then stays awake for
 # wake_timeout_secs after each exchange. Empty list = respond to all speech.
 wake_phrases = ["hey leo", "hi leo", "ok leo", "okay leo", "hello leo", "leo"]
-wake_timeout_secs = 20
+wake_timeout_secs = 30                   # the terminal shows [listening] / [asleep] as this opens and closes
 
 [voice.record]
 # End of your turn is detected after this much trailing silence (ms).
@@ -88,7 +91,12 @@ max_ms = 15000          # hard cap on a single utterance
 rms_threshold = 500     # loudness treated as speech (lower if soft speech is missed)
 
 [voice.stt]
-model = "base.en"                        # faster-whisper size: tiny.en|base.en|small.en|...
+# faster-whisper model: tiny.en | base.en | small.en | distil-small.en | medium.en.
+# Bigger = fewer mishearings but slower on the CPU. base.en is the fast default;
+# try small.en if Leo often hears you wrong (downloads ~460 MB on first use).
+model = "base.en"
+# Words to bias recognition toward, comma separated (names Whisper gets wrong).
+hotwords = "Leo"
 compute_type = "int8"                    # CPU-friendly
 language = "en"
 

@@ -15,6 +15,7 @@ logs/
 models/
 *.db
 *.sqlite3
+evals/results/
 
 # Secrets / local config overrides
 .env

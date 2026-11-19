@@ -1,15 +1,21 @@
 """Long-term memory: a small SQLite-backed vector store.
 
-Stores facts with their embedding and does brute-force cosine search in pure
-Python — more than fast enough for a personal assistant's volume. Rows record
-which embedder produced them, so switching embedders never compares
-incompatible vectors (mismatched rows are simply skipped).
+Stores facts with their embedding and ranks them by cosine similarity. When
+the ``sqlite-vec`` extension is installed the comparison runs inside SQLite;
+otherwise a pure-Python scan does the same job (ample for a personal
+assistant's volume).
+
+Each row records which embedder produced it. When Leo starts with a different
+embedder, existing facts are re-embedded from their text, so switching models
+never loses memories. Saving a fact that says the same thing as an existing
+one replaces it instead of piling up duplicates.
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
+import struct
 import threading
 import time
 from dataclasses import dataclass
@@ -28,6 +34,17 @@ class MemoryHit:
     id: int
 
 
+def _pack(vec: list[float]) -> bytes:
+    return struct.pack(f"{len(vec)}f", *vec)  # float32 blob: sqlite-vec's native format
+
+
+def _unpack(raw) -> list[float]:
+    if isinstance(raw, (bytes, memoryview)):
+        raw = bytes(raw)
+        return list(struct.unpack(f"{len(raw) // 4}f", raw))
+    return json.loads(raw)  # rows written before the float32 format
+
+
 class LongTermMemory:
     _SCHEMA = """
     CREATE TABLE IF NOT EXISTS ltm (
@@ -40,39 +57,90 @@ class LongTermMemory:
     );
     """
 
-    def __init__(self, db_path, embedder: Embedder):
+    def __init__(self, db_path, embedder: Embedder, reindex: bool = True):
         self.embedder = embedder
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         with self._conn:
             self._conn.executescript(self._SCHEMA)
+        self._vec = self._load_sqlite_vec()
+        if reindex:
+            try:
+                self.reindex()
+            except Exception:  # noqa: BLE001 - old memories stay stored; retried next start
+                log.exception("could not re-embed existing memories")
+
+    def _load_sqlite_vec(self) -> bool:
+        try:
+            import sqlite_vec
+            self._conn.enable_load_extension(True)
+            sqlite_vec.load(self._conn)
+            self._conn.enable_load_extension(False)
+            return True
+        except Exception as exc:  # noqa: BLE001 - not installed / extensions disabled
+            log.debug("sqlite-vec unavailable (%s); using the Python scan", exc)
+            return False
+
+    def reindex(self) -> int:
+        """Re-embed facts stored by a different embedder. Returns how many."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, text FROM ltm WHERE embedder != ?", (self.embedder.name,)).fetchall()
+        for row in rows:
+            vec = _pack(self.embedder.embed(row["text"]))
+            with self._lock, self._conn:
+                self._conn.execute("UPDATE ltm SET embedder = ?, vec = ? WHERE id = ?",
+                                   (self.embedder.name, vec, row["id"]))
+        if rows:
+            log.info("re-embedded %d memories with %s", len(rows), self.embedder.name)
+        return len(rows)
+
+    def _rank(self, qvec: list[float], k: int, min_score: float) -> list[MemoryHit]:
+        with self._lock:
+            if self._vec:
+                rows = self._conn.execute(
+                    "SELECT id, text, meta, 1.0 - vec_distance_cosine(vec, ?) AS score FROM ltm "
+                    "WHERE embedder = ? ORDER BY score DESC LIMIT ?",
+                    (_pack(qvec), self.embedder.name, int(k)),
+                ).fetchall()
+                scored = [(float(r["score"]), r) for r in rows]
+            else:
+                rows = self._conn.execute(
+                    "SELECT id, text, meta, vec FROM ltm WHERE embedder = ?",
+                    (self.embedder.name,),
+                ).fetchall()
+                scored = sorted(((_dot(qvec, _unpack(r["vec"])), r) for r in rows),
+                                key=lambda pair: pair[0], reverse=True)[:k]
+        return [MemoryHit(score, r["text"], json.loads(r["meta"] or "{}"), r["id"])
+                for score, r in scored if score >= min_score]
 
     def add(self, text: str, meta: dict | None = None) -> int:
+        """Store a fact. If an existing one says the same thing, it is replaced
+        by the new wording (the newest version wins) and its id is returned."""
         vec = self.embedder.embed(text)
+        same = self._rank(vec, 1, self.embedder.duplicate_floor)
         with self._lock, self._conn:
+            if same:
+                self._conn.execute("UPDATE ltm SET text = ?, meta = ?, vec = ?, ts = ? WHERE id = ?",
+                                   (text, json.dumps(meta or {}), _pack(vec), time.time(), same[0].id))
+                return same[0].id
             cur = self._conn.execute(
                 "INSERT INTO ltm (text, meta, embedder, vec, ts) VALUES (?, ?, ?, ?, ?)",
-                (text, json.dumps(meta or {}), self.embedder.name, json.dumps(vec), time.time()),
+                (text, json.dumps(meta or {}), self.embedder.name, _pack(vec), time.time()),
             )
             return int(cur.lastrowid)
 
-    def search(self, query: str, k: int = 4, min_score: float = 0.0) -> list[MemoryHit]:
-        qvec = self.embedder.embed(query)
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT id, text, meta, vec FROM ltm WHERE embedder = ?",
-                (self.embedder.name,),
-            ).fetchall()
+    def search(self, query: str, k: int = 4, min_score: float | None = None) -> list[MemoryHit]:
+        """Most relevant facts for ``query``. ``min_score`` None uses the
+        embedder's own relevance threshold."""
+        if min_score is None:
+            min_score = self.embedder.recall_floor
+        return self._rank(self.embedder.embed_query(query), k, min_score)
 
-        hits: list[MemoryHit] = []
-        for row in rows:
-            vec = json.loads(row["vec"])
-            score = _dot(qvec, vec)
-            if score >= min_score:
-                hits.append(MemoryHit(score, row["text"], json.loads(row["meta"] or "{}"), row["id"]))
-        hits.sort(key=lambda h: h.score, reverse=True)
-        return hits[:k]
+    def delete(self, memory_id: int) -> bool:
+        with self._lock, self._conn:
+            return self._conn.execute("DELETE FROM ltm WHERE id = ?", (memory_id,)).rowcount == 1
 
     def count(self) -> int:
         with self._lock:

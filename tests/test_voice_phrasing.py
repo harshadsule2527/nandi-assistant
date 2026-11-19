@@ -1,0 +1,100 @@
+"""Spoken phrasing: polite wrappers reach the fast path, and speech-to-text
+slips ("Note pad ...") don't trigger the wrong tool. Cases come from a real
+voice session."""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import threading
+
+import pytest
+
+from leo.tools.memory_tools import RememberTool
+from leo.tools.registry import ToolRegistry, strip_politeness
+from leo.tools.reminders import parse_when
+
+
+@pytest.mark.parametrize("said, bare", [
+    ("Can you please open notepad for me?", "open notepad"),
+    ("could you open notepad", "open notepad"),
+    ("Hey, would you kindly open the calculator, please?", "open the calculator"),
+    ("I want you to open Spotify right now.", "open Spotify"),
+    ("I'd like you to remind me to call mom at 5", "remind me to call mom at 5"),
+    ("please open notepad", "open notepad"),
+    ("open notepad", "open notepad"),
+])
+def test_strip_politeness(said, bare):
+    assert strip_politeness(said) == bare
+
+
+def test_politeness_does_not_eat_questions():
+    assert strip_politeness("Can you explain black holes?") == "explain black holes"
+    assert strip_politeness("What can you do for me?") == "What can you do"
+    assert strip_politeness("thank you") == "thank you"
+
+
+class _Echo:
+    name = "echo"
+
+    def match(self, text):
+        return {"text": text} if text.lower().startswith("open ") else None
+
+
+def test_dispatch_tries_the_bare_command():
+    registry = ToolRegistry([_Echo()])
+    tool, args = registry.dispatch("Can you please open notepad for me?")
+    assert args == {"text": "open notepad"}
+    assert registry.dispatch("What can you do for me?") is None
+
+
+def test_note_pad_is_not_a_memory():
+    tool = RememberTool(ltm=None)
+    assert tool.match("Note pad is not open yet.") is None
+    assert tool.match("note the time") is None
+    assert tool.match("note that my car is red")["fact"] == "my car is red"
+    assert tool.match("make a note that I park on level 2")["fact"] == "I park on level 2"
+    assert tool.match("remember my car is red")["fact"] == "my car is red"
+
+
+def test_set_reminder_without_article():
+    from leo.tools.reminders import _CREATE_RE
+
+    m = _CREATE_RE.match("Set reminder in two minutes to drink water.")
+    assert m is not None
+    now = dt.datetime(2026, 11, 14, 11, 0)
+    when = parse_when(m.group("body"), now)
+    assert when is not None and when.text == "drink water"
+    assert when.due == now + dt.timedelta(minutes=2)
+
+
+def test_announcer_is_silent_until_bound_then_queues_speech():
+    pytest.importorskip("pipecat")
+    from pipecat.frames.frames import TTSSpeakFrame
+
+    from leo.voice_pipecat import VoiceAnnouncer
+
+    announcer = VoiceAnnouncer()
+    assert announcer.speak("Reminder: drink water") is False  # pipeline not up
+
+    queued = []
+
+    class _Worker:
+        async def queue_frame(self, frame):
+            queued.append(frame)
+
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    try:
+        announcer.bind(loop, _Worker())
+        assert announcer.speak("Reminder: drink water") is True
+        asyncio.run_coroutine_threadsafe(asyncio.sleep(0.05), loop).result(timeout=2)
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=2)
+        loop.close()
+    assert len(queued) == 1 and isinstance(queued[0], TTSSpeakFrame)
+    assert queued[0].text == "Reminder: drink water"
+    announcer.unbind()
+    assert announcer.speak("again") is False

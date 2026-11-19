@@ -3,8 +3,8 @@
 > A Jarvis-style, voice-first personal assistant with an orchestrator + specialist-agent
 > architecture. Local-first by design, with an opt-in cloud seam for heavy reasoning.
 
-Status: **Design finalized — ready to build Phase 1**
-Last updated: 2026-10-20
+Status: **Phases 1 and 2 built (cloud seam still a stub); Phase 3 not started**
+Last updated: 2026-11-12
 
 ---
 
@@ -215,24 +215,36 @@ Leo_Assistant/
 ## 7. Phased roadmap
 
 ### Phase 1 — "It feels like Jarvis" (MVP)
-- [ ] Project scaffold, config, logging.
-- [ ] Core service + thin client split (local socket/HTTP).
-- [ ] Voice loop: wake word → faster-whisper (CPU) → 7B local (Ollama) → Piper (CPU).
-- [ ] Streaming + barge-in for low latency.
-- [ ] Orchestrator with basic intent routing.
-- [ ] `ModelBackend` interface (local impl now; cloud stub).
-- [ ] Memory: SQLite + Chroma, with short-term conversation context.
-- [ ] 3 safe tools (e.g. time/reminders, read-only file lookup, calendar read).
-- [ ] Permission + confirmation layer (even with safe tools, wire it now).
-- [ ] Text-chat fallback.
+- [x] Project scaffold, config, logging.
+- [x] Core service + thin client split (local HTTP, token-protected).
+- [x] Voice loop: Whisper (CPU) → local model (Ollama) → Piper (CPU), on **Pipecat**
+      (replaced the hand-rolled loop; Silero VAD for turn-taking).
+- [ ] Streaming + barge-in for low latency. *Streaming is in. Barge-in only works with
+      headphones: on speakers the mic is muted while Leo talks (no echo cancellation yet).*
+- [ ] Wake word. *Works by matching "hey leo" in the transcript; a trained wake-word model
+      (so Whisper doesn't run on all speech) is still to do.*
+- [x] Orchestrator with basic intent routing (phrase patterns, then model function calling).
+- [x] `ModelBackend` interface (local impl now; cloud stub).
+- [x] Memory: SQLite conversation history + semantic long-term memory
+      (**fastembed + sqlite-vec** instead of Chroma: no server, no VRAM).
+- [x] Safe tools: reminders (natural dates, recurring, snooze), file lookup, calendar read,
+      remember / recall / forget.
+- [x] Permission + confirmation layer.
+- [x] Text-chat fallback.
+- [x] Tool-calling eval set (`python -m leo eval`) to choose models and catch regressions.
 **Done when:** you can hold a spoken conversation, get answers, set reminders, and it
 remembers context — fully offline.
 
 ### Phase 2 — Control + heavier brains
-- [ ] PC-control tools (app launch, scoped command runner, file ops) behind confirmation.
-- [ ] Coding agent.
-- [ ] On-demand heavy model path (local-14B offload *and/or* opt-in cloud seam live).
-- [ ] Expand permissions config + audit log coverage.
+- [x] PC-control tools (app launch, open file, write document, scoped command runner,
+      file ops) behind confirmation.
+- [x] Coding agent (Aider in an isolated git worktree; never merges or pushes).
+- [ ] On-demand heavy model path. *`heavy_model` is in the config but nothing reads it, and
+      the cloud backend is a stub.*
+- [x] Expanded permissions config + audit log coverage.
+- [x] Spoken reminders and coding-job results in the Pipecat voice path (plus a Windows
+      toast, so they are seen when Leo's window is not in front).
+- [ ] MCP client, so new tools come from existing servers behind the same permission gate.
 
 ### Phase 3 — Self-healing
 - [ ] Full observability (traces/metrics).

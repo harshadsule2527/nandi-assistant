@@ -51,13 +51,15 @@ def build_registry(config, ltm=None) -> ToolRegistry:
     ))
     registry.register(FileOpsTool(perms))
 
+    from ..models.hosts import prefer_ipv4_loopback
     from ..scheduler.notify import deliver
     from .coding_agent import CodingAgentTool
     coding = config.get("coding", default={}) or {}
     registry.register(CodingAgentTool(
         perms,
         model=coding.get("model", "ollama_chat/qwen3-coder:30b"),
-        api_base=config.get("models", "ollama", "host", default="http://localhost:11434"),
+        api_base=prefer_ipv4_loopback(
+            config.get("models", "ollama", "host", default="http://localhost:11434")),
         aider_cmd=coding.get("aider_cmd", "aider"),
         timeout=float(coding.get("timeout_secs", 1800)),
         worktree_dir=coding.get("worktree_dir", "~/.leo/worktrees"),
@@ -65,9 +67,11 @@ def build_registry(config, ltm=None) -> ToolRegistry:
     ))
 
     if ltm is not None:
-        from .memory_tools import RecallTool, RememberTool
+        from .memory_tools import ForgetTool, RecallTool, RememberTool
         top_k = int(config.get("memory", "ltm", "top_k", default=4))
-        min_score = float(config.get("memory", "ltm", "min_score", default=0.1))
+        # 0 = use the embedder's own relevance threshold.
+        min_score = float(config.get("memory", "ltm", "min_score", default=0) or 0) or None
+        registry.register(ForgetTool(ltm))          # before remember: "forget that ..."
         registry.register(RememberTool(ltm))
         registry.register(RecallTool(ltm, top_k=top_k, min_score=min_score))
     return registry

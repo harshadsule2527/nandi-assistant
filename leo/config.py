@@ -28,11 +28,17 @@ fallback = "mock"
 
 [models.ollama]
 host = "http://localhost:11434"
-model = "qwen2.5:3b"
+model = "qwen2.5:7b-instruct"
 heavy_model = "qwen2.5-coder:14b"
 temperature = 0.7
 keep_alive = "30m"
 num_predict = 220
+
+[agent]
+enabled = true
+max_steps = 4
+temperature = 0.3
+num_predict = 1500
 
 [models.cloud]
 enabled = false
@@ -45,13 +51,15 @@ context_turns = 6
 
 [memory.ltm]
 enabled = true
-embedder = "hashing"
+embedder = "auto"
+fastembed_model = "BAAI/bge-small-en-v1.5"
 embed_model = "nomic-embed-text"
 top_k = 4
-min_score = 0.15
+min_score = 0
 
 [logging]
 level = "INFO"
+console_level = "WARNING"
 dir = "logs"
 
 [voice]
@@ -59,8 +67,11 @@ engine = "auto"
 sample_rate = 16000
 wake_word = "hey_jarvis"
 wake_threshold = 0.35
-half_duplex = false
+half_duplex = true
+half_duplex_tail_secs = 0.5
 vad_stop_secs = 0.6
+wake_phrases = ["hey leo", "hi leo", "ok leo", "okay leo", "hello leo", "leo"]
+wake_timeout_secs = 30
 
 [voice.record]
 silence_ms = 1500
@@ -69,6 +80,7 @@ rms_threshold = 500
 
 [voice.stt]
 model = "base.en"
+hotwords = "Leo"
 compute_type = "int8"
 language = "en"
 

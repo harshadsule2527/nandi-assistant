@@ -185,3 +185,71 @@ def test_strip_wake_phrase():
     assert strip_wake_phrase("Leo open spotify", phrases) == "open spotify"
     assert strip_wake_phrase("Hey Leo.", phrases) == ""
     assert strip_wake_phrase("open chrome", phrases) == "open chrome"
+
+
+# -- false-claim guard: the model must not say it acted without calling a tool --
+
+def _claim_orch(tmp, steps, opened):
+    writer = WriteDocumentTool(_perms(tmp), opener=lambda app, p: opened.append(p))
+    backend = ScriptedBackend(steps)
+    return _orch(tmp, _perms(tmp), [writer], backend), backend
+
+
+def test_false_claim_is_not_spoken_and_the_retry_runs_the_tool():
+    with tempfile.TemporaryDirectory() as d:
+        tmp, opened = Path(d), []
+        orch, backend = _claim_orch(tmp, [
+            ["Notepad is ", "opening now."],                                   # claim, no tool call
+            [ToolCall("write_document", {"filename": "n.txt", "content": "hi"})],
+            ["I wrote the note and opened it."],
+        ], opened)
+        try:
+            chunks = list(orch.handle_stream("put hi in a note for me", "s"))
+            assert "".join(chunks) == "I wrote the note and opened it."
+            assert len(opened) == 1
+            retry = backend.calls[1]  # clean context: system + this request only
+            assert [m["role"] for m in retry] == ["system", "user"]
+            assert "must call the matching tool" in retry[0]["content"]
+            history = [m.content for m in orch.memory.recent("s", 10)]
+            assert history == ["put hi in a note for me", "I wrote the note and opened it."]
+        finally:
+            _close(orch)
+
+
+def test_repeated_false_claim_becomes_an_honest_failure():
+    with tempfile.TemporaryDirectory() as d:
+        tmp, opened = Path(d), []
+        orch, backend = _claim_orch(tmp, [["Sure, let's open Notepad."], ["I've opened Notepad for you."]], opened)
+        try:
+            reply = orch.handle("get notepad up", "s")
+            assert reply == "Sorry, I didn't manage to do that. Please ask me again."
+            assert opened == [] and len(backend.calls) == 2
+        finally:
+            _close(orch)
+
+
+def test_ordinary_answers_are_not_treated_as_claims():
+    from leo.orchestrator.orchestrator import _claims_action
+
+    for claim in ["Notepad is opening now.", "Sure, let's open Notepad.", "Opening Notepad.",
+                  "Your reminder to drink water in two minutes has been set.",
+                  "Got it - I'll remember that.", "I've set a reminder for 5 pm.",
+                  "Okay, launching Spotify now.", "Notepad is open on your screen now."]:
+        assert _claims_action(claim), claim
+    for answer in ["Tokyo is the capital of Japan.", "You're welcome!",
+                   "I can open files and folders, set reminders, write notes, and more.",
+                   "Opening a file means loading it from disk.",
+                   "A reminder is a note that fires at a set time.",
+                   "Which file would you like me to open?", "Do you want me to set a reminder?"]:
+        assert not _claims_action(answer), answer
+
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        long_answer = ["The capital of Japan is Tokyo, ", "a city of about fourteen million people ",
+                       "on the island of Honshu. ", "It has been the capital since 1869."]
+        orch, backend = _claim_orch(tmp, [long_answer], [])
+        try:
+            assert "".join(orch.handle_stream("capital of japan?", "s")) == "".join(long_answer)
+            assert len(backend.calls) == 1
+        finally:
+            _close(orch)

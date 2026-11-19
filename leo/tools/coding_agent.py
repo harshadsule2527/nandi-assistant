@@ -92,7 +92,7 @@ class CodingAgentTool(Tool):
     def __init__(self, permissions: Permissions, model: str, api_base: str = "",
                  aider_cmd: str = "aider", timeout: float = 1800.0,
                  worktree_dir: str | Path = "~/.leo/worktrees",
-                 sink: Callable[[str, str], None] | None = None,
+                 sink: Callable[..., None] | None = None,
                  runner: Runner | None = None, background: bool = True):
         self.permissions = permissions
         self.model = model
@@ -226,7 +226,18 @@ class CodingAgentTool(Tool):
                 self.current, self.last = None, job
         log.info("coding job finished", extra={"repo": job.repo, "branch": job.branch})
         if self.sink is not None:
-            self.sink("Coding job", job.result)
+            self.sink("Coding job", job.result, spoken=self._spoken(job))
+
+    @staticmethod
+    def _spoken(job: CodingJob) -> str:
+        """The result as a sentence worth hearing: no branch names, paths or git commands."""
+        result = job.result or ""
+        if "crashed" in result:
+            return f"The coding job in {job.repo} crashed. Ask me for the coding status for details."
+        if "made no changes" in result:
+            return f"The coding job in {job.repo} finished without making any changes."
+        return (f"The coding job in {job.repo} is finished. The changes are on their own branch and "
+                "nothing was merged. Ask me for the coding status for details.")
 
     def _summarize(self, job: CodingJob, repo_path: Path, rc: int, output: str) -> str:
         mins = (time.time() - job.started) / 60

@@ -59,6 +59,14 @@ def main(argv: list[str] | None = None) -> int:
     p_notifier.add_argument("--speak", action="store_true", help="also speak reminders aloud (needs a Piper voice)")
     p_notifier.add_argument("--interval", type=int, default=None, help="poll interval in seconds")
 
+    p_eval = sub.add_parser("eval", help="score tool-calling accuracy of one or more Ollama models")
+    p_eval.add_argument("--models", default=None, help="comma-separated Ollama models (default: the configured one)")
+    p_eval.add_argument("--cases", default=None, help="path to a .jsonl case file (default: evals/tool_calls.jsonl)")
+    p_eval.add_argument("--category", default=None, help="only run this category")
+    p_eval.add_argument("--limit", type=int, default=None, help="only run the first N cases")
+    p_eval.add_argument("--show-passes", action="store_true", help="list passing cases too")
+    p_eval.add_argument("--no-think", action="store_true", help="turn off reasoning for models that have it (qwen3)")
+
     sub.add_parser("version", help="print version")
 
     args = parser.parse_args(argv)
@@ -94,12 +102,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "voice" and args.engine == "pipecat":
-        from .scheduler import start_reminder_notifier
-        from .voice_pipecat import run_pipecat_voice
+        from .scheduler import set_speaker, start_reminder_notifier
+        from .voice_pipecat import VoiceAnnouncer, run_pipecat_voice
 
+        # Reminders and finished background jobs are spoken through the voice pipeline.
+        announcer = VoiceAnnouncer()
+        set_speaker(announcer.speak)
         notifier = start_reminder_notifier(config)
         try:
-            run_pipecat_voice(config)
+            run_pipecat_voice(config, announcer)
         except ImportError as exc:
             print("Pipecat/voice deps aren't in this interpreter "
                   f"({exc}).\nRun it from the 3.12 venv:\n"
@@ -121,17 +132,27 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         from .app import build_orchestrator
-        from .scheduler import start_reminder_notifier
+        from .scheduler import set_speaker, start_reminder_notifier
 
         orch = build_orchestrator(config)
         mode = "sim" if args.sim else ("real" if args.real else "auto")
         loop = build_voice(config, orch, mode=mode)
-        notifier = start_reminder_notifier(config, tts=loop.tts)
+        set_speaker(loop.tts.speak)  # reminders and finished background jobs
+        notifier = start_reminder_notifier(config)
         try:
             loop.run()
         finally:
             notifier.stop()
         return 0
+
+    if args.command == "eval":
+        from .evals.tool_calls import main as eval_main
+        return eval_main(
+            config,
+            models=[m.strip() for m in args.models.split(",") if m.strip()] if args.models else None,
+            cases_path=args.cases, category=args.category, limit=args.limit,
+            show_passes=args.show_passes, think=False if args.no_think else None,
+        )
 
     if args.command == "notifier":
         from .scheduler import ReminderNotifier

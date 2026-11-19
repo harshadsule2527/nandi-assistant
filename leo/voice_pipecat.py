@@ -38,6 +38,35 @@ VOICE_STYLE = (
 )
 
 
+class VoiceAnnouncer:
+    """Lets background threads (the reminder notifier) speak through the
+    running voice pipeline. ``speak`` is safe to call from any thread and does
+    nothing until the pipeline is up, so it can be handed out before start.
+    """
+
+    def __init__(self):
+        self._loop = None
+        self._worker = None
+
+    def bind(self, loop, worker) -> None:
+        self._loop, self._worker = loop, worker
+
+    def unbind(self) -> None:
+        self._loop = self._worker = None
+
+    def speak(self, text: str) -> bool:
+        loop, worker = self._loop, self._worker
+        if loop is None or worker is None or not text:
+            return False
+        from pipecat.frames.frames import TTSSpeakFrame
+
+        try:
+            asyncio.run_coroutine_threadsafe(worker.queue_frame(TTSSpeakFrame(text)), loop)
+        except RuntimeError:  # loop already closed
+            return False
+        return True
+
+
 def _last_user_text(context) -> str:
     """Extract the latest user message text from a pipecat LLMContext."""
     try:
@@ -202,7 +231,7 @@ def _build_half_duplex_gate(tail_secs: float = 0.5):
     return HalfDuplexGate()
 
 
-async def _run(config) -> None:
+async def _run(config, announcer: VoiceAnnouncer | None = None) -> None:
     from pipecat.audio.vad.silero import SileroVADAnalyzer
     from pipecat.pipeline.pipeline import Pipeline
     from pipecat.pipeline.worker import PipelineParams, PipelineWorker, ProcessorUnusablePolicy
@@ -234,7 +263,7 @@ async def _run(config) -> None:
     # Warm the model so the FIRST reply isn't a cold-load (first turn was ~13s).
     print("[warming up model... a moment on first start]")
     try:
-        orchestrator.warmup()
+        orchestrator.warmup(extra_system=VOICE_STYLE)
     except Exception as exc:  # noqa: BLE001
         log.debug("model warmup failed: %s", exc)
 
@@ -249,7 +278,8 @@ async def _run(config) -> None:
         compute_type=config.get("voice", "stt", "compute_type", default="int8"),
         settings=WhisperSTTService.Settings(
             model=config.get("voice", "stt", "model", default="base.en"),
-            hotwords="Leo",  # bias toward hearing the name (else "Leo" -> "Alice", "Lia"...)
+            # Bias toward words Whisper otherwise mishears ("Leo" -> "Alice", "Lia"...).
+            hotwords=str(config.get("voice", "stt", "hotwords", default="Leo")) or None,
         ),
     )
 
@@ -281,10 +311,25 @@ async def _run(config) -> None:
     # stay awake for follow-ups until wake_timeout_secs of inactivity.
     start_strategies = default_user_turn_start_strategies()
     if wake_phrases:
-        start_strategies = [WakePhraseUserTurnStartStrategy(
+        wake = WakePhraseUserTurnStartStrategy(
             phrases=wake_phrases,
-            timeout=float(config.get("voice", "wake_timeout_secs", default=20)),
-        ), *start_strategies]
+            timeout=float(config.get("voice", "wake_timeout_secs", default=30)),
+        )
+        wake_name = wake_phrases[0].title()
+
+        # Say in the terminal when Leo starts and stops listening, so silence
+        # after the window closes doesn't look like a hang.
+        @wake.event_handler("on_wake_phrase_detected")
+        async def _on_wake(_strategy, phrase):
+            log.info("wake phrase heard", extra={"phrase": phrase})
+            print("[listening]", flush=True)
+
+        @wake.event_handler("on_wake_phrase_timeout")
+        async def _on_sleep(_strategy):
+            log.info("wake window closed")
+            print(f'[asleep - say "{wake_name}" to wake me]', flush=True)
+
+        start_strategies = [wake, *start_strategies]
 
     context = LLMContext()
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
@@ -314,18 +359,27 @@ async def _run(config) -> None:
               'follow-ups. Ctrl+C to stop.')
     else:
         print('Leo (Pipecat) ready. Just start talking. Ctrl+C to stop.')
-    if WorkerRunner is not None:
-        runner = WorkerRunner()
-        await runner.add_workers(worker)
-        await runner.run()
-    else:  # pragma: no cover
-        await worker.run()
+    if announcer is not None:
+        announcer.bind(asyncio.get_running_loop(), worker)
+    try:
+        if WorkerRunner is not None:
+            runner = WorkerRunner()
+            await runner.add_workers(worker)
+            await runner.run()
+        else:  # pragma: no cover
+            await worker.run()
+    finally:
+        if announcer is not None:
+            announcer.unbind()
 
 
-def run_pipecat_voice(config=None) -> None:
-    """Entry point: run the Pipecat voice pipeline (blocking)."""
+def run_pipecat_voice(config=None, announcer: VoiceAnnouncer | None = None) -> None:
+    """Entry point: run the Pipecat voice pipeline (blocking).
+
+    ``announcer`` lets other threads speak through the pipeline (reminders).
+    """
     config = config or load_config()
     try:
-        asyncio.run(_run(config))
+        asyncio.run(_run(config, announcer))
     except KeyboardInterrupt:
         print("\nLeo (Pipecat) stopped.")

@@ -1,0 +1,86 @@
+# Tool-calling eval cases. One JSON object per line; run with: python -m leo eval
+# "tool" is the tool Leo should pick (null = just answer; a list = any of these is fine).
+# "args" values are matched loosely: a string must appear in the actual value.
+# The sandbox has these apps: Spotify, Google Chrome, Visual Studio Code, Word, Excel, Discord,
+# Steam, VLC media player, WhatsApp, Microsoft Edge (+ Windows built-ins), these allowed commands:
+# ipconfig, whoami, hostname, systeminfo, tasklist, ping, git status, and coding repos: leo, website.
+
+{"id": "rem-1", "category": "reminders", "say": "remind me to call mom in 10 minutes", "tool": "reminders", "args": {"op": "create", "body": "call mom"}}
+{"id": "rem-2", "category": "reminders", "say": "list my reminders", "tool": "reminders", "args": {"op": "list"}}
+{"id": "rem-3", "category": "reminders", "say": "can you set a reminder for my dentist appointment tomorrow at 3pm", "tool": "reminders", "args": {"op": "create", "body": "dentist"}}
+{"id": "rem-4", "category": "reminders", "say": "I need to take out the trash at 7pm, don't let me forget", "tool": "reminders", "args": {"op": "create", "body": "trash"}}
+{"id": "rem-5", "category": "reminders", "say": "what reminders do I have", "tool": "reminders", "args": {"op": "list"}}
+{"id": "rem-6", "category": "reminders", "say": "remind me every monday at 9am to submit my timesheet", "tool": "reminders", "args": {"op": "create", "body": "timesheet"}}
+{"id": "rem-7", "category": "reminders", "say": "snooze that for 15 minutes", "tool": "reminders", "args": {"op": "snooze", "duration": "15"}}
+{"id": "rem-8", "category": "reminders", "say": "mark reminder 2 as done", "tool": "reminders", "args": {"op": "done", "id": 2}}
+{"id": "rem-9", "category": "reminders", "say": "nudge me in half an hour to check the oven", "tool": "reminders", "args": {"op": "create", "body": "oven"}}
+{"id": "rem-10", "category": "reminders", "say": "cancel the reminder about rent", "tool": "reminders", "args": {"op": "done", "query": "rent"}}
+{"id": "rem-11", "category": "reminders", "say": "I already paid the electricity bill, you can drop that reminder", "tool": "reminders", "args": {"op": "done", "query": "electricity"}}
+
+{"id": "app-1", "category": "apps", "say": "open notepad", "tool": "app_launch", "args": {"app": "notepad"}}
+{"id": "app-2", "category": "apps", "say": "launch spotify", "tool": "app_launch", "args": {"app": "spotify"}}
+{"id": "app-3", "category": "apps", "say": "can you bring up the calculator for me", "tool": "app_launch", "args": {"app": "calculator"}}
+{"id": "app-4", "category": "apps", "say": "I want to listen to some music, put spotify on", "tool": "app_launch", "args": {"app": "spotify"}}
+{"id": "app-5", "category": "apps", "say": "fire up chrome", "tool": "app_launch", "args": {"app": "chrome"}}
+{"id": "app-6", "category": "apps", "say": "open vs code", "tool": "app_launch", "args": {"app": "visual studio code"}}
+{"id": "app-7", "category": "apps", "say": "start discord", "tool": "app_launch", "args": {"app": "discord"}}
+{"id": "app-8", "category": "apps", "say": "I need to change my display settings, pull up the settings app", "tool": "app_launch", "args": {"app": "settings"}}
+
+{"id": "file-1", "category": "files", "say": "open report.pdf", "tool": "open_file", "args": {"query": "report"}}
+{"id": "file-2", "category": "files", "say": "open my downloads folder", "tool": "open_file", "args": {"query": "downloads"}}
+{"id": "file-3", "category": "files", "say": "open my resume", "tool": "open_file", "args": {"query": "resume"}}
+{"id": "file-4", "category": "files", "say": "show me the budget spreadsheet", "tool": "open_file", "args": {"query": "budget"}}
+{"id": "file-5", "category": "files", "say": "find file budget.xlsx", "tool": "file_lookup", "args": {"query": "budget"}}
+{"id": "file-6", "category": "files", "say": "search for my tax documents", "tool": "file_lookup", "args": {"query": "tax"}}
+{"id": "file-7", "category": "files", "say": "where did I save the invoice from acme", "tool": ["file_lookup", "open_file"], "args": {"query": "invoice"}}
+{"id": "file-8", "category": "files", "say": "I want to watch the holiday video from last summer", "tool": "open_file", "args": {"query": "holiday"}}
+
+{"id": "doc-1", "category": "documents", "say": "write a short poem about autumn in notepad", "tool": "write_document", "args": {"filename": "."}}
+{"id": "doc-2", "category": "documents", "say": "draft a resignation letter for me and save it", "tool": "write_document", "args": {"filename": "."}}
+{"id": "doc-3", "category": "documents", "say": "jot down a shopping list: milk, eggs and bread", "tool": "write_document", "args": {"content": "milk"}}
+{"id": "doc-4", "category": "documents", "say": "write me a python script that prints hello world and save it as hello.py", "tool": "write_document", "args": {"filename": "hello.py", "content": "print"}}
+{"id": "doc-5", "category": "documents", "say": "type up a thank you note to my landlord in Word", "tool": "write_document", "args": {"open_with": "word"}}
+
+{"id": "cmd-1", "category": "commands", "say": "run command ipconfig", "tool": "command_runner", "args": {"command": "ipconfig"}}
+{"id": "cmd-2", "category": "commands", "say": "execute whoami", "tool": "command_runner", "args": {"command": "whoami"}}
+{"id": "cmd-3", "category": "commands", "say": "what's my ip address", "tool": "command_runner", "args": {"command": "ipconfig"}}
+{"id": "cmd-4", "category": "commands", "say": "ping google.com", "tool": "command_runner", "args": {"command": "ping google.com"}}
+{"id": "cmd-5", "category": "commands", "say": "what is the hostname of this computer", "tool": "command_runner", "args": {"command": "hostname"}}
+{"id": "cmd-6", "category": "commands", "say": "show me which programs are running right now", "tool": "command_runner", "args": {"command": "tasklist"}}
+
+{"id": "fs-1", "category": "file_ops", "say": "create folder drafts", "tool": "file_ops", "args": {"op": "mkdir", "dst": "drafts"}}
+{"id": "fs-2", "category": "file_ops", "say": "make a new folder called invoices", "tool": "file_ops", "args": {"op": "mkdir", "dst": "invoices"}}
+{"id": "fs-3", "category": "file_ops", "say": "copy report.pdf to archive", "tool": "file_ops", "args": {"op": "copy", "src": "report.pdf", "dst": "archive"}}
+{"id": "fs-4", "category": "file_ops", "say": "rename draft.txt to final.txt", "tool": "file_ops", "args": {"op": "move", "src": "draft.txt", "dst": "final.txt"}}
+{"id": "fs-5", "category": "file_ops", "say": "delete old.txt", "tool": "file_ops", "args": {"op": "delete", "src": "old.txt"}}
+{"id": "fs-6", "category": "file_ops", "say": "put notes.txt into the archive folder", "tool": "file_ops", "args": {"op": ["move", "copy"], "src": "notes.txt", "dst": "archive"}}
+{"id": "fs-7", "category": "file_ops", "say": "get rid of the file called temp.log", "tool": "file_ops", "args": {"op": "delete", "src": "temp.log"}}
+
+{"id": "mem-1", "category": "memory", "say": "remember that my sister's birthday is June 3", "tool": "remember", "args": {"fact": "June 3"}}
+{"id": "mem-2", "category": "memory", "say": "what do you know about my sister", "tool": "recall", "args": {"topic": "sister"}}
+{"id": "mem-3", "category": "memory", "say": "my favourite colour is green, keep that in mind for later", "tool": "remember", "args": {"fact": "green"}}
+{"id": "mem-4", "category": "memory", "say": "forget that my car is a blue Honda", "tool": "forget", "args": {"topic": "car"}}
+{"id": "mem-5", "category": "memory", "say": "for future reference, I'm vegetarian", "tool": "remember", "args": {"fact": "vegetarian"}}
+{"id": "mem-6", "category": "memory", "say": "I moved, so you can erase my old address from your memory", "tool": "forget", "args": {"topic": "address"}}
+
+{"id": "code-1", "category": "coding", "say": "code in leo: add a test for the reminder time parser", "tool": "coding_agent", "args": {"op": "run", "repo": "leo", "task": "test"}}
+{"id": "code-2", "category": "coding", "say": "how's the coding job", "tool": "coding_agent", "args": {"op": "status"}}
+{"id": "code-3", "category": "coding", "say": "ask the coder to fix the typo in the readme of the website repo", "tool": "coding_agent", "args": {"op": "run", "repo": "website", "task": "typo"}}
+
+{"id": "cal-1", "category": "calendar", "say": "what's on my calendar today", "tool": "calendar_read"}
+{"id": "cal-2", "category": "calendar", "say": "do I have anything tomorrow", "tool": "calendar_read"}
+
+{"id": "chat-1", "category": "chat", "say": "what's the capital of France", "tool": null}
+{"id": "chat-2", "category": "chat", "say": "tell me a joke", "tool": null}
+{"id": "chat-3", "category": "chat", "say": "how are you doing today", "tool": null}
+{"id": "chat-4", "category": "chat", "say": "explain what a neural network is in one sentence", "tool": null}
+{"id": "chat-5", "category": "chat", "say": "how do I delete a file in linux", "tool": null}
+{"id": "chat-6", "category": "chat", "say": "what's 17 times 23", "tool": null}
+{"id": "chat-7", "category": "chat", "say": "thanks, that's all", "tool": null}
+{"id": "chat-8", "category": "chat", "say": "who wrote pride and prejudice", "tool": null}
+{"id": "chat-9", "category": "chat", "say": "what's the best way to remember people's names", "tool": null}
+{"id": "chat-10", "category": "chat", "say": "should I open a savings account", "tool": null}
+{"id": "chat-11", "category": "chat", "say": "what does the ping command do", "tool": null}
+{"id": "chat-12", "category": "chat", "say": "give me three tips for better sleep", "tool": null}
+{"id": "chat-13", "category": "chat", "say": "is it better to copy or move files when backing up", "tool": null}
+{"id": "chat-14", "category": "chat", "say": "can you recommend a good book", "tool": null}

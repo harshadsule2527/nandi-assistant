@@ -49,7 +49,7 @@ def _tool(tmp, repo, runner, test_cmd="python -m pytest -q", results=None):
         "coding": {"repos": {"proj": {"path": str(repo), "test_cmd": test_cmd}}},
         "confirmation": {"require_for": ["code_change"]},
     }, tmp)
-    sink = (lambda title, text: results.append(text)) if results is not None else None
+    sink = (lambda title, text, spoken=None: results.append(text)) if results is not None else None
     tool = CodingAgentTool(perms, model="ollama_chat/test", worktree_dir=tmp / "wt",
                            runner=runner, background=False, sink=sink)
     return perms, tool

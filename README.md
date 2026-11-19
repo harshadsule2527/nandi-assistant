@@ -3,20 +3,27 @@
 A voice-first, local-first personal AI assistant. See
 [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) for the full architecture and roadmap.
 
-**Status:** Phase 1 scaffold — runnable text core (orchestrator + pluggable model
-backend + conversation memory + core service/client split).
+**Status:** Phase 1 (voice-first assistant) and Phase 2 (PC control, coding agent) are built.
+Not started: the cloud model path, self-healing (Phase 3), the research agent (Phase 4) and
+trading (Phase 5).
 
 ---
 
 ## Requirements
 
-- **Python 3.11+** (developed on 3.14). The Phase 1 text core uses **only the standard
-  library** — no installs needed to run it.
+- **Python 3.11+.** The text core uses **only the standard library**, so `python -m leo chat`
+  runs with no installs. For everything else use a **Python 3.12 virtual environment**
+  (pyaudio, which voice needs, has no 3.14 wheel):
+
+  ```bash
+  uv venv --python 3.12
+  uv pip install -e ".[all]"
+  ```
+
+  Or install features one at a time: `.[pipecat]` (voice), `.[memory]`, `.[reminders]`,
+  `.[control]`. Each feature falls back to a simpler built-in version when its extra is missing.
 - **Ollama** (optional, for real answers): https://ollama.com. Without it, Leo
   automatically uses an offline **mock backend** so you can still run the whole pipeline.
-
-> Note: voice and vector-DB packages (Phase 1b+) may not have wheels for Python 3.14 yet.
-> If their installs fail, use a Python 3.11/3.12 virtual environment for those phases.
 
 ## Run it now (no installs)
 
@@ -78,6 +85,25 @@ CPU to keep the GPU free for the LLM), **Piper** (TTS).
 - Real mic/model behaviour (and exact Piper API across versions) is finalized on *your*
   machine the first time you run `python -m leo voice` — the sim path is what's verified here.
 
+### Speed
+
+How fast Leo answers depends mostly on how fast the GPU generates text. Two things matter:
+
+- **Laptop power mode.** On Balanced or a quiet/silent vendor profile, the GPU is capped
+  well below its full power (an RTX 3060 Laptop measured 30 W and about 7 tokens/s on the
+  7b model). Use the vendor's Performance profile and Windows "Best performance" power
+  mode while plugged in. Check with `nvidia-smi` while Leo is answering.
+- **Model size.** `qwen2.5:3b` generates about twice as fast as `qwen2.5:7b-instruct` and
+  scores a little lower on tool calling (`python -m leo eval`).
+
+Leo already connects to Ollama on `127.0.0.1` even when the config says `localhost`
+(`localhost` costs about two seconds per request on Windows), and warms the model with the
+real tool prompt at start so the first turn is not slower than the rest.
+
+In voice mode the terminal prints `[listening]` when the wake phrase opens a conversation
+and `[asleep - say "Hey Leo" to wake me]` when `[voice] wake_timeout_secs` of silence
+closes it.
+
 ## Tools (Phase 1)
 
 Leo routes a request to a tool before falling back to the model. Three safe tools ship now
@@ -85,11 +111,12 @@ Leo routes a request to a tool before falling back to the model. Three safe tool
 
 | Tool          | Say                                            | Notes                                   |
 |---------------|------------------------------------------------|-----------------------------------------|
-| Reminders     | "remind me to call mom in 10 minutes" / "list my reminders" | Stored locally; a notifier fires them when due (see below). |
+| Reminders     | "remind me to call mom in 10 minutes" / "remind me to take vitamins every day at 9am" / "list my reminders" / "snooze for 30 minutes" / "mark reminder 3 done" / "cancel the reminder about rent" | Stored locally; a notifier fires them when due (see below). Understands dates like "next friday at 4"; repeating reminders reschedule themselves. |
 | File lookup   | "find file budget.xlsx"                        | Searches **only** dirs in `permissions.toml` (deny-by-default). |
 | Calendar read | "what's on my calendar today"                  | Reads a local `.ics` set in `[calendar] ics_path`. |
 | Remember      | "remember that my sister's birthday is June 3" | Saves a fact to long-term memory.       |
 | Recall        | "what do you know about my sister"             | Retrieves saved facts.                  |
+| Forget        | "forget that my car is a blue Honda"           | Deletes the best-matching fact and says which one. |
 
 To let file lookup search a folder, edit `config/permissions.toml`:
 
@@ -161,8 +188,9 @@ API key in your environment, and your code leaves the machine).
 ### Reminder notifier
 
 Reminders only *alert* you when the notifier is running. It polls the store and, when a
-reminder is due, prints it, beeps, shows a Windows toast (if `winotify` is installed), and
-speaks it when run with voice.
+reminder is due, prints it, beeps, shows a Windows toast (`winotify`, part of the
+`reminders` extra), and speaks it when a voice loop is running. Finished coding jobs are
+announced the same way.
 
 ```bash
 python -m leo notifier            # always-on; Ctrl+C to stop
@@ -177,17 +205,39 @@ running Leo fires reminders on its own. Poll interval: `[reminders] poll_seconds
 Facts you tell Leo to remember persist across sessions in a small SQLite **vector store**,
 and relevant ones are automatically pulled into context on each chat turn (so Leo can use
 them without you asking). Say *"remember that ..."* to save, *"what do you know about ..."*
-to recall.
+to recall, *"forget that ..."* to delete.
 
-The embedder is pluggable, like the model backend:
+Recall matches on **meaning**: after "remember that I'm allergic to peanuts", asking "can I
+eat a snickers bar" finds it. Saving a fact that rephrases an existing one replaces it
+instead of piling up duplicates.
 
-- **hashing** (default fallback): pure standard library, offline, zero-dependency — so
-  long-term memory works before Ollama is installed. Crude but functional.
-- **ollama**: real semantic embeddings via a local embedding model, used automatically when
-  available: `ollama pull nomic-embed-text`.
+The embedder is pluggable (`[memory.ltm] embedder` in `config/leo.toml`):
 
-Settings live under `[memory.ltm]` in `config/leo.toml` (`embedder`, `top_k`, `min_score`).
-Search is brute-force cosine in Python — ample for a personal assistant's volume.
+- **auto** (default): a small embedding model (bge-small, about 70 MB) run on the **CPU** by
+  `fastembed`, with `sqlite-vec` doing the search inside SQLite. It takes a few milliseconds
+  per lookup and uses no VRAM. Needs `pip install -e ".[memory]"`; the model downloads once
+  into `models/fastembed` and loads from disk after that.
+- **hashing**: pure standard library, used automatically when the extra isn't installed.
+  Matches on spelling only.
+- **ollama**: an Ollama embedding model (`ollama pull nomic-embed-text`); competes for VRAM.
+
+Switching embedders is safe: existing facts are re-embedded on the next start.
+
+## Tool-calling evals
+
+`evals/tool_calls.jsonl` holds 70 things a user might say and the tool Leo should pick
+(or none). The eval asks Leo what it *would* do and scores it. Nothing is executed: the
+tools see only a throwaway folder and a fixed list of apps.
+
+```bash
+python -m leo eval                                        # the configured model
+python -m leo eval --models qwen2.5:3b,qwen3:4b-instruct  # compare models
+python -m leo eval --category reminders --show-passes
+```
+
+It reports the pass rate, how often the right tool was chosen, and response time, and saves
+per-case results under `evals/results/`. Run it before changing the model, the agent prompt
+or a tool description, and add a case whenever Leo gets something wrong.
 
 ## Core service + client split
 
@@ -214,18 +264,20 @@ leo/
   memory/            # short-term (conversation) + long-term (vector) memory + embedders
   orchestrator/      # routing + confirmation flow + context assembly + model call
   tools/             # reminders, files, calendar, memory, app launch, commands, file ops, coding agent
+  evals/             # tool-calling eval runner (cases live in evals/tool_calls.jsonl)
   audit.py           # action audit log (SQLite)
   voice/             # wake word / STT / TTS engines + the voice loop (+ console sim)
   service/           # HTTP wrapper around the orchestrator
   client/            # text REPL
 config/              # leo.toml, permissions.toml
-tests/               # smoke tests (run on the offline mock backend)
+evals/               # eval cases
+tests/               # unit tests (run offline, on mock/scripted backends)
 ```
 
 ## Tests
 
 ```bash
-python -m pytest        # if pytest is installed
+python -m pytest        # needs pip install -e ".[dev]"
 ```
 
 ## Config highlights (`config/leo.toml`)

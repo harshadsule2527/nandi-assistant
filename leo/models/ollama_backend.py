@@ -13,6 +13,7 @@ from typing import Iterator
 
 from ..logging_setup import get_logger
 from .base import Message, ModelBackend, ToolCall
+from .hosts import LocalEndpoint
 
 log = get_logger("leo.models.ollama")
 
@@ -24,13 +25,17 @@ class OllamaBackend(ModelBackend):
     def __init__(self, host: str, model: str, temperature: float = 0.7,
                  timeout: float = 120.0, keep_alive: str = "30m", num_predict: int = 0,
                  think: bool | None = None):
-        self.host = host.rstrip("/")
+        self._endpoint = LocalEndpoint(host)  # "localhost" costs ~2 s per request on Windows
         self.model = model
         self.temperature = temperature
         self.timeout = timeout
         self.keep_alive = keep_alive  # keep the model resident so it doesn't reload each turn
         self.num_predict = num_predict  # cap reply length (tokens); 0 = unlimited
         self.think = think  # None = model default; False disables qwen3 "thinking"
+
+    @property
+    def host(self) -> str:
+        return self._endpoint.url
 
     def available(self) -> bool:
         """True if the Ollama server responds on /api/tags."""

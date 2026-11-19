@@ -77,6 +77,35 @@ def _parse_text_tool_call(text: str, names: set[str]) -> ToolCall | None:
     return None
 
 
+# Small models sometimes reply "Notepad is opening now" without calling the
+# tool. These patterns spot a reply that claims (or promises) an action, so a
+# turn where no tool ran can be retried instead of spoken.
+_ACT = (r"(?:open|launch|start|set|creat|sav|delet|mov|cop(?:y|i)|renam|writ|wrote|remov|cancel|snooz"
+        r"|add|clos|schedul|remember|run|ran|draft)\w*")
+_ACTION_CLAIM = re.compile(
+    r"\b(?:i(?:'ve| have|'m| am|'ll| will)|let's|let me)\s+(?:just\s+|now\s+|already\s+|go ahead and\s+)*" + _ACT
+    + r"|\b(?:is|are)\s+(?:now\s+|already\s+)?(?:opening|launching|starting|running|open|opened|launched|up|set)\b"
+    + r"|\b(?:has|have)\s+been\s+(?:\w+ly\s+)?" + _ACT
+    + r"|^\W*(?:(?:sure|okay|ok|alright|got it|done|certainly|of course)\W+)*"
+      r"(?:opening|launching|starting|setting|creating|saving|deleting|moving|copying|renaming|writing"
+      r"|removing|cancelling|canceling|snoozing|adding|closing|scheduling|running)\b"
+      # "Opening Notepad." is a claim; "Opening a file means ..." is an explanation.
+      r"(?![^.!?]*\b(?:means?|is|are|refers|involves|can|lets|allows|requires)\b)",
+    re.IGNORECASE,
+)
+_CLAIM_HOLD_CHARS = 80  # judge this much of a reply before any of it is spoken
+_CLAIM_NUDGE = (
+    "Important: saying something is done does not do it. If the user is asking you to do "
+    "something on the PC, you must call the matching tool now. Otherwise answer without saying "
+    "you did or will do anything."
+)
+_CLAIM_FAILED = "Sorry, I didn't manage to do that. Please ask me again."
+
+
+def _claims_action(text: str) -> bool:
+    return bool(_ACTION_CLAIM.search(text.replace("’", "'")))
+
+
 class _AgentUnavailable(Exception):
     """The backend can't do function calling (raised before anything was output)."""
 
@@ -115,6 +144,17 @@ class _Pending:
     expires: float  # time.monotonic() deadline
 
 
+@dataclass
+class Decision:
+    """Outcome of ``Orchestrator.preview``: which tool (if any) a turn goes to."""
+
+    route: str               # "fast" (phrase pattern) | "model" (function call or answer) | "chat"
+    tool: str | None         # tool name, or None when Leo just answers
+    args: dict | None        # the tool's args, as ``Tool.run`` would receive them
+    text: str = ""           # anything the model said
+    valid: bool = True       # False: the model called something that doesn't exist / can't be used
+
+
 class Orchestrator:
     def __init__(self, config, backend: ModelBackend, memory: MemoryStore,
                  registry=None, permissions=None, ltm=None, audit=None):
@@ -130,7 +170,8 @@ class Orchestrator:
         self.persona = config.get("app", "persona", default="You are Leo, a helpful assistant.")
         self.context_turns = int(config.get("memory", "context_turns", default=12))
         self.ltm_k = int(config.get("memory", "ltm", "top_k", default=4))
-        self.ltm_min = float(config.get("memory", "ltm", "min_score", default=0.15))
+        # 0 = use the embedder's own relevance threshold (they differ per model).
+        self.ltm_min = float(config.get("memory", "ltm", "min_score", default=0) or 0) or None
         self.agent_enabled = bool(config.get("agent", "enabled", default=True))
         self.agent_max_steps = int(config.get("agent", "max_steps", default=4))
         self.agent_temperature = float(config.get("agent", "temperature", default=0.3))
@@ -147,12 +188,34 @@ class Orchestrator:
             log.exception("long-term memory recall failed")
             return []
 
-    def warmup(self) -> None:
-        """Warm the model backend so the first real reply isn't a cold load."""
+    def warmup(self, extra_system: str | None = None) -> None:
+        """Load the model and prime its prompt cache, so the first real turn is
+        as fast as the rest.
+
+        The tool list and system prompt are ~1,300 tokens that the model server
+        caches between calls. Warming with the exact prompt a real turn uses
+        (pass the same ``extra_system`` the caller will use) pays that cost
+        here instead of on the user's first request.
+        """
         try:
-            list(self.backend.generate([Message("user", "hi")]))
+            if self._agent_available():
+                messages = [
+                    {"role": "system", "content": self._system_text("", extra_system, AGENT_GUIDE)},
+                    {"role": "user", "content": "hi"},
+                ]
+                for _ in self.backend.generate_with_tools(
+                        messages, self.registry.function_specs(),
+                        temperature=self.agent_temperature, num_predict=1):
+                    pass
+            else:
+                list(self.backend.generate([Message("user", "hi")], num_predict=1))
         except Exception as exc:  # noqa: BLE001 - warmup is best-effort
             log.debug("backend warmup failed: %s", exc)
+        if self.ltm is not None:
+            try:  # loads the embedding model, so the first recall isn't slow
+                self.ltm.embedder.embed_query("hi")
+            except Exception as exc:  # noqa: BLE001
+                log.debug("embedder warmup failed: %s", exc)
 
     def classify_intent(self, text: str) -> str:
         """Name of the tool that would handle ``text``, else 'chat'."""
@@ -161,6 +224,32 @@ class Orchestrator:
             if hit is not None:
                 return hit[0].name
         return "chat"
+
+    def preview(self, user_text: str, extra_system: str | None = None) -> "Decision":
+        """What Leo WOULD do with ``user_text``, without running any tool or
+        touching conversation memory. Used by the tool-calling evals."""
+        if self.registry is not None:
+            hit = self.registry.dispatch(user_text)
+            if hit is not None:
+                return Decision("fast", hit[0].name, hit[1])
+        if not self._agent_available():
+            return Decision("chat", None, None)
+        specs = self.registry.function_specs()
+        messages = [
+            {"role": "system", "content": self._system_text(user_text, extra_system, AGENT_GUIDE)},
+            {"role": "user", "content": user_text},
+        ]
+        text: list[str] = []
+        for item in self._stream_step(messages, specs):
+            if not isinstance(item, ToolCall):
+                text.append(item)
+                continue
+            resolved = self.registry.resolve_call(item.name, item.arguments)
+            if resolved is None:  # unknown function or unusable arguments
+                raw = f"{item.name}({json.dumps(item.arguments, default=str)[:200]})"
+                return Decision("model", item.name, None, raw, valid=False)
+            return Decision("model", resolved[0].name, resolved[1], "".join(text))
+        return Decision("model", None, None, "".join(text))
 
     def handle_stream(self, user_text: str, session: str,
                       extra_system: str | None = None) -> Iterator[str]:
@@ -214,7 +303,7 @@ class Orchestrator:
         system_text = self.persona
         if guide:
             system_text += "\n\n" + guide
-        facts = self._recall(user_text)
+        facts = self._recall(user_text) if user_text else []
         if facts:
             system_text += "\n\nRelevant things you remember about the user:\n" + \
                 "\n".join(f"- {f}" for f in facts)
@@ -262,26 +351,67 @@ class Orchestrator:
         said: list[str] = []      # everything the user saw/heard this turn
         output_started = False
         results: list[str] = []
+        tools_ran = False   # once a tool has run, "I opened it" is a report, not a false claim
+        nudged = False
         try:
             for _step in range(self.agent_max_steps):
                 text, calls = [], []
+                # Until a tool has run, hold the start of the reply back and
+                # check it doesn't claim an action nobody performed.
+                held, holding, claim = "", not tools_ran, False
                 try:
                     for item in self._stream_step(messages, specs):
                         if isinstance(item, ToolCall):
                             calls.append(item)
-                        else:
-                            output_started = True
-                            text.append(item)
-                            said.append(item)
-                            yield item
+                            continue
+                        text.append(item)
+                        if holding:
+                            held += item
+                            if len(held) < _CLAIM_HOLD_CHARS:
+                                continue
+                            holding = False
+                            claim = _claims_action(held)
+                            item = held
+                        if claim:
+                            continue
+                        output_started = True
+                        said.append(item)
+                        yield item
                 except RuntimeError as exc:
                     if not output_started and not results and "tool" in str(exc).lower():
                         log.warning("model can't call tools (%s); using plain chat", exc)
                         self._tools_broken = True
                         raise _AgentUnavailable() from exc
                     raise
+                if holding and held:  # a short reply: judge all of it
+                    claim = _claims_action(held)
+                if claim and calls:
+                    claim = False  # it is acting; the tool result will be reported next
+                elif claim:
+                    if nudged:
+                        log.warning("model claimed an action without a tool call twice",
+                                    extra={"session": session})
+                        output_started = True
+                        said.append(_CLAIM_FAILED)
+                        yield _CLAIM_FAILED
+                        return
+                    nudged = True
+                    log.info("model claimed an action without a tool call; retrying",
+                             extra={"session": session})
+                    # Retry without the conversation history: earlier replies that
+                    # claimed an action teach the model to do it again.
+                    messages = [
+                        {"role": "system", "content": messages[0]["content"] + "\n\n" + _CLAIM_NUDGE},
+                        {"role": "user", "content": user_text},
+                    ]
+                    continue
+                elif holding and held:
+                    output_started = True
+                    said.append(held)
+                    yield held
                 if not calls:
                     return
+                tools_ran = True
                 messages.append({"role": "assistant", "content": "".join(text),
                                  "tool_calls": [c.as_dict() for c in calls]})
                 results = []
@@ -300,6 +430,9 @@ class Orchestrator:
                 summary = (" " if said else "") + " ".join(results)
                 said.append(summary)
                 yield summary
+            elif not said:  # the retry used the last step
+                said.append(_CLAIM_FAILED)
+                yield _CLAIM_FAILED
         finally:
             reply = "".join(said).strip()
             if output_started or reply:

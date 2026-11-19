@@ -3,21 +3,38 @@ name = "leo-assistant"
 version = "0.1.0"
 description = "Leo - a voice-first, local-first personal AI assistant"
 requires-python = ">=3.11"
-# Phase 1 text core uses only the Python standard library (no runtime deps).
-# Optional voice / vector-DB / cloud extras are declared below and installed per phase.
+# The text core uses only the Python standard library (no runtime deps); every
+# feature below degrades gracefully when its extra isn't installed.
+# Everything at once (use a Python 3.12 venv: pyaudio has no 3.14 wheel):
+#   uv pip install -e ".[all]"
 dependencies = []
 
 [project.optional-dependencies]
-# Installed in Phase 1b (voice). May require Python 3.11/3.12 rather than 3.14.
+# Voice, current engine: Pipecat pipeline (Whisper STT, Silero VAD, Piper TTS, local audio).
+pipecat = [
+    "pipecat-ai>=1.13",
+    "pyaudio",
+    "faster-whisper",
+    "piper-tts",
+]
+# Voice, legacy hand-rolled loop.
 voice = [
     "faster-whisper",
     "openwakeword",
     "piper-tts",
     "sounddevice",
 ]
-# Installed when expanding memory beyond SQLite.
+# Semantic long-term memory: CPU embedding model + in-SQLite vector search.
 memory = [
-    "chromadb",
+    "fastembed",
+    "sqlite-vec",
+]
+# Natural-language reminder times ("next friday at 4"), recurring reminders, and
+# Windows toast notifications when a reminder or background job needs you.
+reminders = [
+    "dateparser",
+    "recurrent",
+    "winotify; sys_platform == 'win32'",
 ]
 # PC-control tools: Recycle Bin deletes; fuzzy app/file name matching.
 control = [
@@ -27,6 +44,12 @@ control = [
 # Opt-in cloud heavy-reasoning path (off by default).
 cloud = [
     "anthropic",
+]
+dev = [
+    "pytest",
+]
+all = [
+    "leo-assistant[pipecat,memory,reminders,control,dev]",
 ]
 
 [project.scripts]
@@ -38,3 +61,9 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["leo*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = [
+    "ignore:Flag style will be deprecated",
+]
