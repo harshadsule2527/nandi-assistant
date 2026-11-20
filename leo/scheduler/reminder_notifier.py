@@ -2,8 +2,9 @@
 
 Lightweight by design: a daemon thread polls the reminder store every few
 seconds, delivers any that are due, and marks them fired so they don't repeat.
-This is the seed of the Phase 3 scheduler; the same pattern will later drive
-self-healing health checks.
+
+The loop sends a heartbeat each round, so the watchdog can tell a hung loop
+from a healthy one (``alive``) and replace it (``restart``).
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ class ReminderNotifier:
         self.sink = sink or (lambda title, text: deliver(title, text, tts=self.tts))
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self.last_beat = 0.0  # monotonic time of the loop's last round
 
     def tick(self) -> int:
         """Fire all currently-due reminders. Returns how many fired."""
@@ -43,8 +45,12 @@ class ReminderNotifier:
             log.info("reminder fired", extra={"id": row["id"]})
         return fired
 
-    def _loop(self) -> None:
-        while not self._stop.wait(self.poll):
+    def _loop(self, stop: threading.Event) -> None:
+        # ``stop`` is this thread's own event: after a restart, a hung old thread
+        # that wakes up sees its event set and exits instead of running twice.
+        self.last_beat = time.monotonic()
+        while not stop.wait(self.poll):
+            self.last_beat = time.monotonic()
             try:
                 self.tick()
             except Exception:  # noqa: BLE001 - never let the loop die
@@ -53,11 +59,33 @@ class ReminderNotifier:
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
             return
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._loop, name="leo-reminder-notifier",
-                                        daemon=True)
+        self._spawn()
+
+    def _spawn(self) -> None:
+        self._stop = threading.Event()
+        self.last_beat = time.monotonic()
+        self._thread = threading.Thread(target=self._loop, args=(self._stop,),
+                                        name="leo-reminder-notifier", daemon=True)
         self._thread.start()
         log.info("reminder notifier started", extra={"poll_seconds": self.poll})
+
+    def alive(self, stale_after: float | None = None) -> bool:
+        """True while the loop thread runs and its heartbeat is fresh.
+
+        A round is one poll plus delivering what's due (a spoken reminder takes
+        a few seconds), so the default allows three polls plus a minute.
+        """
+        if self._thread is None or not self._thread.is_alive():
+            return False
+        limit = stale_after if stale_after is not None else 3 * self.poll + 60
+        return time.monotonic() - self.last_beat <= limit
+
+    def restart(self) -> None:
+        """Replace the loop thread, even if the old one is hung."""
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+        self._spawn()
 
     def stop(self) -> None:
         self._stop.set()

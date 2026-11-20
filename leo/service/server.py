@@ -1,17 +1,19 @@
 """Minimal HTTP service exposing the orchestrator (stdlib http.server).
 
 Endpoints:
-    GET  /health            -> {"status": "ok", "backend": "..."}
+    GET  /health            -> {"status": "ok", "backend": "..."}   (liveness, no token)
+    GET  /status            -> latest health report + metrics for the last hour
     POST /chat {message, session?}  -> {"reply": "..."}
 
-/chat can act on the PC, so it is locked down:
+/chat can act on the PC and /status describes what Leo has been doing, so
+both are locked down:
   - the caller must send the service token in ``X-Leo-Token`` (generated on
     first run into ``data/service.token``; clients on this machine read it
     from there, others pass it via the ``LEO_TOKEN`` environment variable);
   - requests carrying an ``Origin`` header are refused: that is a web page in
     a browser, never a Leo client;
   - the ``Host`` header must name this machine (blocks DNS rebinding);
-  - the body must be ``application/json``.
+  - the body must be ``application/json`` (POST only).
 
 Phase 1 is non-streaming over HTTP for simplicity; the in-process text client
 streams. Streaming over HTTP (SSE/websocket) is a later refinement.
@@ -27,6 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from ..logging_setup import get_logger
+from ..observability import set_attributes, span, telemetry_store
 from ..orchestrator import Orchestrator
 
 log = get_logger("leo.service")
@@ -74,8 +77,25 @@ def _hostname(host_header: str) -> str:
     return h.split(":", 1)[0]
 
 
-def _make_handler(orch: Orchestrator, token: str, allowed_hosts: set[str] | None = None):
-    """``allowed_hosts`` None disables the Host check (bound to all interfaces)."""
+def _status(monitor) -> dict:
+    out: dict = {"health": None, "metrics": []}
+    if monitor is not None:
+        report = monitor.last_report or monitor.run()
+        out["health"] = report.as_dict()
+    store = telemetry_store()
+    if store is not None:
+        out["metrics"] = [
+            {"name": s.name, "count": s.count, "errors": s.errors,
+             "p50_ms": round(s.p50_ms, 1), "p95_ms": round(s.p95_ms, 1), "max_ms": round(s.max_ms, 1)}
+            for s in store.operation_stats(3600)
+        ]
+    return out
+
+
+def _make_handler(orch: Orchestrator, token: str, allowed_hosts: set[str] | None = None,
+                  monitor=None):
+    """``allowed_hosts`` None disables the Host check (bound to all interfaces).
+    ``monitor`` (a HealthMonitor) backs ``/status``."""
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, code: int, obj: dict) -> None:
@@ -86,12 +106,12 @@ def _make_handler(orch: Orchestrator, token: str, allowed_hosts: set[str] | None
             self.end_headers()
             self.wfile.write(body)
 
-        def _refusal(self) -> tuple[int, str] | None:
+        def _refusal(self, needs_body: bool = True) -> tuple[int, str] | None:
             if self.headers.get("Origin") is not None:
                 return 403, "requests from web pages are not allowed"
             if allowed_hosts is not None and _hostname(self.headers.get("Host", "")) not in allowed_hosts:
                 return 403, "unexpected Host header"
-            if not self.headers.get("Content-Type", "").lower().startswith("application/json"):
+            if needs_body and not self.headers.get("Content-Type", "").lower().startswith("application/json"):
                 return 415, "Content-Type must be application/json"
             sent = self.headers.get(TOKEN_HEADER, "")
             if not hmac.compare_digest(sent.encode("utf-8"), token.encode("utf-8")):
@@ -101,6 +121,17 @@ def _make_handler(orch: Orchestrator, token: str, allowed_hosts: set[str] | None
         def do_GET(self):  # noqa: N802
             if self.path == "/health":
                 self._send(200, {"status": "ok", "backend": orch.backend.name})
+            elif self.path == "/status":
+                refused = self._refusal(needs_body=False)
+                if refused is not None:
+                    log.warning("status request refused: %s", refused[1])
+                    self._send(refused[0], {"error": refused[1]})
+                    return
+                try:
+                    self._send(200, _status(monitor))
+                except Exception as exc:  # noqa: BLE001
+                    log.exception("status request failed")
+                    self._send(500, {"error": str(exc)})
             else:
                 self._send(404, {"error": "not found"})
 
@@ -124,19 +155,23 @@ def _make_handler(orch: Orchestrator, token: str, allowed_hosts: set[str] | None
                 log.warning("chat request refused: %s", refused[1])
                 self._send(refused[0], {"error": refused[1]})
                 return
-            try:
-                data = json.loads(body or b"{}")
-                message = str(data.get("message", "")).strip()
-                session = str(data.get("session") or orch.config.get(
-                    "app", "default_session", default="default"))
-                if not message:
-                    self._send(400, {"error": "missing 'message'"})
-                    return
-                reply = orch.handle(message, session)
-                self._send(200, {"reply": reply, "session": session})
-            except Exception as exc:  # noqa: BLE001
-                log.exception("chat request failed")
-                self._send(500, {"error": str(exc)})
+            with span("leo.http.chat"):
+                try:
+                    data = json.loads(body or b"{}")
+                    message = str(data.get("message", "")).strip()
+                    session = str(data.get("session") or orch.config.get(
+                        "app", "default_session", default="default"))
+                    if not message:
+                        set_attributes(**{"http.status_code": 400})
+                        self._send(400, {"error": "missing 'message'"})
+                        return
+                    reply = orch.handle(message, session)
+                    set_attributes(**{"http.status_code": 200})
+                    self._send(200, {"reply": reply, "session": session})
+                except Exception as exc:  # noqa: BLE001
+                    log.exception("chat request failed")
+                    set_attributes(**{"http.status_code": 500})
+                    self._send(500, {"error": str(exc)})
 
         def log_message(self, *args):  # silence default stderr logging
             return
@@ -145,10 +180,10 @@ def _make_handler(orch: Orchestrator, token: str, allowed_hosts: set[str] | None
 
 
 def serve(orch: Orchestrator, host: str = "127.0.0.1", port: int = 8765,
-          token: str | None = None) -> None:
+          token: str | None = None, monitor=None) -> None:
     token = token or load_or_create_token(token_path(orch.config))
     allowed = None if host in _ANY_HOSTS else _LOCAL_HOSTS | {host.lower()}
-    server = ThreadingHTTPServer((host, port), _make_handler(orch, token, allowed))
+    server = ThreadingHTTPServer((host, port), _make_handler(orch, token, allowed, monitor))
     log.info("Leo service listening on http://%s:%d (backend=%s)", host, port, orch.backend.name)
     try:
         server.serve_forever()

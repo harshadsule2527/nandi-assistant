@@ -1,0 +1,176 @@
+"""Wires self-healing into a running Leo process (``leo serve`` / ``leo voice``).
+
+Starts one background scheduler that runs:
+
+* the watchdog, every ``[watchdog] interval_secs``;
+* the health checks, every ``[health] interval_secs`` and at each ``[health] cron`` time,
+  each healthy run followed by a known-good snapshot when one is due, and each newly
+  failing check followed by a diagnosis (one notification with the cause and the fix);
+* telemetry cleanup, daily (keeps ``[observability] retention_days`` of spans).
+"""
+
+from __future__ import annotations
+
+import time
+
+from ..logging_setup import get_logger
+from ..observability import telemetry_store
+from ..scheduler.jobs import JobScheduler, scheduler_available
+from .checks import CheckResult, build_checks
+from .diagnosis import Diagnoser
+from .monitor import HealthMonitor, HealthReport
+from .snapshots import SnapshotManager
+from .watchdog import OllamaComponent, ThreadComponent, Watchdog, is_local_url
+
+log = get_logger("leo.health.runtime")
+
+
+def _notify(title: str, text: str, spoken: str | None = None) -> None:
+    from ..scheduler.notify import deliver
+
+    deliver(title, text, spoken=spoken)
+
+
+def diagnosis_message(d, failing: list[str] | None = None) -> tuple[str, str]:
+    """(written, spoken) notification text for a diagnosis."""
+    lines = list(failing or [])
+    lines.append(d.headline())
+    if d.fix_steps:
+        lines.append(f"Fix: {d.fix_steps[0]}")
+    if d.code_change:
+        lines.append(f"A code fix is proposed: python -m leo diagnose fix {d.id}")
+    if d.id is not None:
+        lines.append(f"Details: python -m leo diagnose show {d.id}")
+    spoken = f"Something's wrong. {d.summary} I saved a diagnosis with the fix."
+    return "\n".join(lines), spoken
+
+
+class SelfHealing:
+    def __init__(self, monitor: HealthMonitor, watchdog: Watchdog, scheduler: JobScheduler | None,
+                 snapshots: SnapshotManager | None = None, diagnoser: Diagnoser | None = None,
+                 notify=None, model_interval_secs: float = 1800):
+        self.monitor = monitor
+        self.watchdog = watchdog
+        self.scheduler = scheduler
+        self.snapshots = snapshots
+        self.diagnoser = diagnoser
+        self.notify = notify
+        self.model_interval = float(model_interval_secs)
+        self._last_model_run = float("-inf")
+
+    def on_health_failure(self, failed: list[CheckResult]) -> bool:
+        """Monitor hook: diagnose newly failing checks in the background. Returns
+        True when the diagnosis will do the notifying."""
+        if self.diagnoser is None:
+            return False
+        if self.scheduler is not None:
+            self.scheduler.once("diagnose", 0.5, lambda: self.diagnose_failure(failed))
+        else:
+            self.diagnose_failure(failed)
+        return True
+
+    def diagnose_failure(self, failed: list[CheckResult]):
+        failing = [f"{r.name}: {r.detail}" for r in failed]
+        # The model is the slow, GPU-heavy part: at most one model diagnosis per interval.
+        use_model = time.monotonic() - self._last_model_run >= self.model_interval
+        report = self.monitor.last_report
+        names = {r.name for r in failed}
+        if report is None or not names <= {r.name for r in report.results if r.status == "fail"}:
+            # Diagnose what we were told about, even if the monitor has moved on since.
+            report = HealthReport(ts=time.time(), status="fail", results=list(failed))
+        try:
+            d = self.diagnoser.diagnose("health check failing: " + ", ".join(r.name for r in failed),
+                                        report=report, use_model=use_model)
+        except Exception:  # noqa: BLE001 - never lose the alert itself
+            log.exception("diagnosis failed")
+            if self.notify is not None:
+                self.notify("Leo health problem", "\n".join(failing))
+            return None
+        if d.source == "llm":
+            self._last_model_run = time.monotonic()
+        if self.notify is not None:
+            text, spoken = diagnosis_message(d, failing)
+            try:
+                self.notify("Leo health problem", text, spoken=spoken)
+            except Exception:  # noqa: BLE001
+                log.exception("diagnosis notification failed")
+        return d
+
+    def check(self):
+        """One health run, then a known-good snapshot if it was healthy and one is due."""
+        report = self.monitor.run()
+        if self.snapshots is not None:
+            try:
+                self.snapshots.after_health(report)
+            except Exception:  # noqa: BLE001 - a failed snapshot must not stop the checks
+                log.exception("automatic snapshot failed")
+        return report
+
+    def stop(self) -> None:
+        if self.scheduler is not None:
+            self.scheduler.shutdown()
+
+
+def _components(config, notifier) -> list:
+    comps = []
+    if notifier is not None:
+        comps.append(ThreadComponent("reminder_notifier", notifier))
+    w = lambda key, default: config.get("watchdog", key, default=default)  # noqa: E731
+    host = str(config.get("models", "ollama", "host", default="http://localhost:11434"))
+    uses_ollama = str(config.get("models", "default", default="ollama")).lower() == "ollama"
+    if uses_ollama and w("restart_ollama", True) and is_local_url(host):
+        comps.append(OllamaComponent(
+            host, config.resolve_path(config.get("logging", "dir", default="logs"))))
+    return comps
+
+
+def start_self_healing(config, notifier=None) -> SelfHealing:
+    """Build the watchdog + health monitor and schedule them. Never raises:
+    self-healing failing to start must not stop Leo from starting."""
+    store = telemetry_store()
+    w = lambda key, default: config.get("watchdog", key, default=default)  # noqa: E731
+    h = lambda key, default: config.get("health", key, default=default)  # noqa: E731
+    notify = _notify if h("notify", True) else None
+
+    watchdog = Watchdog(_components(config, notifier),
+                        max_restarts=int(w("max_restarts", 5)),
+                        window_secs=float(w("restart_window_mins", 10)) * 60, notify=notify)
+    snapshots = (SnapshotManager.from_config(config)
+                 if config.get("snapshots", "enabled", default=True) else None)
+    d = lambda key, default: config.get("diagnosis", key, default=default)  # noqa: E731
+    diagnoser = (Diagnoser.from_config(config, store=store, snapshots=snapshots)
+                 if d("enabled", True) else None)
+    monitor = HealthMonitor(build_checks(config, store=store, watchdog=watchdog, snapshots=snapshots),
+                            store=store, notify=notify)
+    healing = SelfHealing(monitor, watchdog, None, snapshots, diagnoser=diagnoser, notify=notify,
+                          model_interval_secs=float(d("min_interval_mins", 30)) * 60)
+    monitor.on_failure = healing.on_health_failure
+
+    if not scheduler_available():
+        log.warning('self-healing is off: APScheduler is not installed (pip install -e ".[ops]")')
+        return healing
+
+    try:
+        sched = JobScheduler()
+        if w("enabled", True):
+            sched.every("watchdog", float(w("interval_secs", 30)), watchdog.tick)
+        if h("enabled", True):
+            # First run shortly after start (the model may still be loading).
+            sched.every("health", float(h("interval_secs", 300)), healing.check, first_in=20)
+            for i, expr in enumerate(h("cron", []) or []):
+                try:
+                    sched.cron(f"health-cron-{i}", str(expr), healing.check)
+                except ValueError as exc:
+                    log.error("bad [health] cron entry %r: %s", expr, exc)
+        if store is not None:
+            keep = float(config.get("observability", "retention_days", default=7))
+            prune = lambda: store.prune(span_days=keep, health_days=max(keep, 30))  # noqa: E731
+            sched.cron("telemetry-prune", "17 3 * * *", prune)
+            sched.once("telemetry-prune-startup", 60, prune)
+        sched.start()
+        healing.scheduler = sched
+        log.info("self-healing started", extra={"jobs": sched.job_names(),
+                                                "components": [c.name for c in watchdog.components]})
+    except Exception:  # noqa: BLE001
+        log.exception("self-healing failed to start")
+    return healing

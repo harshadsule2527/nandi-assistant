@@ -254,18 +254,86 @@ web pages (any `Origin` header) are refused.
 This split is what lets voice I/O and other devices become thin clients later
 ("desktop now, server later").
 
+`GET /status` (same token) returns the latest health report and the last hour's metrics.
+
+## Self-healing (Phase 3)
+
+Needs the `ops` extra (`uv pip install -e ".[ops]"`, included in `.[all]`). Without it Leo runs
+as before, just without tracing or scheduled checks.
+
+```bash
+python -m leo health                          # run the health checks now (exit code 1 if any fail)
+python -m leo status                          # last health results, metrics, recent errors (last hour)
+python -m leo status --window 1440            # ...over the last day
+python -m leo supervise serve                 # run the service and restart it if it crashes
+python -m leo supervise voice --engine pipecat
+python -m leo snapshot list                   # known-good snapshots of config + data
+python -m leo snapshot create                 # health check, then snapshot now
+python -m leo snapshot show <id>              # what it holds, what changed since
+python -m leo snapshot restore <id>           # put it back (asks first; --only config|data)
+python -m leo diagnose                        # what's wrong and how to fix it, now
+python -m leo diagnose list                   # past diagnoses
+python -m leo diagnose show <id>              # cause, fix steps, the evidence it used
+python -m leo diagnose fix <id>               # hand a proposed code fix to the coding agent (asks first)
+```
+
+- **Traces and metrics.** Every turn, model call (with time to first token), tool run and
+  memory recall is an OpenTelemetry span, stored in `data/telemetry.db`. Nothing is sent
+  anywhere. With the Pipecat voice engine, Pipecat's own STT/TTS/turn spans land there too.
+  Metrics (count, error rate, p50/p95 latency per operation) are computed from the spans, and
+  JSON log lines carry the `trace_id` of the span they were written in.
+- **Health checks.** Ollama up with the model pulled, every config file parses, database
+  integrity and writability, free disk, share of failed turns, p95 time to first word.
+  `leo serve`, `leo voice` and `leo notifier` run them every 5 minutes (and at any
+  `[health] cron` times), keep the results, and tell you when a check starts failing (with a
+  diagnosis, see below) and when it recovers.
+- **Watchdog.** Every 30 s it restarts dead components: the reminder notifier thread
+  (also when it hangs), and a local Ollama that stopped answering (`ollama serve`). Restarts
+  back off, and a component that keeps dying is left down and you are told.
+- **Supervisor.** `leo supervise <command>` restarts a crashed Leo process with backoff, and
+  stops (and tells you) if it crash-loops. A clean exit (Ctrl+C) ends it. Before giving up it
+  restores the last known-good config if the config changed since (see below), and retries.
+- **Snapshots and rollback.** A snapshot holds `config/*.toml` and a consistent copy of
+  `data/leo.db` (conversations, memories, reminders, audit log), plus the git commit Leo was
+  running. One is taken after a health run with no failing check, at most daily, and sooner
+  when the config changed, so a config edit that works becomes the new known-good state.
+  The newest 10 are kept in `data/snapshots/`. Every restore first snapshots the current
+  state (`pre-restore ...`), so it can be undone. What Leo does on its own is limited:
+  automatic rollback only ever restores config, never `permissions.toml` (that could re-grant
+  access you removed) and never data (that would lose newer conversations). If the database
+  check fails, the notification names the snapshot and the command to restore it. Code is
+  never rolled back: `snapshot show` gives the commit if you want to `git checkout` it.
+- **Diagnosis.** When a check starts failing, or `leo supervise` gives up on a crash loop, Leo
+  works out the likely cause and sends one notification with the cause and the fix. Known
+  problems (Ollama down, model not pulled, bad config, damaged database, low disk) are
+  answered by fixed rules, so this works even when the model is the thing that's down.
+  Anything else goes to the local model with the evidence: warning and error log lines with
+  their tracebacks, failed traces, the Leo source lines involved, config changed since the
+  last known-good snapshot, and a crashed process's stderr. Log text is passed as data the
+  model must not take instructions from, only a local backend is ever used, and automatic
+  model diagnoses run at most every 30 minutes. Leo never applies a fix: when a traceback
+  points into Leo's code the diagnosis may propose a code change, and `leo diagnose fix <id>`
+  shows the exact task, asks you, then runs it as a coding-agent job on its own branch
+  (nothing merged; recorded in the audit log).
+
+Settings live in `[observability]`, `[health]`, `[watchdog]`, `[snapshots]` and
+`[diagnosis]` in `config/leo.toml`.
+
 ## Layout
 
 ```
 leo/
   config.py          # loads config/leo.toml (+ optional leo.local.toml)
-  logging_setup.py   # console + JSON file logs (input for self-healing later)
+  logging_setup.py   # console + JSON file logs (with trace ids)
   models/            # ModelBackend interface: ollama | mock | cloud (stub)
   memory/            # short-term (conversation) + long-term (vector) memory + embedders
   orchestrator/      # routing + confirmation flow + context assembly + model call
   tools/             # reminders, files, calendar, memory, app launch, commands, file ops, coding agent
   evals/             # tool-calling eval runner (cases live in evals/tool_calls.jsonl)
   audit.py           # action audit log (SQLite)
+  observability/     # OpenTelemetry tracing into a local SQLite store; metrics from spans
+  health/            # health checks, monitor, watchdog, `leo supervise`, `leo health/status`
+  scheduler/         # reminder notifier, notifications, APScheduler jobs
   voice/             # wake word / STT / TTS engines + the voice loop (+ console sim)
   service/           # HTTP wrapper around the orchestrator
   client/            # text REPL
@@ -287,6 +355,9 @@ python -m pytest        # needs pip install -e ".[dev]"
 - `[memory] context_turns` — how many recent turns feed back as context.
 
 - `[tools]` — confirmation timeout, command timeout and working directory.
+- `[observability]` / `[health]` / `[watchdog]` / `[snapshots]` / `[diagnosis]` — tracing
+  retention, check interval and thresholds, restart limits, snapshot retention and automatic
+  config rollback, and which model diagnoses failures and how often.
 
 Permissions (`config/permissions.toml`) are **deny-by-default**; the PC-control tools
 consult this gate.

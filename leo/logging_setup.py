@@ -1,8 +1,9 @@
 """Structured logging for Leo.
 
 Writes human-readable lines to the console and JSON lines to ``logs/leo.log``.
-The JSON log is the raw material the self-healing layer will consume later, so
-every record carries a timestamp, level, logger name, and message.
+The JSON log is raw material for the self-healing layer, so every record carries
+a timestamp, level, logger name, and message, plus the trace/span ids of the
+span that was current (see ``leo.observability``).
 """
 
 from __future__ import annotations
@@ -12,8 +13,18 @@ import logging
 import logging.handlers
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 
 _CONFIGURED = False
+
+# Set by leo.observability: returns (trace_id, span_id) of the current span, or None.
+_trace_ids: Callable[[], tuple[str, str] | None] | None = None
+
+
+def set_trace_id_provider(fn: Callable[[], tuple[str, str] | None] | None) -> None:
+    """Let JSON log lines carry the current trace/span ids (log <-> trace correlation)."""
+    global _trace_ids
+    _trace_ids = fn
 
 
 class _JsonFormatter(logging.Formatter):
@@ -26,6 +37,13 @@ class _JsonFormatter(logging.Formatter):
         }
         if record.exc_info:
             payload["exc"] = self.formatException(record.exc_info)
+        if _trace_ids is not None:
+            try:
+                ids = _trace_ids()
+            except Exception:  # noqa: BLE001 - a log line must never fail
+                ids = None
+            if ids:
+                payload["trace_id"], payload["span_id"] = ids
         # Include any structured extras attached via logger.info(..., extra={...}).
         for key, val in record.__dict__.items():
             if key not in _RESERVED and not key.startswith("_"):

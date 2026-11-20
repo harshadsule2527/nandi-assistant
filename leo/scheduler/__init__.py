@@ -1,15 +1,19 @@
 """Leo scheduler: timed background jobs.
 
-Phase 1b ships the reminder notifier. Later phases reuse this for self-healing
-health checks and research runs.
+* ``ReminderNotifier``: fires reminders at their due time (its own light loop,
+  so reminders work with no extras installed).
+* ``JobScheduler``: interval and crontab-style jobs on APScheduler (``ops``
+  extra), used by self-healing for health checks, the watchdog and cleanup.
 """
 
 from __future__ import annotations
 
+from .jobs import JobScheduler, scheduler_available
 from .notify import deliver, set_speaker
 from .reminder_notifier import ReminderNotifier
 
-__all__ = ["ReminderNotifier", "deliver", "set_speaker", "start_reminder_notifier"]
+__all__ = ["JobScheduler", "ReminderNotifier", "deliver", "scheduler_available", "set_speaker",
+           "start_reminder_notifier"]
 
 
 def start_reminder_notifier(config, tts=None) -> ReminderNotifier:

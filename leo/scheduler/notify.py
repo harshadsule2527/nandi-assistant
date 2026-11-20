@@ -57,13 +57,29 @@ def _toast(title: str, text: str) -> bool:
         return False
 
 
+def _console(line: str) -> None:
+    """Print without ever raising: a console that can't show a character (output
+    redirected on Windows uses cp1252) or no console at all (pythonw) must not
+    stop the toast and speech channels."""
+    try:
+        print(line, flush=True)
+    except UnicodeEncodeError:
+        enc = getattr(sys.stdout, "encoding", None) or "ascii"
+        try:
+            print(line.encode(enc, "replace").decode(enc), flush=True)
+        except Exception:  # noqa: BLE001
+            pass
+    except (OSError, ValueError, AttributeError):  # closed or missing stdout
+        pass
+
+
 def deliver(title: str, text: str, tts=None, spoken: str | None = None) -> None:
     """Deliver one notification across all available channels.
 
     ``spoken`` is what to say aloud when it should differ from the written
     text (a job summary with branch names and paths reads badly as speech).
     """
-    print(f"\n\U0001f514  {title}: {text}\n", flush=True)
+    _console(f"\n\U0001f514  {title}: {text}\n")
     _beep()
     _toast(title, text)
     with _speaker_lock:

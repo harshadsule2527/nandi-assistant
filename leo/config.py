@@ -103,6 +103,47 @@ ics_path = ""
 
 [reminders]
 poll_seconds = 15
+
+[observability]
+enabled = true
+db_path = "data/telemetry.db"
+retention_days = 7
+
+[health]
+enabled = true
+interval_secs = 300
+cron = []
+notify = true
+window_mins = 15
+min_samples = 5
+error_rate_warn = 0.2
+error_rate_fail = 0.5
+latency_warn_ms = 5000
+disk_warn_gb = 2.0
+disk_fail_gb = 0.5
+
+[watchdog]
+enabled = true
+interval_secs = 30
+restart_ollama = true
+max_restarts = 5
+restart_window_mins = 10
+
+[snapshots]
+enabled = true
+dir = "data/snapshots"
+keep = 10
+min_interval_hours = 24
+auto_rollback_config = true
+
+[diagnosis]
+enabled = true
+use_model = true
+model = ""
+num_ctx = 8192
+max_evidence_chars = 8000
+window_mins = 60
+min_interval_mins = 30
 """
 
 

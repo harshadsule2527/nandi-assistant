@@ -53,6 +53,9 @@ class OllamaBackend(ModelBackend):
         num_predict = opts.get("num_predict", self.num_predict)
         if num_predict and num_predict > 0:
             options["num_predict"] = num_predict
+        if opts.get("num_ctx"):
+            # Context window. A value other than the loaded one makes Ollama reload the model.
+            options["num_ctx"] = int(opts["num_ctx"])
         payload = {
             "model": model,
             "messages": messages,
@@ -60,6 +63,8 @@ class OllamaBackend(ModelBackend):
             "keep_alive": opts.get("keep_alive", self.keep_alive),
             "options": options,
         }
+        if opts.get("format"):
+            payload["format"] = opts["format"]  # "json" or a JSON schema (structured output)
         if self.think is not None:
             payload["think"] = self.think  # qwen3-style reasoning on/off (off = fast replies)
         return payload

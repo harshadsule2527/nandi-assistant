@@ -3,8 +3,8 @@
 > A Jarvis-style, voice-first personal assistant with an orchestrator + specialist-agent
 > architecture. Local-first by design, with an opt-in cloud seam for heavy reasoning.
 
-Status: **Phases 1 and 2 built (cloud seam still a stub); Phase 3 not started**
-Last updated: 2026-11-12
+Status: **Phases 1–3 built (Phase 2 cloud seam still a stub); Phase 4 not started**
+Last updated: 2026-11-20
 
 ---
 
@@ -131,10 +131,14 @@ Target: **< 800 ms to first spoken word**, via streaming at every stage.
 ### 4.6 Observability
 - Structured logging (JSON), basic metrics, and action traces. This is the *input* to
   self-healing — build it before Phase 3.
+- **Built on OpenTelemetry** (`ops` extra), exporting to a local SQLite store instead of a
+  collector, so it stays offline. Metrics are derived from spans. Moving to a home server
+  later only means adding an OTLP exporter.
 
 ### 4.7 Scheduler
 - Local cron-like scheduler to trigger self-healing checks and (Phase 4) research runs at
-  configured times.
+  configured times. **APScheduler** (interval + crontab triggers, no overlapping runs,
+  missed runs collapsed). Reminders keep their own light loop so they need no extras.
 
 ### 4.8 Trading agent (crypto, autonomous — online, opt-in)
 **Decision:** crypto; LLM decides autonomously *within hard, code-enforced limits*.
@@ -247,11 +251,29 @@ remembers context — fully offline.
 - [ ] MCP client, so new tools come from existing servers behind the same permission gate.
 
 ### Phase 3 — Self-healing
-- [ ] Full observability (traces/metrics).
-- [ ] Health checks + watchdog (auto-restart dead components).
-- [ ] Known-good snapshots + rollback.
-- [ ] LLM failure-diagnosis from logs → proposes fix; code changes approval-gated.
-- [ ] Scheduler runs health checks at configured times.
+- [x] Full observability (traces/metrics). *OpenTelemetry spans for turns, model calls
+      (time to first token), tools and memory recall, plus Pipecat's voice spans, stored in a
+      local SQLite file (`data/telemetry.db`, no collector, nothing sent out). Metrics are
+      computed from the spans; JSON logs carry trace ids. `leo status`, `GET /status`.*
+- [x] Health checks + watchdog (auto-restart dead components). *Checks: Ollama + model,
+      DB integrity, disk, failed-turn rate, latency. Watchdog restarts the reminder notifier
+      (dead or hung) and a local Ollama, with backoff and a crash-loop limit.
+      `leo supervise <command>` restarts a crashed Leo process.*
+- [x] Known-good snapshots + rollback. *Config files + a consistent SQLite backup of Leo's
+      DB + the git commit, taken after healthy checks (daily, or when config changed).
+      `leo supervise` rolls config back to known-good on a crash loop after a config edit
+      (never permissions.toml or data). Data restore is manual and confirmed
+      (`leo snapshot restore`); every restore is itself snapshotted, so it can be undone.
+      Code is never rolled back automatically (approval-gated).*
+- [x] LLM failure-diagnosis from logs → proposes fix; code changes approval-gated. *Runs on
+      a newly failing check and on a supervisor crash loop (one notification with cause and
+      fix), or `leo diagnose`. Known failures answered by a deterministic playbook (works with
+      Ollama down); the rest by the local model with structured output over an evidence
+      bundle (log errors + tracebacks, failed spans, source at the failing lines, config
+      changes, crash stderr). Local backend only; log text treated as data. Code fixes run only
+      via `leo diagnose fix <id>` after approval, as a coding-agent job on its own branch.*
+- [x] Scheduler runs health checks at configured times. *APScheduler: interval plus
+      crontab-style `[health] cron` times; notifies on failure and recovery.*
 
 ### Phase 4 — Self-learning (research agent)
 - [ ] Decide online policy (this component needs internet — explicit, manual enable).

@@ -110,6 +110,26 @@ def test_deliver_survives_a_failing_speaker_and_prefers_an_explicit_tts(monkeypa
         notify.set_speaker(None)
 
 
+def test_deliver_still_speaks_when_the_console_cannot_show_the_bell(monkeypatch):
+    """Output redirected on Windows is cp1252, which has no bell emoji: that
+    must not stop the toast and speech channels (it used to raise first)."""
+    import io
+    import sys
+
+    _quiet(monkeypatch)
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252"))
+    said = []
+    notify.set_speaker(said.append)
+    try:
+        notify.deliver("Reminder", "call mom")
+    finally:
+        notify.set_speaker(None)
+    assert said == ["Reminder: call mom"]
+    sys.stdout.flush()
+    assert b"call mom" in raw.getvalue()
+
+
 def test_coding_job_spoken_summary_has_no_paths_or_git_commands():
     job = CodingJob(repo="leo", task="t", branch="leo/fix-x", worktree=Path("C:/w/leo-fix-x"),
                     base="abc123", started=0.0)

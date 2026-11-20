@@ -3,6 +3,11 @@
     python -m leo chat            # text chat (in-process, streaming)
     python -m leo chat --remote http://127.0.0.1:8765
     python -m leo serve           # run the core HTTP service
+    python -m leo supervise serve # ...and restart it if it crashes
+    python -m leo health          # run the health checks now
+    python -m leo status          # recent metrics, errors, health
+    python -m leo snapshot list   # known-good snapshots (create | show | restore)
+    python -m leo diagnose        # what's wrong and how to fix it (list | show | fix)
     python -m leo version
 """
 
@@ -15,12 +20,20 @@ from .config import load_config
 from .logging_setup import setup_logging
 
 
-def _init_logging(config) -> None:
+def _init_logging(config, service: str = "leo") -> None:
     setup_logging(
         level=config.get("logging", "level", default="INFO"),
         log_dir=config.resolve_path(config.get("logging", "dir", default="logs")),
         console_level=config.get("logging", "console_level", default="WARNING"),
     )
+    from .observability import setup_observability
+
+    try:
+        setup_observability(config, service_name=service)
+    except Exception:  # noqa: BLE001 - telemetry problems must never stop Leo starting
+        import logging
+
+        logging.getLogger("leo").exception("observability setup failed; continuing without it")
 
 
 def _build_notifier_tts(config):
@@ -67,6 +80,37 @@ def main(argv: list[str] | None = None) -> int:
     p_eval.add_argument("--show-passes", action="store_true", help="list passing cases too")
     p_eval.add_argument("--no-think", action="store_true", help="turn off reasoning for models that have it (qwen3)")
 
+    sub.add_parser("health", help="run Leo's health checks now (exit code 1 if any fail)")
+
+    p_status = sub.add_parser("status", help="recent metrics, errors and health results")
+    p_status.add_argument("--window", type=float, default=60, help="minutes to look back (default 60)")
+
+    p_snap = sub.add_parser("snapshot", help="known-good snapshots of config and data, and rollback")
+    snap_sub = p_snap.add_subparsers(dest="snap_command")
+    snap_sub.add_parser("list", help="list snapshots, newest first")
+    p_snap_create = snap_sub.add_parser("create", help="health check, then snapshot config and data")
+    p_snap_create.add_argument("--label", default="manual")
+    p_snap_show = snap_sub.add_parser("show", help="details of one snapshot, and what changed since")
+    p_snap_show.add_argument("id")
+    p_snap_restore = snap_sub.add_parser("restore", help="put a snapshot back (asks first)")
+    p_snap_restore.add_argument("id")
+    p_snap_restore.add_argument("--only", choices=["config", "data"], default=None,
+                                help="restore only the config files or only the database")
+    p_snap_restore.add_argument("--yes", action="store_true", help="don't ask for confirmation")
+
+    p_diag = sub.add_parser(
+        "diagnose", help="diagnose recent failures: likely cause and fix (run | list | show | fix)",
+        description="leo diagnose [run]  |  leo diagnose list  |  leo diagnose show <id>  |  "
+                    "leo diagnose fix <id>  (hands a proposed code fix to the coding agent, after you approve)")
+    p_diag.add_argument("action", nargs="?", choices=["run", "list", "show", "fix"], default="run")
+    p_diag.add_argument("id", nargs="?", type=int, help="diagnosis number (show / fix)")
+    p_diag.add_argument("--window", type=float, default=None, help="minutes to look back (run; default 60)")
+    p_diag.add_argument("--yes", action="store_true", help="fix: don't ask for confirmation")
+
+    p_sup = sub.add_parser("supervise", help="run a Leo command and restart it if it crashes",
+                           description="e.g. leo supervise serve | leo supervise voice --engine pipecat")
+    p_sup.add_argument("leo_args", nargs=argparse.REMAINDER, help="the leo command to keep running")
+
     sub.add_parser("version", help="print version")
 
     args = parser.parse_args(argv)
@@ -80,7 +124,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
     config = load_config()
-    _init_logging(config)
+    service = args.command
+    if args.command == "voice":
+        service = f"voice-{args.engine}"
+    _init_logging(config, service=f"leo-{service}")
     session = getattr(args, "session", None) or config.get("app", "default_session", default="default")
 
     if args.command == "chat":
@@ -90,18 +137,22 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "serve":
         from .app import build_orchestrator
+        from .health import start_self_healing
         from .scheduler import start_reminder_notifier
         from .service import serve
 
         orch = build_orchestrator(config)
         notifier = start_reminder_notifier(config)
+        healing = start_self_healing(config, notifier)
         try:
-            serve(orch, host=args.host, port=args.port)
+            serve(orch, host=args.host, port=args.port, monitor=healing.monitor)
         finally:
+            healing.stop()
             notifier.stop()
         return 0
 
     if args.command == "voice" and args.engine == "pipecat":
+        from .health import start_self_healing
         from .scheduler import set_speaker, start_reminder_notifier
         from .voice_pipecat import VoiceAnnouncer, run_pipecat_voice
 
@@ -109,6 +160,7 @@ def main(argv: list[str] | None = None) -> int:
         announcer = VoiceAnnouncer()
         set_speaker(announcer.speak)
         notifier = start_reminder_notifier(config)
+        healing = start_self_healing(config, notifier)
         try:
             run_pipecat_voice(config, announcer)
         except ImportError as exc:
@@ -117,6 +169,7 @@ def main(argv: list[str] | None = None) -> int:
                   "  .venv\\Scripts\\python -m leo voice --engine pipecat")
             return 1
         finally:
+            healing.stop()
             notifier.stop()
         return 0
 
@@ -132,6 +185,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         from .app import build_orchestrator
+        from .health import start_self_healing
         from .scheduler import set_speaker, start_reminder_notifier
 
         orch = build_orchestrator(config)
@@ -139,11 +193,90 @@ def main(argv: list[str] | None = None) -> int:
         loop = build_voice(config, orch, mode=mode)
         set_speaker(loop.tts.speak)  # reminders and finished background jobs
         notifier = start_reminder_notifier(config)
+        healing = start_self_healing(config, notifier)
         try:
             loop.run()
         finally:
+            healing.stop()
             notifier.stop()
         return 0
+
+    if args.command == "health":
+        from .health.cli import run_health
+        return run_health(config)
+
+    if args.command == "status":
+        from .health.cli import print_status
+        return print_status(config, window_mins=args.window)
+
+    if args.command == "snapshot":
+        from .health import cli as health_cli
+
+        sc = args.snap_command or "list"
+        if sc == "list":
+            return health_cli.snapshot_list(config)
+        if sc == "create":
+            return health_cli.snapshot_create(config, label=args.label)
+        if sc == "show":
+            return health_cli.snapshot_show(config, args.id)
+        return health_cli.snapshot_restore(config, args.id, only=args.only, yes=args.yes)
+
+    if args.command == "supervise":
+        from .health.supervisor import supervise
+        from .scheduler import deliver
+
+        leo_args = [a for a in args.leo_args if a != "--"]
+        if not leo_args or leo_args[0] in ("supervise", "version", "health", "status"):
+            print("usage: leo supervise <command> [args]   e.g. leo supervise serve")
+            return 2
+        w = lambda key, default: config.get("watchdog", key, default=default)  # noqa: E731
+        rollback = None
+        if (config.get("snapshots", "enabled", default=True)
+                and config.get("snapshots", "auto_rollback_config", default=True)):
+            from .health.snapshots import SnapshotManager
+
+            snapshots = SnapshotManager.from_config(config)
+
+            def rollback():
+                done = snapshots.rollback_config()
+                if done is None:
+                    return None
+                good, files = done
+                return f"restored {', '.join(files)} from known-good snapshot {good.id} ({good.when})"
+
+        on_give_up = None
+        if config.get("diagnosis", "enabled", default=True):
+            from .health.diagnosis import Diagnoser
+            from .observability import telemetry_store
+
+            def on_give_up(code: int, stderr: str):
+                from .health.snapshots import SnapshotManager
+
+                snaps = (SnapshotManager.from_config(config)
+                         if config.get("snapshots", "enabled", default=True) else None)
+                d = Diagnoser.from_config(config, store=telemetry_store(), snapshots=snaps).diagnose(
+                    f"crash loop: leo {' '.join(leo_args)} exited with code {code}",
+                    extra={"exit_code": code, "command": f"leo {' '.join(leo_args)}",
+                           "stderr": stderr[-3000:]})
+                return f"Likely cause: {d.headline()} Details: python -m leo diagnose show {d.id}"
+
+        return supervise(leo_args, max_restarts=int(w("max_restarts", 5)),
+                         window_secs=float(w("restart_window_mins", 10)) * 60, notify=deliver,
+                         rollback=rollback, on_give_up=on_give_up)
+
+    if args.command == "diagnose":
+        from .health import cli as health_cli
+
+        if args.action in ("show", "fix") and args.id is None:
+            print(f"usage: leo diagnose {args.action} <id>   (ids: leo diagnose list)")
+            return 2
+        if args.action == "list":
+            return health_cli.diagnose_list(config)
+        if args.action == "show":
+            return health_cli.diagnose_show(config, args.id)
+        if args.action == "fix":
+            return health_cli.diagnose_fix(config, args.id, yes=args.yes)
+        return health_cli.diagnose_run(config, window_mins=args.window)
 
     if args.command == "eval":
         from .evals.tool_calls import main as eval_main
@@ -158,11 +291,18 @@ def main(argv: list[str] | None = None) -> int:
         from .scheduler import ReminderNotifier
         from .tools.reminders import ReminderStore
 
+        from .health import start_self_healing
+
         tts = _build_notifier_tts(config) if args.speak else None
         store = ReminderStore(config.resolve_path(config.get("memory", "db_path", default="data/leo.db")))
         poll = args.interval or int(config.get("reminders", "poll_seconds", default=15))
         print(f"Leo reminder notifier running (every {poll}s). Press Ctrl+C to stop.")
-        ReminderNotifier(store, poll_seconds=poll, tts=tts).run_forever()
+        notifier = ReminderNotifier(store, poll_seconds=poll, tts=tts)
+        healing = start_self_healing(config, notifier)
+        try:
+            notifier.run_forever()
+        finally:
+            healing.stop()
         print("notifier stopped.")
         return 0
 

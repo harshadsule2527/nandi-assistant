@@ -41,6 +41,15 @@ control = [
     "send2trash",
     "rapidfuzz",
 ]
+# Self-healing (Phase 3): OpenTelemetry traces kept in a local SQLite file (nothing
+# is sent anywhere), the scheduler that runs health checks and the watchdog, and a
+# cross-process lock for snapshots.
+ops = [
+    "opentelemetry-api>=1.33,<2",
+    "opentelemetry-sdk>=1.33,<2",
+    "apscheduler>=3.10,<4",
+    "filelock>=3.12",
+]
 # Opt-in cloud heavy-reasoning path (off by default).
 cloud = [
     "anthropic",
@@ -49,7 +58,7 @@ dev = [
     "pytest",
 ]
 all = [
-    "leo-assistant[pipecat,memory,reminders,control,dev]",
+    "leo-assistant[pipecat,memory,reminders,control,ops,dev]",
 ]
 
 [project.scripts]

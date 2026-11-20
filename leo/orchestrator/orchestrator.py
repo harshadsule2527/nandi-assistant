@@ -17,6 +17,10 @@ Leo asks "Should I ...? Say yes or no." and parks the action per session. The
 next turn resolves it: yes runs it, no cancels it, anything else drops it and
 is handled as a normal turn. Parked actions expire after
 ``[tools] confirm_timeout_secs``. Every tool action is written to the audit log.
+
+Tracing: each turn is a ``leo.turn`` span (attribute ``leo.intent`` says which
+path handled it) with child spans for model calls (``leo.model``, including
+time to first token), tool runs (``leo.tool``) and memory recall.
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ from typing import Iterator
 
 from ..logging_setup import get_logger
 from ..memory import MemoryStore
+from ..observability import mark_error, set_attributes, span, traced_iter
 from ..models.base import Message, ModelBackend, ToolCall
 from ..tools.base import Tool
 
@@ -182,11 +187,15 @@ class Orchestrator:
         """Fetch relevant long-term memories to ground a chat reply."""
         if self.ltm is None:
             return []
-        try:
-            return [h.text for h in self.ltm.search(text, k=self.ltm_k, min_score=self.ltm_min)]
-        except Exception:  # noqa: BLE001 - recall must never break a turn
-            log.exception("long-term memory recall failed")
-            return []
+        with span("leo.memory.recall") as sp:
+            try:
+                facts = [h.text for h in self.ltm.search(text, k=self.ltm_k, min_score=self.ltm_min)]
+            except Exception as exc:  # noqa: BLE001 - recall must never break a turn
+                log.exception("long-term memory recall failed")
+                mark_error(f"recall failed: {exc}")
+                return []
+            sp.set_attribute("leo.memory.hits", len(facts))
+            return facts
 
     def warmup(self, extra_system: str | None = None) -> None:
         """Load the model and prime its prompt cache, so the first real turn is
@@ -258,11 +267,16 @@ class Orchestrator:
         ``extra_system`` appends a one-off instruction to the system prompt for
         this turn (e.g. the voice loop asking for plain spoken-style replies).
         """
+        return traced_iter("leo.turn", self._turn(user_text, session, extra_system),
+                           **{"leo.session": session, "leo.input_chars": len(user_text)})
+
+    def _turn(self, user_text: str, session: str, extra_system: str | None) -> Iterator[str]:
         # 0) A parked confirmation gets first claim on this turn.
         pending = self._pending.pop(session, None)
         if pending is not None:
             msg = self._resolve_pending(pending, user_text, session)
             if msg is not None:
+                set_attributes(**{"leo.intent": "confirm", "leo.tool": pending.tool.name})
                 yield from self._tool_reply(session, user_text, msg)
                 return
 
@@ -271,12 +285,14 @@ class Orchestrator:
             hit = self.registry.dispatch(user_text)
             if hit is not None:
                 tool, args = hit
+                set_attributes(**{"leo.intent": "tool", "leo.tool": tool.name})
                 yield from self._tool_reply(session, user_text, self._run_tool(tool, args, session))
                 return
 
         # 2) Let the model decide: answer, or call tools.
         if self._agent_available():
             try:
+                set_attributes(**{"leo.intent": "agent"})
                 yield from self._agent_turn(user_text, session, extra_system)
                 return
             except _AgentUnavailable:
@@ -285,13 +301,14 @@ class Orchestrator:
         # 3) Plain chat via the model. Build context from history BEFORE persisting
         #    the current user turn, so the user message is not duplicated.
         log.info("turn", extra={"session": session, "intent": "chat"})
+        set_attributes(**{"leo.intent": "chat"})
         system_text = self._system_text(user_text, extra_system)
         history = self.memory.recent(session, self.context_turns)
         messages = [Message("system", system_text), *history, Message("user", user_text)]
         self.memory.add(session, "user", user_text)
 
         chunks: list[str] = []
-        for chunk in self.backend.generate(messages):
+        for chunk in traced_iter("leo.model", self.backend.generate(messages), **self._model_attrs()):
             chunks.append(chunk)
             yield chunk
 
@@ -313,6 +330,10 @@ class Orchestrator:
 
     # -- model-driven tool calling ---------------------------------------------
 
+    def _model_attrs(self, **extra) -> dict:
+        return {"leo.backend": self.backend.name,
+                "leo.model": getattr(self.backend, "model", None) or self.backend.name, **extra}
+
     def _agent_available(self) -> bool:
         return (self.agent_enabled and not self._tools_broken and self.registry is not None
                 and getattr(self.backend, "supports_tools", False)
@@ -323,8 +344,9 @@ class Orchestrator:
         tool call written out by hand, which is held back and parsed."""
         names = {s["function"]["name"] for s in specs}
         buf, passthrough = "", False
-        for item in self.backend.generate_with_tools(messages, specs, temperature=self.agent_temperature,
-                                                     num_predict=self.agent_num_predict):
+        stream = self.backend.generate_with_tools(messages, specs, temperature=self.agent_temperature,
+                                                  num_predict=self.agent_num_predict)
+        for item in traced_iter("leo.model", stream, **self._model_attrs(**{"leo.with_tools": True})):
             if isinstance(item, ToolCall) or passthrough:
                 yield item
                 continue
@@ -353,8 +375,10 @@ class Orchestrator:
         results: list[str] = []
         tools_ran = False   # once a tool has run, "I opened it" is a report, not a false claim
         nudged = False
+        steps = 0
         try:
             for _step in range(self.agent_max_steps):
+                steps += 1
                 text, calls = [], []
                 # Until a tool has run, hold the start of the reply back and
                 # check it doesn't claim an action nobody performed.
@@ -396,6 +420,7 @@ class Orchestrator:
                         yield _CLAIM_FAILED
                         return
                     nudged = True
+                    set_attributes(**{"leo.agent.claim_retry": True})
                     log.info("model claimed an action without a tool call; retrying",
                              extra={"session": session})
                     # Retry without the conversation history: earlier replies that
@@ -434,6 +459,7 @@ class Orchestrator:
                 said.append(_CLAIM_FAILED)
                 yield _CLAIM_FAILED
         finally:
+            set_attributes(**{"leo.agent.steps": steps})
             reply = "".join(said).strip()
             if output_started or reply:
                 self.memory.add(session, "user", user_text)
@@ -488,12 +514,16 @@ class Orchestrator:
 
     def _execute(self, tool: Tool, args: dict, action: str | None, session: str) -> str:
         log.info("tool", extra={"session": session, "tool": tool.name})
-        try:
-            result = tool.run(args)
-        except Exception as exc:  # noqa: BLE001 - a failing tool must not kill the turn
-            log.exception("tool %s failed", tool.name)
-            self._audit(session, tool, action, args, "error", False, str(exc))
-            return f"Sorry, that failed: {exc}"
+        with span("leo.tool", **{"leo.tool": tool.name, "leo.action": action}) as sp:
+            try:
+                result = tool.run(args)
+            except Exception as exc:  # noqa: BLE001 - a failing tool must not kill the turn
+                log.exception("tool %s failed", tool.name)
+                mark_error(f"{type(exc).__name__}: {exc}")
+                self._audit(session, tool, action, args, "error", False, str(exc))
+                return f"Sorry, that failed: {exc}"
+            # ok=False is an expected outcome (file not found...), not a fault in Leo.
+            sp.set_attribute("leo.tool.ok", bool(result.ok))
         self._audit(session, tool, action, args, "ran", result.ok, result.message)
         return result.message
 

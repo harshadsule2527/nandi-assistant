@@ -14,7 +14,27 @@ from .base import Tool, ToolResult
 from .permissions import Permissions, load_permissions
 from .registry import ToolRegistry
 
-__all__ = ["Tool", "ToolResult", "ToolRegistry", "Permissions", "load_permissions", "build_registry"]
+__all__ = ["Tool", "ToolResult", "ToolRegistry", "Permissions", "load_permissions", "build_registry",
+           "build_coding_agent"]
+
+
+def build_coding_agent(config, perms: Permissions, sink=None, background: bool = True):
+    """The coding agent as configured (used by the registry and by ``leo diagnose fix``)."""
+    from ..models.hosts import prefer_ipv4_loopback
+    from .coding_agent import CodingAgentTool
+
+    coding = config.get("coding", default={}) or {}
+    return CodingAgentTool(
+        perms,
+        model=coding.get("model", "ollama_chat/qwen3-coder:30b"),
+        api_base=prefer_ipv4_loopback(
+            config.get("models", "ollama", "host", default="http://localhost:11434")),
+        aider_cmd=coding.get("aider_cmd", "aider"),
+        timeout=float(coding.get("timeout_secs", 1800)),
+        worktree_dir=coding.get("worktree_dir", "~/.leo/worktrees"),
+        sink=sink,
+        background=background,
+    )
 
 
 def build_registry(config, ltm=None) -> ToolRegistry:
@@ -51,20 +71,8 @@ def build_registry(config, ltm=None) -> ToolRegistry:
     ))
     registry.register(FileOpsTool(perms))
 
-    from ..models.hosts import prefer_ipv4_loopback
     from ..scheduler.notify import deliver
-    from .coding_agent import CodingAgentTool
-    coding = config.get("coding", default={}) or {}
-    registry.register(CodingAgentTool(
-        perms,
-        model=coding.get("model", "ollama_chat/qwen3-coder:30b"),
-        api_base=prefer_ipv4_loopback(
-            config.get("models", "ollama", "host", default="http://localhost:11434")),
-        aider_cmd=coding.get("aider_cmd", "aider"),
-        timeout=float(coding.get("timeout_secs", 1800)),
-        worktree_dir=coding.get("worktree_dir", "~/.leo/worktrees"),
-        sink=deliver,
-    ))
+    registry.register(build_coding_agent(config, perms, sink=deliver))
 
     if ltm is not None:
         from .memory_tools import ForgetTool, RecallTool, RememberTool

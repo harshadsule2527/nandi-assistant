@@ -129,3 +129,65 @@ ics_path = ""
 [reminders]
 # How often the notifier checks for due reminders, in seconds.
 poll_seconds = 15
+
+[observability]
+# Traces of every turn, model call, tool run and memory recall (plus Pipecat's voice
+# spans), kept in a local SQLite file; nothing is sent anywhere. Metrics, `leo status`
+# and the health checks read them. Needs pip install -e ".[ops]" (off without it).
+enabled = true
+db_path = "data/telemetry.db"
+retention_days = 7                       # spans older than this are deleted daily
+
+[health]
+# Health checks (Ollama, database, disk, failing turns, latency), run in the background
+# by `leo serve` / `leo voice` / `leo notifier`. Run them by hand: python -m leo health
+enabled = true
+interval_secs = 300
+cron = []                                # extra fixed times, crontab syntax, e.g. ["0 9 * * *"]
+notify = true                            # tell you when a check starts failing and when it recovers
+window_mins = 15                         # look-back for the error-rate and latency checks
+min_samples = 5                          # fewer turns than this in the window: no verdict
+error_rate_warn = 0.2                    # share of failed turns
+error_rate_fail = 0.5
+latency_warn_ms = 5000                   # p95 time to Leo's first word
+disk_warn_gb = 2.0
+disk_fail_gb = 0.5
+
+[watchdog]
+# Restarts dead components: the reminder notifier thread, and a local Ollama that
+# stopped answering (runs `ollama serve`). Gives up after max_restarts within
+# restart_window_mins and tells you. `leo supervise <command>` restarts Leo itself.
+enabled = true
+interval_secs = 30
+restart_ollama = true
+max_restarts = 5
+restart_window_mins = 10
+
+[snapshots]
+# Known-good snapshots of config/*.toml and Leo's database, taken after a healthy health
+# check (at most every min_interval_hours, sooner when the config changed). Code isn't
+# snapshotted; the git commit is recorded. python -m leo snapshot list | show | restore
+enabled = true
+dir = "data/snapshots"
+keep = 10                                # newest N kept (the newest known-good one always stays)
+min_interval_hours = 24
+# leo supervise: if Leo crash-loops and the config changed since the last known-good
+# snapshot, restore that config (never permissions.toml, never data) and try again.
+auto_rollback_config = true
+
+[diagnosis]
+# When a health check starts failing (or `leo supervise` gives up on a crash loop), Leo works
+# out the likely cause and the fix, and sends ONE notification with both. Known problems
+# (Ollama down, model missing, bad config, damaged DB, low disk) are answered by fixed rules;
+# anything else goes to the local model with the evidence (log errors and tracebacks, failed
+# traces, the source lines involved, config changes). Nothing leaves the machine. Leo never
+# applies a fix itself: a proposed code change runs only via `leo diagnose fix <id>`, after you
+# approve, as a coding-agent job on its own branch. python -m leo diagnose | list | show <id>
+enabled = true
+use_model = true                         # false = known-problem rules only
+model = ""                               # empty = the resident model ([models.ollama] model)
+num_ctx = 8192                           # context for the evidence; differs from chat, so Ollama
+                                         # reloads the model for a diagnosis (a few seconds)
+max_evidence_chars = 8000
+window_mins = 60                         # how far back to look
+min_interval_mins = 30                   # automatic model diagnoses at most this often

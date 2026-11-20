@@ -348,10 +348,15 @@ async def _run(config, announcer: VoiceAnnouncer | None = None) -> None:
     stages += [stt, user_aggregator, leo_llm, tts, transport.output(), assistant_aggregator]
     pipeline = Pipeline(stages)
 
+    from .observability import tracing_enabled
+
     worker = PipelineWorker(
         pipeline,
         params=PipelineParams(enable_metrics=True),
         processor_unusable_policy=ProcessorUnusablePolicy.END,
+        # Pipecat's own spans (conversation, turn, STT, TTS) go to Leo's telemetry store.
+        enable_tracing=tracing_enabled(),
+        conversation_id=session,
     )
 
     if wake_phrases:
