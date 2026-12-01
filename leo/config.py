@@ -29,10 +29,16 @@ fallback = "mock"
 [models.ollama]
 host = "http://localhost:11434"
 model = "qwen2.5:7b-instruct"
-heavy_model = "qwen2.5-coder:14b"
 temperature = 0.7
 keep_alive = "30m"
 num_predict = 220
+
+[models.heavy]
+enabled = true
+model = "qwen3-coder:30b"
+keep_alive = "2m"
+num_ctx = 8192
+num_predict = 1500
 
 [agent]
 enabled = true
@@ -139,7 +145,7 @@ auto_rollback_config = true
 [diagnosis]
 enabled = true
 use_model = true
-model = ""
+model = "heavy"
 num_ctx = 8192
 max_evidence_chars = 8000
 window_mins = 60

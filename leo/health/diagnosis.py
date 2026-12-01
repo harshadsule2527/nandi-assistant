@@ -223,13 +223,18 @@ def _parse(text: str) -> dict | None:
 class Diagnoser:
     def __init__(self, *, log_dir, code_root, store=None, snapshots=None,
                  backend_factory: Callable[[], object] | None = None, model: str = "",
-                 num_ctx: int = 8192, max_evidence_chars: int = 8000, window_secs: float = 3600):
+                 num_ctx: int = 8192, max_evidence_chars: int = 8000, window_secs: float = 3600,
+                 keep_alive: str | None = None):
+        """``model`` overrides the backend's model (empty = the resident one); with
+        ``keep_alive`` (the heavy model's), the resident model is re-warmed afterwards."""
         self.log_dir = Path(log_dir)
         self.code_root = Path(code_root)
         self.store = store
         self.snapshots = snapshots
         self.backend_factory = backend_factory
         self.model = model
+        self.keep_alive = keep_alive
+        self._heavy = None
         self.num_ctx = num_ctx
         self.max_evidence_chars = max_evidence_chars
         self.window_secs = window_secs
@@ -242,12 +247,19 @@ class Diagnoser:
             from ..models import build_backend
             return build_backend(config)
 
+        model, keep_alive = str(d("model", "heavy") or ""), None
+        if model == "heavy":  # the [models.heavy] model when it's on, else the resident one
+            h = config.get("models", "heavy", default={}) or {}
+            if h.get("enabled", True) and h.get("model"):
+                model, keep_alive = str(h["model"]), h.get("keep_alive", "2m")
+            else:
+                model = ""
         return cls(log_dir=config.resolve_path(config.get("logging", "dir", default="logs")),
                    code_root=Path(__file__).resolve().parents[2], store=store, snapshots=snapshots,
                    backend_factory=backend if d("use_model", True) else None,
-                   model=str(d("model", "") or ""), num_ctx=int(d("num_ctx", 8192)),
+                   model=model, num_ctx=int(d("num_ctx", 8192)),
                    max_evidence_chars=int(d("max_evidence_chars", 8000)),
-                   window_secs=float(d("window_mins", 60)) * 60)
+                   window_secs=float(d("window_mins", 60)) * 60, keep_alive=keep_alive)
 
     def diagnose(self, trigger: str, report=None, extra: dict | None = None,
                  window_secs: float | None = None, use_model: bool = True) -> Diagnosis:
@@ -280,6 +292,17 @@ class Diagnoser:
                                          "summary": diag.summary, "trigger": trigger})
             return diag
 
+    def _rewarm_resident(self, backend, model: str) -> None:
+        """The heavy model pushed the resident one out of the GPU: load it back
+        once the heavy model's keep_alive has run out, so voice stays quick."""
+        from ..models.base import Message
+        from ..models.heavy import HeavyModel
+
+        if self._heavy is None or self._heavy.model != model:
+            self._heavy = HeavyModel(backend, model, keep_alive=self.keep_alive)
+        self._heavy.schedule_rewarm(
+            lambda: list(backend.generate([Message("user", "hi")], num_predict=1)))
+
     def _ask_model(self, trigger: str, ev: Evidence, findings: list[_Finding]) -> Diagnosis | None:
         if self.backend_factory is None:
             return None
@@ -297,12 +320,24 @@ class Diagnoser:
         if findings:
             prompt += ("\n\nKnown problems already identified (include them, but explain what else "
                        "the evidence shows):\n" + "\n".join(f"- {f.summary} {f.cause}" for f in findings))
+        from ..models.ollama_backend import is_cloud_model
+
+        model = self.model
+        if model and hasattr(backend, "has_model") and not backend.has_model(model):
+            log.warning("diagnosis model %s isn't pulled; using the resident model", model)
+            model = ""
+        model_name = model or getattr(backend, "model", backend.name)
+        if is_cloud_model(model_name):
+            log.warning("not diagnosing with %s: it's an Ollama cloud model, and logs stay local",
+                        model_name)
+            return None
         opts = {"temperature": 0.1, "num_predict": 900, "format": RESPONSE_SCHEMA}
         if self.num_ctx:
             opts["num_ctx"] = self.num_ctx
-        if self.model:
-            opts["model"] = self.model
-        model_name = self.model or getattr(backend, "model", backend.name)
+        if model:
+            opts["model"] = model
+            if self.keep_alive:
+                opts["keep_alive"] = self.keep_alive
         try:
             with span("leo.diagnosis.model", **{"leo.model": model_name}):
                 text = backend.complete([Message("system", SYSTEM_PROMPT), Message("user", prompt)],
@@ -310,6 +345,9 @@ class Diagnoser:
         except Exception:  # noqa: BLE001
             log.exception("diagnosis model call failed")
             return None
+        finally:
+            if model and self.keep_alive:
+                self._rewarm_resident(backend, model)
         data = _parse(text)
         if data is None:
             log.warning("diagnosis model returned unusable output", extra={"output": text[:500]})

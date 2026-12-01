@@ -6,7 +6,7 @@ from ..logging_setup import get_logger
 from .base import ModelBackend
 from .cloud_backend import CloudBackend
 from .mock_backend import MockBackend
-from .ollama_backend import OllamaBackend
+from .ollama_backend import OllamaBackend, is_cloud_model
 
 log = get_logger("leo.models.factory")
 
@@ -43,6 +43,9 @@ def build_backend(config, which: str | None = None) -> ModelBackend:
     """
     chosen = which or config.get("models", "default", default="ollama")
     backend = _make(chosen, config)
+    if is_cloud_model(getattr(backend, "model", "")):
+        log.warning("[models.ollama] model %s is an Ollama cloud model: conversations go to "
+                    "Ollama's servers, not just this machine", backend.model)
     if backend.available():
         log.info("Using model backend: %s", backend.name)
         return backend

@@ -18,6 +18,13 @@ from .hosts import LocalEndpoint
 log = get_logger("leo.models.ollama")
 
 
+def is_cloud_model(name: str | None) -> bool:
+    """True for Ollama cloud models ("glm-5.3-flash:cloud", "gpt-oss:120b-cloud"): they run
+    on Ollama's servers, so prompts sent to them leave this machine."""
+    name = (name or "").strip().lower()
+    return ":" in name and name.split(":", 1)[1].endswith("cloud")
+
+
 class OllamaBackend(ModelBackend):
     name = "ollama"
     supports_tools = True
@@ -46,6 +53,39 @@ class OllamaBackend(ModelBackend):
         except Exception as exc:  # noqa: BLE001 - availability probe must never raise
             log.debug("Ollama not available: %s", exc)
             return False
+
+    def _get_json(self, path: str, timeout: float = 3) -> dict:
+        with urllib.request.urlopen(urllib.request.Request(f"{self.host}{path}", method="GET"),
+                                    timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    @staticmethod
+    def _names(models: list[dict]) -> set[str]:
+        out = set()
+        for m in models:
+            for key in ("name", "model"):
+                name = m.get(key)
+                if name:
+                    out.add(name)
+                    if name.endswith(":latest"):
+                        out.add(name.removesuffix(":latest"))  # "llama3" == "llama3:latest"
+        return out
+
+    def has_model(self, name: str) -> bool:
+        """True if ``name`` is pulled on this Ollama server (False if it can't be reached)."""
+        try:
+            return name in self._names(self._get_json("/api/tags").get("models", []))
+        except Exception as exc:  # noqa: BLE001
+            log.debug("could not list Ollama models: %s", exc)
+            return False
+
+    def loaded_models(self) -> set[str]:
+        """Models currently loaded in memory (Ollama's /api/ps)."""
+        try:
+            return self._names(self._get_json("/api/ps").get("models", []))
+        except Exception as exc:  # noqa: BLE001
+            log.debug("could not list loaded Ollama models: %s", exc)
+            return set()
 
     def _payload(self, messages: list[dict], opts: dict) -> dict:
         model = opts.get("model", self.model)

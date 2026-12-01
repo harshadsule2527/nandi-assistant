@@ -243,8 +243,14 @@ remembers context — fully offline.
 - [x] PC-control tools (app launch, open file, write document, scoped command runner,
       file ops) behind confirmation.
 - [x] Coding agent (Aider in an isolated git worktree; never merges or pushes).
-- [ ] On-demand heavy model path. *`heavy_model` is in the config but nothing reads it, and
-      the cloud backend is a stub.*
+- [x] On-demand heavy model path (local). *`[models.heavy]` (`qwen3-coder:30b`, chosen after
+      benchmarking on the target laptop: ~28 s cold load, ~15 tok/s vs the 7B's ~23). Used
+      only when asked ("think hard", "take your time", "use the big model") and for
+      diagnosis; spoken heads-up first; falls back to the 7B if not pulled or it fails to
+      load; re-warms the 7B after it unloads. Ollama `:cloud` models refused for it.*
+- [ ] Opt-in cloud model (e.g. Claude) for the heavy path, per-request consent. *The cloud
+      backend is still a stub; on this hardware it's the only route that is both smarter
+      and fast.*
 - [x] Expanded permissions config + audit log coverage.
 - [x] Spoken reminders and coding-job results in the Pipecat voice path (plus a Windows
       toast, so they are seen when Leo's window is not in front).

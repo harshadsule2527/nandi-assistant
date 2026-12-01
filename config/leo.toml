@@ -19,10 +19,23 @@ fallback = "mock"
 host = "http://localhost:11434"
 model = "qwen2.5:7b-instruct"            # resident local model: best tool-calling score (python -m leo eval);
                                          # "qwen2.5:3b" is ~0.7 s faster per turn but less accurate
-heavy_model = "qwen2.5-coder:14b"        # on-demand heavy model (Phase 2)
 temperature = 0.7
 keep_alive = "30m"                       # keep the model loaded so turns stay fast ("-1" = forever)
 num_predict = 220                        # cap reply length (tokens) for snappier voice; 0 = unlimited
+
+[models.heavy]
+# A bigger LOCAL model for turns where you ask Leo to take its time: start (or end) a request
+# with "think hard", "take your time" or "use the big model" ("think hard about my budget",
+# "take your time and explain this error"). Also used for failure diagnosis ([diagnosis] model).
+# Ordinary turns stay on [models.ollama] model. Measured on this laptop (RTX 3060 6 GB, 32 GB):
+# qwen3-coder:30b takes ~28 s to load, then writes at ~15 tokens/s (the 7B: ~23). Leo says
+# "give me a moment" first, and reloads the 7B once the heavy model has been unloaded.
+# Ollama ":cloud" models are refused here: they run on Ollama's servers.
+enabled = true
+model = "qwen3-coder:30b"
+keep_alive = "2m"                        # unload soon after, so the GPU goes back to the 7B
+num_ctx = 8192
+num_predict = 1500
 
 [agent]
 # Model-driven tool calling: for anything the fixed phrases don't catch, the
@@ -185,9 +198,9 @@ auto_rollback_config = true
 # approve, as a coding-agent job on its own branch. python -m leo diagnose | list | show <id>
 enabled = true
 use_model = true                         # false = known-problem rules only
-model = ""                               # empty = the resident model ([models.ollama] model)
-num_ctx = 8192                           # context for the evidence; differs from chat, so Ollama
-                                         # reloads the model for a diagnosis (a few seconds)
+model = "heavy"                          # "heavy" = [models.heavy] model (falls back to the resident
+                                         # one if it isn't pulled); "" = the resident model; or a name
+num_ctx = 8192                           # context for the evidence
 max_evidence_chars = 8000
 window_mins = 60                         # how far back to look
 min_interval_mins = 30                   # automatic model diagnoses at most this often

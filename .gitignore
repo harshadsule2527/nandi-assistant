@@ -12,7 +12,7 @@ env/
 # Leo runtime data
 data/
 logs/
-models/
+/models/
 *.db
 *.sqlite3
 evals/results/

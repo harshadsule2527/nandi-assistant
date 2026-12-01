@@ -100,6 +100,32 @@ Leo already connects to Ollama on `127.0.0.1` even when the config says `localho
 (`localhost` costs about two seconds per request on Windows), and warms the model with the
 real tool prompt at start so the first turn is not slower than the rest.
 
+### Heavy model ("think hard")
+
+Ordinary turns use the resident model. For a harder question, start or end it with
+"think hard", "take your time" or "use the big model":
+
+```text
+think hard about whether I should switch jobs
+take your time and explain this error message: ...
+use the big model to draft a cover letter for a data analyst role
+what's the best way to back up 2 TB of photos, think carefully
+```
+
+Leo says "Let me think about that properly…" straight away, then answers with
+`[models.heavy] model` (default `qwen3-coder:30b`, local on the same Ollama, so nothing leaves
+the machine). It's slower, so it's only used when asked. Measured on an RTX 3060 Laptop (6 GB)
+with 32 GB RAM: about 30 s before the first words when it isn't loaded (it loads from disk),
+then about 15 tokens/s against the 7B's 23. Two minutes after the last heavy turn it unloads
+and Leo reloads the 7B, so ordinary turns are quick again. If the heavy model isn't pulled,
+or fails to start, Leo says so and answers with the 7B. Failure diagnoses use it too
+(`[diagnosis] model = "heavy"`). Ollama `:cloud` models are refused as the heavy or diagnosis
+model, since they run on Ollama's servers; `leo health` warns if one is your chat model.
+
+```bash
+ollama pull qwen3-coder:30b   # if it isn't pulled yet (~19 GB)
+```
+
 In voice mode the terminal prints `[listening]` when the wake phrase opens a conversation
 and `[asleep - say "Hey Leo" to wake me]` when `[voice] wake_timeout_secs` of silence
 closes it.
@@ -351,7 +377,10 @@ python -m pytest        # needs pip install -e ".[dev]"
 ## Config highlights (`config/leo.toml`)
 
 - `[models] default` / `fallback` — `ollama` or `mock`; falls back automatically.
-- `[models.cloud] enabled = false` — opt-in heavy path, **off by default** (local-only).
+- `[models.heavy]` — the bigger local model for "think hard" turns and diagnosis, how long it
+  stays loaded, its context size.
+- `[models.cloud] enabled = false` — opt-in cloud path, **off by default** (local-only; not
+  built yet).
 - `[memory] context_turns` — how many recent turns feed back as context.
 
 - `[tools]` — confirmation timeout, command timeout and working directory.

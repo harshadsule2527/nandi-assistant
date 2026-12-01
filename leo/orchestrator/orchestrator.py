@@ -18,6 +18,10 @@ next turn resolves it: yes runs it, no cancels it, anything else drops it and
 is handled as a normal turn. Parked actions expire after
 ``[tools] confirm_timeout_secs``. Every tool action is written to the audit log.
 
+Heavy model: a turn that starts (or ends) with "think hard", "take your time" or
+"use the big model" runs on ``[models.heavy]`` instead of the resident model,
+after a short spoken heads-up (it takes a while to load). See ``leo.models.heavy``.
+
 Tracing: each turn is a ``leo.turn`` span (attribute ``leo.intent`` says which
 path handled it) with child spans for model calls (``leo.model``, including
 time to first token), tool runs (``leo.tool``) and memory recall.
@@ -53,6 +57,34 @@ AGENT_GUIDE = (
 _TAGGED_JSON = re.compile(r"<tool_call>\s*(?P<json>\{.*\})\s*</tool_call>", re.DOTALL)
 _XML_CALL = re.compile(r"<function=(?P<name>[\w-]+)>(?P<body>.*?)(?:</function>|$)", re.DOTALL)
 _XML_PARAM = re.compile(r"<parameter=(?P<key>[\w-]+)>\s*(?P<val>.*?)\s*</parameter>", re.DOTALL)
+
+# "think hard about X", "take your time and X", "use the big model to X", "X, think carefully".
+_HEAVY_ASK = (r"(?:think\s+(?:really\s+)?(?:hard|harder|carefully|deeply|it\s+through)"
+              r"|take\s+your\s+time|deep\s+think"
+              r"|use\s+(?:the\s+|your\s+)?(?:big|bigger|heavy|smart|smarter|large)\s+(?:model|brain))")
+_HEAVY_PREFIX = re.compile(r"^\s*(?:please\s+|okay\s+|ok\s+)?" + _HEAVY_ASK +
+                           r"\b[\s,:;.!-]*(?:(?P<conn>about|on|over|and|for|to)\b\s*)?(?P<rest>.*?)\s*$",
+                           re.IGNORECASE | re.DOTALL)
+_HEAVY_SUFFIX = re.compile(r"^\s*(?P<rest>.+?)[\s,;.!-]+(?:and\s+|please\s+)?" + _HEAVY_ASK +
+                           r"(?:\s+(?:about\s+it|on\s+this|please))?\s*[.!?]*\s*$",
+                           re.IGNORECASE | re.DOTALL)
+
+HEAVY_HEADS_UP_COLD = "Let me think about that properly. The bigger model takes a moment to load. "
+HEAVY_HEADS_UP_WARM = "Let me think about that properly. "
+HEAVY_MISSING = "I don't have the bigger model installed, so I'll answer with my usual one. "
+HEAVY_FAILED = "The bigger model didn't start, so here's my usual answer. "
+
+
+def split_heavy_request(text: str) -> str | None:
+    """The request without its "think hard" phrase, or None if it doesn't ask for the heavy model."""
+    for pattern in (_HEAVY_PREFIX, _HEAVY_SUFFIX):
+        m = pattern.match(text)
+        if m and m.group("rest").strip(" ,.;:!-"):
+            rest = m.group("rest").strip(" ,;:-")
+            if (m.groupdict().get("conn") or "").lower() in ("about", "on", "over"):
+                return f"Think about {rest}"  # "think hard about whether to move" keeps its meaning
+            return rest[:1].upper() + rest[1:]
+    return None
 
 
 def _parse_text_tool_call(text: str, names: set[str]) -> ToolCall | None:
@@ -162,9 +194,10 @@ class Decision:
 
 class Orchestrator:
     def __init__(self, config, backend: ModelBackend, memory: MemoryStore,
-                 registry=None, permissions=None, ltm=None, audit=None):
+                 registry=None, permissions=None, ltm=None, audit=None, heavy=None):
         self.config = config
         self.backend = backend
+        self.heavy = heavy  # leo.models.heavy.HeavyModel, or None when there's no heavy model
         self.memory = memory
         self.registry = registry
         self.permissions = permissions
@@ -280,6 +313,11 @@ class Orchestrator:
                 yield from self._tool_reply(session, user_text, msg)
                 return
 
+        # "Think hard about X" asks for the heavy model; the rest of the turn sees just "X".
+        heavy_text = split_heavy_request(user_text)
+        if heavy_text is not None:
+            user_text = heavy_text
+
         # 1) Tool dispatch.
         if self.registry is not None:
             hit = self.registry.dispatch(user_text)
@@ -289,32 +327,75 @@ class Orchestrator:
                 yield from self._tool_reply(session, user_text, self._run_tool(tool, args, session))
                 return
 
+        model_opts = None
+        if heavy_text is not None and self.heavy is not None:
+            self.heavy.cancel_rewarm()  # a pending re-warm would evict the heavy model mid-turn
+            if self.heavy.available():
+                model_opts = self.heavy.opts()
+                set_attributes(**{"leo.heavy": True})
+                log.info("turn uses the heavy model", extra={"session": session,
+                                                              "model": self.heavy.model})
+                yield HEAVY_HEADS_UP_WARM if self.heavy.loaded() else HEAVY_HEADS_UP_COLD
+            else:
+                log.warning("heavy model %s isn't pulled (run: ollama pull %s); using the resident model",
+                            self.heavy.model, self.heavy.model)
+                yield HEAVY_MISSING
+        if model_opts is None:
+            yield from self._model_turn(user_text, session, extra_system, None)
+            return
+
+        answered = False
+        try:
+            for chunk in self._model_turn(user_text, session, extra_system, model_opts):
+                answered = True
+                yield chunk
+        except (RuntimeError, OSError) as exc:
+            if answered:
+                raise  # it failed mid-answer: nothing sensible to retry
+            # Loading a 30B model next to a 6 GB GPU can fail (Ollama's runner can crash while
+            # loading). Don't lose the request: answer with the resident model instead.
+            log.warning("heavy model %s failed before answering (%s); using the resident model",
+                        self.heavy.model, exc)
+            mark_error(f"heavy model failed: {exc}")
+            set_attributes(**{"leo.heavy_fallback": True})
+            yield HEAVY_FAILED
+            yield from self._model_turn(user_text, session, extra_system, None)
+            return
+        # Bring the resident model back once the heavy one has been unloaded.
+        self.heavy.schedule_rewarm(lambda: self.warmup(extra_system))
+
+    def _model_turn(self, user_text: str, session: str, extra_system: str | None,
+                    model_opts: dict | None) -> Iterator[str]:
         # 2) Let the model decide: answer, or call tools.
         if self._agent_available():
             try:
                 set_attributes(**{"leo.intent": "agent"})
-                yield from self._agent_turn(user_text, session, extra_system)
+                yield from self._agent_turn(user_text, session, extra_system, model_opts)
                 return
             except _AgentUnavailable:
                 pass  # fall through to plain chat
 
-        # 3) Plain chat via the model. Build context from history BEFORE persisting
-        #    the current user turn, so the user message is not duplicated.
+        # 3) Plain chat via the model. History is read before this turn is saved, and the turn
+        #    is saved only once the model has answered: a failed attempt (retried with another
+        #    model) leaves no stray user message behind.
         log.info("turn", extra={"session": session, "intent": "chat"})
         set_attributes(**{"leo.intent": "chat"})
         system_text = self._system_text(user_text, extra_system)
         history = self.memory.recent(session, self.context_turns)
         messages = [Message("system", system_text), *history, Message("user", user_text)]
-        self.memory.add(session, "user", user_text)
 
         chunks: list[str] = []
-        for chunk in traced_iter("leo.model", self.backend.generate(messages), **self._model_attrs()):
-            chunks.append(chunk)
-            yield chunk
-
-        reply = "".join(chunks).strip()
-        if reply:
-            self.memory.add(session, "assistant", reply)
+        try:
+            stream = self.backend.generate(messages, **(model_opts or {}))
+            for chunk in traced_iter("leo.model", stream, **self._model_attrs(model_opts)):
+                chunks.append(chunk)
+                yield chunk
+        finally:
+            if chunks:
+                self.memory.add(session, "user", user_text)
+                reply = "".join(chunks).strip()
+                if reply:
+                    self.memory.add(session, "assistant", reply)
 
     def _system_text(self, user_text: str, extra_system: str | None, guide: str | None = None) -> str:
         system_text = self.persona
@@ -330,23 +411,31 @@ class Orchestrator:
 
     # -- model-driven tool calling ---------------------------------------------
 
-    def _model_attrs(self, **extra) -> dict:
-        return {"leo.backend": self.backend.name,
-                "leo.model": getattr(self.backend, "model", None) or self.backend.name, **extra}
+    def _model_attrs(self, model_opts: dict | None = None, **extra) -> dict:
+        model = (model_opts or {}).get("model") or getattr(self.backend, "model", None) \
+            or self.backend.name
+        attrs = {"leo.backend": self.backend.name, "leo.model": model, **extra}
+        if model_opts:
+            attrs["leo.heavy"] = True
+        return attrs
 
     def _agent_available(self) -> bool:
         return (self.agent_enabled and not self._tools_broken and self.registry is not None
                 and getattr(self.backend, "supports_tools", False)
                 and bool(self.registry.function_specs()))
 
-    def _stream_step(self, messages: list[dict], specs: list[dict]) -> Iterator[str | ToolCall]:
+    def _stream_step(self, messages: list[dict], specs: list[dict],
+                     model_opts: dict | None = None) -> Iterator[str | ToolCall]:
         """One model call. Streams text through, except text that looks like a
-        tool call written out by hand, which is held back and parsed."""
+        tool call written out by hand, which is held back and parsed.
+        ``model_opts`` switches this call to another model (the heavy one)."""
         names = {s["function"]["name"] for s in specs}
         buf, passthrough = "", False
-        stream = self.backend.generate_with_tools(messages, specs, temperature=self.agent_temperature,
-                                                  num_predict=self.agent_num_predict)
-        for item in traced_iter("leo.model", stream, **self._model_attrs(**{"leo.with_tools": True})):
+        opts = {"temperature": self.agent_temperature, "num_predict": self.agent_num_predict,
+                **(model_opts or {})}
+        stream = self.backend.generate_with_tools(messages, specs, **opts)
+        for item in traced_iter("leo.model", stream,
+                                **self._model_attrs(model_opts, **{"leo.with_tools": True})):
             if isinstance(item, ToolCall) or passthrough:
                 yield item
                 continue
@@ -361,7 +450,8 @@ class Orchestrator:
             call = _parse_text_tool_call(buf, names)
             yield call if call is not None else buf
 
-    def _agent_turn(self, user_text: str, session: str, extra_system: str | None) -> Iterator[str]:
+    def _agent_turn(self, user_text: str, session: str, extra_system: str | None,
+                    model_opts: dict | None = None) -> Iterator[str]:
         log.info("turn", extra={"session": session, "intent": "agent"})
         specs = self.registry.function_specs()
         history = self.memory.recent(session, self.context_turns)
@@ -384,7 +474,7 @@ class Orchestrator:
                 # check it doesn't claim an action nobody performed.
                 held, holding, claim = "", not tools_ran, False
                 try:
-                    for item in self._stream_step(messages, specs):
+                    for item in self._stream_step(messages, specs, model_opts):
                         if isinstance(item, ToolCall):
                             calls.append(item)
                             continue
@@ -402,7 +492,10 @@ class Orchestrator:
                         said.append(item)
                         yield item
                 except RuntimeError as exc:
-                    if not output_started and not results and "tool" in str(exc).lower():
+                    # Only the resident model decides whether tool calling is off for good; a heavy
+                    # model that can't call tools falls back to the resident one (see _turn).
+                    if (model_opts is None and not output_started and not results
+                            and "tool" in str(exc).lower()):
                         log.warning("model can't call tools (%s); using plain chat", exc)
                         self._tools_broken = True
                         raise _AgentUnavailable() from exc

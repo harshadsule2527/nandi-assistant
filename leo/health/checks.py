@@ -55,20 +55,32 @@ def _http_json(url: str, timeout: float) -> dict:
 
 
 class OllamaCheck(HealthCheck):
-    """Ollama answers and the configured model is pulled."""
+    """Ollama answers and the configured model is pulled.
+
+    Warns (doesn't fail) when the heavy model isn't pulled, since Leo then falls
+    back to the resident model, and when the chat model is an Ollama cloud
+    model, since conversations then leave the machine.
+    """
 
     name = "ollama"
 
     def __init__(self, host: str, model: str, fetch: Callable[[str, float], dict] = _http_json,
-                 timeout: float = 3.0):
+                 timeout: float = 3.0, heavy_model: str | None = None):
         from ..models.hosts import LocalEndpoint
 
         self._endpoint = LocalEndpoint(host)
         self.model = model
+        self.heavy_model = heavy_model
         self._fetch = fetch
         self.timeout = timeout
 
+    @staticmethod
+    def _pulled(model: str, names: set[str]) -> bool:
+        return model in names or (":" not in model and f"{model}:latest" in names)
+
     def run(self) -> tuple[str, str]:
+        from ..models.ollama_backend import is_cloud_model
+
         try:
             tags = self._fetch(f"{self._endpoint.url}/api/tags", self.timeout)
         except Exception as exc:  # noqa: BLE001
@@ -76,10 +88,16 @@ class OllamaCheck(HealthCheck):
             return FAIL, f"not reachable at {self._endpoint.configured} ({reason})"
         names = {m.get("name", "") for m in tags.get("models", [])} | \
                 {m.get("model", "") for m in tags.get("models", [])}
-        wanted = self.model if ":" in self.model else f"{self.model}:latest"
-        if wanted not in names and self.model not in names:
+        if not self._pulled(self.model, names):
             return FAIL, f"model {self.model} is not pulled (run: ollama pull {self.model})"
-        return OK, f"up, {self.model} available"
+        if is_cloud_model(self.model):
+            return WARN, (f"up, but {self.model} is an Ollama cloud model: conversations go to "
+                          "Ollama's servers")
+        if self.heavy_model and not self._pulled(self.heavy_model, names):
+            return WARN, (f"up, {self.model} available; heavy model {self.heavy_model} is not pulled, "
+                          f"so \"think hard\" uses {self.model} (run: ollama pull {self.heavy_model})")
+        heavy = f", heavy {self.heavy_model}" if self.heavy_model else ""
+        return OK, f"up, {self.model} available{heavy}"
 
 
 class DatabaseCheck(HealthCheck):
@@ -252,8 +270,10 @@ def build_checks(config, store=None, watchdog=None, snapshots=None) -> list[Heal
     h = lambda key, default: config.get("health", key, default=default)  # noqa: E731
     if str(config.get("models", "default", default="ollama")).lower() == "ollama":
         o = config.get("models", "ollama", default={}) or {}
+        hv = config.get("models", "heavy", default={}) or {}
+        heavy = (hv.get("model") or o.get("heavy_model")) if hv.get("enabled", True) else None
         checks.append(OllamaCheck(o.get("host", "http://localhost:11434"),
-                                  o.get("model", "qwen2.5:7b-instruct")))
+                                  o.get("model", "qwen2.5:7b-instruct"), heavy_model=heavy or None))
     db_path = config.resolve_path(config.get("memory", "db_path", default="data/leo.db"))
     checks.append(ConfigCheck(config.root / "config"))
     checks.append(DatabaseCheck(db_path, snapshots=snapshots))
