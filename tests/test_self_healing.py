@@ -91,7 +91,9 @@ def test_turn_error_and_latency_checks(tmp_path):
 
 def test_build_checks_follows_config(tmp_path):
     names = [c.name for c in build_checks(load_config())]
-    assert names[:4] == ["ollama", "config", "database", "disk"]
+    # Optional checks (e.g. "mcp" when servers are configured) may sit in between.
+    core = [n for n in names if n in ("ollama", "config", "database", "disk")]
+    assert core == ["ollama", "config", "database", "disk"]
     store = TelemetryStore(tmp_path / "t.db")
     assert {"turn_errors", "latency"} <= {c.name for c in build_checks(load_config(), store=store)}
     store.close()

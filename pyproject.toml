@@ -50,6 +50,10 @@ ops = [
     "apscheduler>=3.10,<4",
     "filelock>=3.12",
 ]
+# MCP client: tools from Model Context Protocol servers, behind Leo's permission gate.
+mcp = [
+    "mcp>=1.10,<2",
+]
 # Opt-in cloud heavy-reasoning path (off by default).
 cloud = [
     "anthropic",
@@ -58,7 +62,7 @@ dev = [
     "pytest",
 ]
 all = [
-    "leo-assistant[pipecat,memory,reminders,control,ops,dev]",
+    "leo-assistant[pipecat,memory,reminders,control,ops,mcp,dev]",
 ]
 
 [project.scripts]

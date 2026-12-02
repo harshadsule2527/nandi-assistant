@@ -20,7 +20,7 @@ from .checks import CheckResult, build_checks
 from .diagnosis import Diagnoser
 from .monitor import HealthMonitor, HealthReport
 from .snapshots import SnapshotManager
-from .watchdog import OllamaComponent, ThreadComponent, Watchdog, is_local_url
+from .watchdog import McpComponent, OllamaComponent, ThreadComponent, Watchdog, is_local_url
 
 log = get_logger("leo.health.runtime")
 
@@ -121,6 +121,12 @@ def _components(config, notifier) -> list:
     if uses_ollama and w("restart_ollama", True) and is_local_url(host):
         comps.append(OllamaComponent(
             host, config.resolve_path(config.get("logging", "dir", default="logs"))))
+    try:
+        from ..mcp_client.config import servers_from_config
+        if servers_from_config(config)[0]:
+            comps.append(McpComponent())  # finds this process's MCP manager when it runs
+    except Exception:  # noqa: BLE001 - a bad permissions file is reported by the checks
+        log.exception("could not read MCP servers for the watchdog")
     return comps
 
 

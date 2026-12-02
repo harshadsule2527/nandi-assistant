@@ -150,6 +150,12 @@ num_ctx = 8192
 max_evidence_chars = 8000
 window_mins = 60
 min_interval_mins = 30
+
+[mcp]
+enabled = true
+startup_timeout_secs = 60
+call_timeout_secs = 60
+max_result_chars = 4000
 """
 
 

@@ -282,6 +282,28 @@ This split is what lets voice I/O and other devices become thin clients later
 
 `GET /status` (same token) returns the latest health report and the last hour's metrics.
 
+## MCP tools
+
+Leo can use tools from [MCP](https://modelcontextprotocol.io) servers (files, time, web pages,
+GitHub, calendars...), with the same rules as its own tools. Needs the `mcp` extra
+(`uv pip install -e ".[mcp]"`, included in `.[all]`).
+
+1. Add a server under `[mcp.servers.<name>]` in `config/permissions.toml` (examples are in
+   that file). Starting a server runs a program, which is why it lives there.
+2. Run `python -m leo mcp`. It starts the servers and lists every tool with what Leo may do.
+3. Name the tools Leo may use in `allow`, and the ones that may run without asking in
+   `no_confirm`. Restart Leo.
+
+Deny-by-default: no server runs unless listed, the model only sees allowed tools, and every
+call asks "Should I use <server>'s <tool> with ...?" unless the tool is in `no_confirm`.
+A tool the server marks destructive always asks. Calls are in the audit log as
+`mcp:<server>:<tool>`. What a server returns is labelled as data, and Leo's model is told
+never to follow instructions inside tool results. A server's own output goes to
+`logs/mcp-<name>.log`; `leo health` reports whether servers are answering, and the watchdog
+reconnects one that stops. Some servers reach the internet (fetch, search, GitHub); enabling
+one is your decision. Small local models choose tools less reliably from long lists, so keep
+`allow` lists short.
+
 ## Self-healing (Phase 3)
 
 Needs the `ops` extra (`uv pip install -e ".[ops]"`, included in `.[all]`). Without it Leo runs
@@ -360,6 +382,7 @@ leo/
   observability/     # OpenTelemetry tracing into a local SQLite store; metrics from spans
   health/            # health checks, monitor, watchdog, `leo supervise`, `leo health/status`
   scheduler/         # reminder notifier, notifications, APScheduler jobs
+  mcp_client/        # MCP servers' tools behind the permission gate; `leo mcp`
   voice/             # wake word / STT / TTS engines + the voice loop (+ console sim)
   service/           # HTTP wrapper around the orchestrator
   client/            # text REPL

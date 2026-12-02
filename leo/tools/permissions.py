@@ -11,6 +11,8 @@ from ..logging_setup import get_logger
 
 log = get_logger("leo.tools.permissions")
 
+MCP_CALL = "mcp_call"  # action class of an MCP tool call that needs your yes
+
 
 def split_command(command: str) -> list[str]:
     """Split a command line into tokens (Windows-friendly: keeps backslashes)."""
@@ -126,7 +128,15 @@ class Permissions:
     def requires_confirmation(self, action: str | None) -> bool:
         if not action:
             return False
+        if action == MCP_CALL:
+            # MCP tools decide per tool (``no_confirm`` in [mcp.servers.*]); the ones that
+            # ask, always ask, whatever [confirmation] says.
+            return True
         return action in (self._section("confirmation").get("require_for", []) or [])
+
+    def mcp_servers(self) -> dict:
+        """Raw ``[mcp.servers]`` tables (parsed by ``leo.mcp_client.config``)."""
+        return self._section("mcp").get("servers", {}) or {}
 
 
 def load_permissions(config) -> Permissions:

@@ -151,6 +151,38 @@ class ThreadComponent:
         self.target.restart()
 
 
+class McpComponent:
+    """The MCP servers of this process: dead = one stopped answering a ping;
+    restart = reconnect the ones that did."""
+
+    name = "mcp"
+
+    def __init__(self, manager_getter: Callable[[], object] | None = None):
+        if manager_getter is None:
+            from ..mcp_client import get_manager as manager_getter
+        self.manager_getter = manager_getter
+
+    def _down(self, manager) -> list[str]:
+        return [n for n in manager.status() if not manager.ping(n)]
+
+    def alive(self) -> bool:
+        manager = self.manager_getter()
+        return manager is None or not self._down(manager)
+
+    def restart(self) -> None:
+        manager = self.manager_getter()
+        if manager is None:
+            return
+        failed = []
+        for name in self._down(manager):
+            try:
+                manager.reconnect(name)
+            except Exception as exc:  # noqa: BLE001 - try the others
+                failed.append(f"{name}: {exc}")
+        if failed:
+            raise RuntimeError("; ".join(failed))
+
+
 def _find_ollama() -> str | None:
     found = shutil.which("ollama")
     if found:

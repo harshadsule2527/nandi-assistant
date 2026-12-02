@@ -34,10 +34,28 @@ def strip_politeness(text: str) -> str:
 
 class ToolRegistry:
     def __init__(self, tools: list[Tool] | None = None):
-        self.tools: list[Tool] = list(tools or [])
+        self._static: list[Tool] = list(tools or [])
+        self._providers: list = []
+
+    @property
+    def tools(self) -> list[Tool]:
+        """Registered tools plus whatever the providers currently offer (MCP tools
+        follow their servers connecting and reconnecting)."""
+        out = list(self._static)
+        for provider in self._providers:
+            try:
+                out.extend(provider())
+            except Exception:  # noqa: BLE001 - a broken provider must not hide the other tools
+                import logging
+                logging.getLogger("leo.tools").exception("tool provider failed")
+        return out
 
     def register(self, tool: Tool) -> None:
-        self.tools.append(tool)
+        self._static.append(tool)
+
+    def add_provider(self, provider) -> None:
+        """``provider()`` returns a list of tools, asked afresh each time."""
+        self._providers.append(provider)
 
     def names(self) -> list[str]:
         return [t.name for t in self.tools]
@@ -50,8 +68,9 @@ class ToolRegistry:
         bare = strip_politeness(text)
         if bare and bare != text:
             candidates.append(bare)
+        tools = self.tools
         for candidate in candidates:
-            for tool in self.tools:
+            for tool in tools:
                 args = tool.match(candidate)
                 if args is not None:
                     return tool, args

@@ -8,6 +8,7 @@ Leo the same way.
 from __future__ import annotations
 
 from .audit import AuditLog
+from .mcp_client import McpToolset, start_mcp
 from .memory import LongTermMemory, MemoryStore, build_embedder
 from .models import build_backend
 from .models.heavy import HeavyModel
@@ -25,6 +26,10 @@ def build_orchestrator(config) -> Orchestrator:
         ltm = LongTermMemory(db_path, build_embedder(config))
 
     registry = build_registry(config, ltm=ltm)
+    manager = start_mcp(config)  # MCP servers from config/permissions.toml (none by default)
+    if manager is not None:
+        # A provider, not a fixed list: a server that reconnects later still gets its tools offered.
+        registry.add_provider(McpToolset(manager, int(config.get("mcp", "max_result_chars", default=4000))))
     permissions = load_permissions(config)
     return Orchestrator(config, backend, memory, registry=registry,
                         permissions=permissions, ltm=ltm, audit=AuditLog(db_path),

@@ -8,6 +8,7 @@
     python -m leo status          # recent metrics, errors, health
     python -m leo snapshot list   # known-good snapshots (create | show | restore)
     python -m leo diagnose        # what's wrong and how to fix it (list | show | fix)
+    python -m leo mcp             # MCP servers and their tools (what Leo may use)
     python -m leo version
 """
 
@@ -97,6 +98,8 @@ def main(argv: list[str] | None = None) -> int:
     p_snap_restore.add_argument("--only", choices=["config", "data"], default=None,
                                 help="restore only the config files or only the database")
     p_snap_restore.add_argument("--yes", action="store_true", help="don't ask for confirmation")
+
+    sub.add_parser("mcp", help="start the configured MCP servers and list their tools and what Leo may do")
 
     p_diag = sub.add_parser(
         "diagnose", help="diagnose recent failures: likely cause and fix (run | list | show | fix)",
@@ -263,6 +266,10 @@ def main(argv: list[str] | None = None) -> int:
         return supervise(leo_args, max_restarts=int(w("max_restarts", 5)),
                          window_secs=float(w("restart_window_mins", 10)) * 60, notify=deliver,
                          rollback=rollback, on_give_up=on_give_up)
+
+    if args.command == "mcp":
+        from .mcp_client.cli import list_servers
+        return list_servers(config)
 
     if args.command == "diagnose":
         from .health import cli as health_cli

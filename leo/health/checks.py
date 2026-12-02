@@ -149,6 +149,34 @@ class DatabaseCheck(HealthCheck):
         return OK, "integrity ok, writable"
 
 
+class McpCheck(HealthCheck):
+    """Configured MCP servers are connected and answering. Warns rather than fails:
+    Leo works without them, it just has fewer tools."""
+
+    name = "mcp"
+
+    def __init__(self, configured: list[str], problems: list[str] | None = None,
+                 manager_getter: Callable[[], object] | None = None):
+        self.configured = configured
+        self.problems = problems or []
+        if manager_getter is None:
+            from ..mcp_client import get_manager as manager_getter
+        self.manager_getter = manager_getter
+
+    def run(self) -> tuple[str, str]:
+        if self.problems:
+            return WARN, "config problems: " + "; ".join(self.problems)
+        manager = self.manager_getter()
+        if manager is None:
+            return OK, (f"{len(self.configured)} server(s) configured ({', '.join(self.configured)}); "
+                        "checked inside a running Leo (leo mcp lists their tools)")
+        down = {n: s for n, s in manager.status().items() if s != "connected" or not manager.ping(n)}
+        if down:
+            return WARN, "; ".join(f"{n}: {s if s != 'connected' else 'not answering'}"
+                                   for n, s in down.items())
+        return OK, f"{len(manager.status())} connected: {', '.join(manager.status())}"
+
+
 class ConfigCheck(HealthCheck):
     """Every config/*.toml parses, so the next start won't fail on a bad edit."""
 
@@ -276,6 +304,13 @@ def build_checks(config, store=None, watchdog=None, snapshots=None) -> list[Heal
                                   o.get("model", "qwen2.5:7b-instruct"), heavy_model=heavy or None))
     db_path = config.resolve_path(config.get("memory", "db_path", default="data/leo.db"))
     checks.append(ConfigCheck(config.root / "config"))
+    try:
+        from ..mcp_client.config import servers_from_config
+        servers, problems = servers_from_config(config)
+    except Exception as exc:  # noqa: BLE001 - e.g. a permissions.toml that doesn't parse
+        servers, problems = [], [str(exc)]
+    if servers or problems:
+        checks.append(McpCheck([s.name for s in servers], problems))
     checks.append(DatabaseCheck(db_path, snapshots=snapshots))
     checks.append(DiskCheck(Path(db_path).parent, warn_gb=float(h("disk_warn_gb", 2.0)),
                             fail_gb=float(h("disk_fail_gb", 0.5))))

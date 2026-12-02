@@ -40,6 +40,42 @@ allow = ["ipconfig", "whoami", "hostname", "systeminfo", "tasklist", "ping"]
 # Every job runs on a new branch in its own worktree; nothing is merged or pushed.
 leo = { path = "G:/Leo_Assistant", test_cmd = "python -m pytest -q" }
 
+[mcp.servers]
+# MCP servers: other programs that give Leo extra tools (Model Context Protocol).
+# Deny-by-default: no server runs unless listed here, the model only sees tools named in
+# `allow` (globs on the server's tool names), and every call asks you first unless the tool
+# is in `no_confirm` (tools the server marks destructive always ask). What a tool returns is
+# treated as data, never as instructions. Run `python -m leo mcp` to see each server's tools.
+# Each server needs `command` (+ `args`, optional `env`, `cwd`) or `url` (streamable HTTP).
+# Note that some servers reach the internet (fetch, search, GitHub...): that's your choice here.
+#
+# Current time and time zones (local; first start downloads it with uvx):
+# [mcp.servers.time]
+# command = "uvx"
+# args = ["mcp-server-time", "--local-timezone=Asia/Kolkata"]
+# allow = ["*"]
+# no_confirm = ["get_current_time", "convert_time"]
+#
+# Files in one folder (local; needs Node.js):
+# [mcp.servers.files]
+# command = "npx"
+# args = ["-y", "@modelcontextprotocol/server-filesystem", "C:/Users/you/Documents/Leo"]
+# allow = ["read_*", "list_*", "search_files", "get_file_info", "write_file"]
+# no_confirm = ["read_*", "list_*", "search_files", "get_file_info"]
+#
+# Read web pages (ONLINE: Leo fetches the URLs it is asked to):
+# [mcp.servers.fetch]
+# command = "uvx"
+# args = ["mcp-server-fetch"]
+# allow = ["fetch"]
+
+# Current time and time-zone conversion. Local: it only reads the clock.
+[mcp.servers.time]
+command = "uvx"
+args = ["mcp-server-time", "--local-timezone=Asia/Kolkata"]
+allow = ["get_current_time", "convert_time", "get_time_ago"]
+no_confirm = ["get_current_time", "convert_time", "get_time_ago"]
+
 [confirmation]
 # Action classes that ALWAYS require an explicit "yes" before executing.
 # Add "launch_app", "copy" or "mkdir" here if you want those confirmed too.

@@ -3,8 +3,8 @@
 > A Jarvis-style, voice-first personal assistant with an orchestrator + specialist-agent
 > architecture. Local-first by design, with an opt-in cloud seam for heavy reasoning.
 
-Status: **Phases 1–3 built (Phase 2 cloud seam still a stub); Phase 4 not started**
-Last updated: 2026-11-20
+Status: **Phases 1–3 built (Phase 2's opt-in cloud model still a stub); Phase 4 not started**
+Last updated: 2026-12-02
 
 ---
 
@@ -254,7 +254,12 @@ remembers context — fully offline.
 - [x] Expanded permissions config + audit log coverage.
 - [x] Spoken reminders and coding-job results in the Pipecat voice path (plus a Windows
       toast, so they are seen when Leo's window is not in front).
-- [ ] MCP client, so new tools come from existing servers behind the same permission gate.
+- [x] MCP client, so new tools come from existing servers behind the same permission gate.
+      *Official `mcp` SDK on a background event loop; stdio and streamable-HTTP servers from
+      `[mcp.servers.*]` in permissions.toml. Deny-by-default (`allow` lists), every call
+      confirmed unless `no_confirm` (destructive tools always), audited as
+      `mcp:<server>:<tool>`, results labelled as data. `leo mcp` lists tools; health check +
+      watchdog reconnect; tool list follows reconnects.*
 
 ### Phase 3 — Self-healing
 - [x] Full observability (traces/metrics). *OpenTelemetry spans for turns, model calls

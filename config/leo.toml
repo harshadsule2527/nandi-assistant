@@ -204,3 +204,12 @@ num_ctx = 8192                           # context for the evidence
 max_evidence_chars = 8000
 window_mins = 60                         # how far back to look
 min_interval_mins = 30                   # automatic model diagnoses at most this often
+
+[mcp]
+# Tools from MCP (Model Context Protocol) servers. Which servers run and which of their tools
+# Leo may use is set in config/permissions.toml ([mcp.servers.<name>]); none by default.
+# python -m leo mcp   lists each configured server's tools and what Leo may do with them.
+enabled = true
+startup_timeout_secs = 60                # a first npx/uvx start downloads the server
+call_timeout_secs = 60
+max_result_chars = 4000                  # longer tool output is cut before the model sees it
