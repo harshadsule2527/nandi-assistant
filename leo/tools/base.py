@@ -65,6 +65,12 @@ class Tool(ABC):
         (None if the call can't be understood)."""
         return None
 
+    def lookup_first(self, text: str) -> tuple[str, dict] | None:
+        """A (function, arguments) call to make BEFORE the model answers ``text``, so it
+        answers from the result instead of from memory (e.g. a web search for "who won the
+        match yesterday": small models answer that from stale knowledge otherwise)."""
+        return None
+
 
 def function_spec(name: str, description: str, properties: dict,
                   required: list[str] | None = None) -> dict:

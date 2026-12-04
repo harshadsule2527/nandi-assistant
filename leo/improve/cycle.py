@@ -1,14 +1,21 @@
-"""The daily self-improvement cycle, and its place in a running Leo.
+"""The self-improvement cycle, and its place in a running Leo.
 
-Once a day from ``[improve] daily_at``, when nobody has talked to Leo for ``idle_mins``
-(trials load models and run the tests, which would slow a conversation down), one Leo
+Two kinds of run, both only when nobody has talked to Leo for ``[improve] idle_mins``
+(trials load models and run the tests, which would slow a conversation down), in one Leo
 process (a cross-process lock decides which):
 
-1. scans recent conversations for corrections (``cases``);
-2. collects candidates (``candidates``) and remembers new ones;
-3. tries at most ``max_trials_per_run`` of them (``trial``), stopping early if you start
-   talking to Leo; level 2 first has the coding agent write a fix for a diagnosed failure;
-4. stages what may be adopted, proposes the rest, and tells you.
+* **daily**, from ``[improve] daily_at``:
+  1. scans recent conversations for corrections (``cases``);
+  2. collects candidates from every source (``candidates``) and remembers new ones;
+  3. tries at most ``max_trials_per_run`` of them (``trial``); level 2 first has the coding
+     agent write a fix for a diagnosed failure;
+  4. stages what may be adopted, proposes the rest, and tells you.
+* **mistakes**, at the next quiet moment after something went wrong (the idle review in
+  ``leo.health.idle`` calls it right after diagnosing): the corrections you made, and at
+  level 2 a try at fixing a diagnosed failure. Model swaps, package updates and settings
+  wait for the daily run. At most one such run with trials every ``mistake_gap_mins``.
+
+A trial stops within a second of you starting to talk to Leo, and is tried again later.
 
 Every 15 minutes, separately, adopted changes in probation are checked (``watch``) and a
 supervised, idle Leo restarts when a switch is waiting.
@@ -24,11 +31,13 @@ from pathlib import Path
 from ..logging_setup import get_logger
 from ..observability import span
 from .adopt import open_store, stage
+from .proc import shutting_down
 from .store import FINAL, Candidate, ImproveStore, Trial
 
 log = get_logger("leo.improve.cycle")
 
 MAX_ATTEMPTS = 5
+DAILY, MISTAKES = "daily", "mistakes"
 
 
 def improve_enabled(config) -> bool:
@@ -61,7 +70,8 @@ class Cycle:
         self.telemetry = telemetry
         self.runner = runner
         self.level = improve_level(config)
-        self.keep_going = keep_going or (lambda: True)
+        keep_going = keep_going or (lambda: True)
+        self.keep_going = lambda: not shutting_down() and keep_going()
         self.clock = clock
         self.trial_factory = trial_factory or self._trial_runner
 
@@ -71,21 +81,34 @@ class Cycle:
         return TrialRunner(self.config, runner=self.runner, level=self.level,
                            keep_going=self.keep_going, clock=self.clock)
 
-    def run(self) -> CycleReport:
+    def run(self, mode: str = DAILY) -> CycleReport:
+        """One run: ``DAILY`` (every source) or ``MISTAKES`` (your corrections and, at level 2,
+        fixes for diagnosed failures). Call it holding the cycle lock."""
         from . import candidates, cases
 
         report = CycleReport()
-        with span("leo.improve.cycle", **{"leo.improve.level": self.level}):
+        with span("leo.improve.cycle", **{"leo.improve.level": self.level, "leo.improve.mode": mode}):
+            recovered = self.store.recover_interrupted()
+            if recovered:
+                log.info("trials interrupted by a Leo that stopped are tried again",
+                         extra={"count": recovered})
             try:
                 report.new_cases = cases.mine(self.config, self.store)
             except Exception:  # noqa: BLE001
                 log.exception("mining your corrections failed")
-            for c in candidates.gather(self.config, self.telemetry, self.level):
+            if mode == DAILY:
+                found = candidates.gather(self.config, self.telemetry, self.level)
+            else:
+                found = candidates.from_diagnoses(self.telemetry) if self.level >= 2 else []
+            for c in found:
                 if self.store.add_candidate(c) is not None:
                     report.new_candidates += 1
             limit = max(0, int(self.config.get("improve", "max_trials_per_run", default=1)))
+            due = self.store.due(self.clock())
+            if mode == MISTAKES:
+                due = [c for c in due if c.origin == "diagnosis"]
             # Ones Leo may adopt first; ones only you may adopt are tried for their evidence.
-            due = sorted(self.store.due(self.clock()), key=lambda c: (c.owner_reason is not None, c.id))
+            due = sorted(due, key=lambda c: (c.owner_reason is not None, c.id))
             for c in due[:limit]:
                 if not self.keep_going():
                     report.note = "stopped: you started talking to Leo"
@@ -94,8 +117,10 @@ class Cycle:
                 if trial is not None:
                     report.tried.append((c, trial))
             self._prune()
-            self.store.add_run(len(report.tried), report.note)
-        log.info("improvement cycle", extra={"new_candidates": report.new_candidates,
+            # An idle-gap run that found nothing to do leaves no record (it runs often).
+            if mode == DAILY or report.tried or report.new_cases:
+                self.store.add_run(len(report.tried), report.note, kind=mode)
+        log.info("improvement cycle", extra={"mode": mode, "new_candidates": report.new_candidates,
                                              "new_cases": report.new_cases,
                                              "tried": [(c.key, t.decision) for c, t in report.tried]})
         return report
@@ -135,10 +160,12 @@ class Cycle:
                                             next_try=now + min(3 * 86400, 6 * 3600 * attempts))
 
     def _write_fix(self, c: Candidate) -> bool:
-        """Level 2: the coding agent writes the fix on its own branch (never merged)."""
+        """Level 2: the coding agent writes the fix on its own branch (never merged). It stops
+        if you start talking to Leo (the 30B model would slow replies) and is tried again."""
         from ..audit import AuditLog
         from ..tools import build_coding_agent, load_permissions
         from ..tools.self_fix import self_repo
+        from .proc import stoppable_runner
 
         perms = load_permissions(self.config)
         repo = self_repo(perms)
@@ -147,7 +174,8 @@ class Cycle:
                                         note="Leo's repo isn't under [coding.repos], so the coding "
                                              "agent may not change it")
             return False
-        tool = build_coding_agent(self.config, perms, background=False)
+        tool = build_coding_agent(self.config, perms, background=False,
+                                  runner=stoppable_runner(lambda: not self.keep_going()))
         args = {"op": "run", "spoken": repo, "repo": repo, "task": c.spec["task"]}
         invalid = tool.validate(args)
         if invalid is not None:
@@ -159,6 +187,13 @@ class Cycle:
             self.telemetry.set_diagnosis_status(int(diag), "fix_started")
         result = tool.run(args)
         job = tool.last
+        if not self.keep_going():
+            if diag and self.telemetry is not None:
+                self.telemetry.set_diagnosis_status(int(diag), "open")
+            self.store.update_candidate(int(c.id), status="waiting", next_try=self.clock() + 3600,
+                                        note="the coding agent was stopped (you started talking "
+                                             "to Leo, or Leo exited); tried again later")
+            return False
         made = bool(result.ok and job is not None and "made no changes" not in result.message
                     and "crashed" not in result.message)
         audit = AuditLog(self.config.resolve_path(self.config.get("memory", "db_path",
@@ -223,8 +258,10 @@ def cycle_message(report: CycleReport, supervised: bool) -> tuple[str, str] | No
 
 
 def run_scheduled(config, notify=None, now: float | None = None, telemetry=None,
-                  force: bool = False) -> CycleReport | None:
-    """One scheduled check: run the cycle when today's run is due and Leo is idle."""
+                  force: bool = False, mode: str = DAILY) -> CycleReport | None:
+    """One scheduled check: run the cycle when it is due and Leo is idle. ``DAILY`` is due
+    once a day from ``daily_at``; ``MISTAKES`` whenever the last one with something to do
+    was at least ``mistake_gap_mins`` ago."""
     from ..observability import telemetry_store
     from ..research.agent import due_since, is_idle
     from .restart import supervised
@@ -247,16 +284,20 @@ def run_scheduled(config, notify=None, now: float | None = None, telemetry=None,
             log.info("self-improvement already running in another Leo process")
             return None
         try:
-            last = store.last_run()
+            last = store.last_run(mode)
             if not force:
-                if last is not None and last["ts"] >= due_since(i("daily_at", "11:00"), now):
+                if mode == DAILY:
+                    since = due_since(i("daily_at", "11:00"), now)
+                else:
+                    since = now - float(i("mistake_gap_mins", 60)) * 60
+                if last is not None and last["ts"] >= since:
                     return None
                 if not is_idle(telemetry, idle, now):
                     log.info("self-improvement due, waiting until you're not talking to Leo")
                     return None
             keep_going = (lambda: True) if force else (
                 lambda: is_idle(telemetry, min(idle, 2.0), time.time()))
-            report = Cycle(config, store, telemetry=telemetry, keep_going=keep_going).run()
+            report = Cycle(config, store, telemetry=telemetry, keep_going=keep_going).run(mode)
         finally:
             lock.release()
     finally:
@@ -283,16 +324,21 @@ def watch_tick(config, notify=None, telemetry=None) -> None:
         store.close()
 
 
-def schedule_improve(config, scheduler, notify=None, check_secs: float = 900) -> None:
-    """The daily cycle (checked every 15 minutes) and the probation watch."""
+def schedule_improve(config, scheduler, notify=None, check_secs: float = 900, guard=None) -> None:
+    """The daily cycle (checked every 15 minutes) and the probation watch. ``guard`` wraps the
+    jobs so only the Leo process that owns the shared jobs runs them. The idle-gap runs are
+    started by the idle review, right after it diagnoses (``leo.health.idle``)."""
+    guard = guard or (lambda fn: fn)
     if improve_enabled(config):
-        scheduler.every("improve", check_secs, lambda: run_scheduled(config, notify), first_in=600)
-    scheduler.every("improve-watch", check_secs, lambda: watch_tick(config, notify), first_in=120)
+        scheduler.every("improve", check_secs, guard(lambda: run_scheduled(config, notify)),
+                        first_in=600)
+    scheduler.every("improve-watch", check_secs, guard(lambda: watch_tick(config, notify)),
+                    first_in=120)
 
 
 def trial_root(config) -> Path:
     return Path(str(config.get("improve", "trial_dir", default="~/.leo/trials"))).expanduser()
 
 
-__all__ = ["Cycle", "CycleReport", "FINAL", "cycle_message", "improve_enabled", "improve_level",
+__all__ = ["DAILY", "MISTAKES", "Cycle", "CycleReport", "FINAL", "cycle_message", "improve_enabled", "improve_level",
            "run_scheduled", "schedule_improve", "trial_root", "watch_tick"]

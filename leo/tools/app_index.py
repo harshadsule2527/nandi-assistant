@@ -158,7 +158,7 @@ class AppIndex:
 
     def is_denied(self, name: str) -> bool:
         key = normalize(name)
-        return any(key == d or best_match(key, [d], cutoff=90) for d in self.deny)
+        return any(key == d or best_match(key, [d], cutoff=90, cover_query=False) for d in self.deny)
 
     def find(self, spoken: str, cutoff: float = 80.0) -> AppEntry | None:
         """Best installed app for a spoken name, or None."""

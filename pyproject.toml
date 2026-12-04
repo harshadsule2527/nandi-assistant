@@ -66,6 +66,13 @@ research = [
     "feedparser>=6",
     "packaging>=23",
 ]
+# Internet access: web search (DuckDuckGo, no account or key), reading a page's main text,
+# and news headlines (Google News RSS). Off until you turn it on ([web] enabled).
+web = [
+    "ddgs>=9.10",
+    "trafilatura>=2.0",
+    "feedparser>=6",
+]
 # Self-improvement (Phase 6): speech-to-text accuracy scoring for the benchmark, editing
 # config/leo.local.toml without losing your comments, and the locks that keep a switchover
 # from swapping packages under a running Leo.
@@ -83,7 +90,7 @@ dev = [
     "pytest",
 ]
 all = [
-    "leo-assistant[pipecat,memory,reminders,control,ops,mcp,research,improve,dev]",
+    "leo-assistant[pipecat,memory,reminders,control,ops,mcp,research,web,improve,dev]",
 ]
 
 [project.scripts]

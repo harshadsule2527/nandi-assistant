@@ -34,6 +34,10 @@ model = "qwen2.5:7b-instruct"
 temperature = 0.7
 keep_alive = "30m"
 num_predict = 220
+num_ctx = 8192
+start_if_down = true
+start_wait_secs = 60
+retry_secs = 10
 
 [models.heavy]
 enabled = true
@@ -160,12 +164,28 @@ num_ctx = 8192
 max_evidence_chars = 8000
 window_mins = 60
 min_interval_mins = 30
+review_when_idle = true
+idle_mins = 10
+idle_gap_mins = 60
 
 [mcp]
 enabled = true
 startup_timeout_secs = 60
 call_timeout_secs = 60
 max_result_chars = 4000
+
+[web]
+enabled = false
+search_results = 5
+region = "us-en"
+safesearch = "moderate"
+news_edition = ""
+news_items = 5
+timeout_secs = 15
+max_page_kb = 3000
+max_page_chars = 4000
+browser = "default"
+profile = ""
 
 [research]
 enabled = false
@@ -187,6 +207,7 @@ enabled = false
 level = 1
 daily_at = "11:00"
 idle_mins = 15
+mistake_gap_mins = 60
 max_trials_per_run = 1
 min_release_age_days = 7
 probation_hours = 24

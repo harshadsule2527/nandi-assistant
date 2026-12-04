@@ -76,6 +76,21 @@ class ToolRegistry:
                     return tool, args
         return None
 
+    def lookup_first(self, text: str) -> tuple[str, dict] | None:
+        """The (function, arguments) call to make before the model answers ``text``, if a
+        tool asks for one (see ``Tool.lookup_first``)."""
+        candidates = [text]
+        bare = strip_politeness(text)
+        if bare and bare != text:
+            candidates.append(bare)
+        tools = self.tools
+        for candidate in candidates:
+            for tool in tools:
+                call = tool.lookup_first(candidate)
+                if call is not None and self.resolve_call(*call) is not None:
+                    return call
+        return None
+
     def function_specs(self) -> list[dict]:
         return [spec for tool in self.tools for spec in tool.functions()]
 

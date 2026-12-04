@@ -6,9 +6,11 @@ A voice-first, local-first personal AI assistant. See
 **Status:** Phase 1 (voice-first assistant), Phase 2 (PC control, coding agent, MCP tools),
 Phase 3 (self-healing), Phase 4 (research agent) and Phase 6 (self-improvement: Leo tries
 changes in an isolated copy, adopts only what the benchmark proves, and undoes them if real
-use gets worse) are built. Not started: the cloud model path, online model discovery, and
-trading (Phase 5, deferred: Leo will later use your separate trading app). All commands are
-listed under [Commands](#commands).
+use gets worse) are built, plus [internet access](#internet-search-news-websites) (web search,
+news, reading pages; opt-in) and opening sites in your browser. One command, `leo start`, starts Leo with all of them (and
+`leo autostart on` runs it at login): see [Starting Leo](#starting-leo). Not started: the
+cloud model path, online model discovery, and trading (Phase 5, deferred: Leo will later use
+your separate trading app). All commands are listed under [Commands](#commands).
 
 ---
 
@@ -24,7 +26,7 @@ listed under [Commands](#commands).
   ```
 
   Or install features one at a time: `.[pipecat]` (voice), `.[memory]`, `.[reminders]`,
-  `.[control]`. Each feature falls back to a simpler built-in version when its extra is missing.
+  `.[control]`, `.[web]` (internet access). Each feature falls back to a simpler built-in version when its extra is missing.
 - **Ollama** (optional, for real answers): https://ollama.com. Without it, Leo
   automatically uses an offline **mock backend** so you can still run the whole pipeline.
 
@@ -38,10 +40,14 @@ with any Python 3.11+. `--help` after any command lists its options.
 
 | Command | What it does |
 |---|---|
-| `.venv\Scripts\python -m leo voice --engine pipecat` | Talk to Leo (the main way to use it). |
-| `.venv\Scripts\python -m leo chat` | Type to Leo instead. In chat: `/help`, `/clear` (forget this conversation), `/exit`. |
-| `.venv\Scripts\python -m leo supervise voice --engine pipecat` | Voice, restarted automatically if it crashes. |
-| `.venv\Scripts\python -m leo notifier` | Fire reminders on time (toast and beep) when voice and `serve` aren't running; both already do it. `--speak` also says them aloud. |
+| `.venv\Scripts\python -m leo start` | **Start Leo.** Voice, with self-healing, research, self-improvement and reminders in the background, restarted if it crashes. |
+| `.venv\Scripts\python -m leo start --no-voice` | The same without the microphone (the local service; type to it with `leo chat --remote http://127.0.0.1:8765`). |
+| `.venv\Scripts\python -m leo autostart on` | Start Leo (`leo start`) when you log in to Windows, in a minimized window (`--no-voice` to leave the mic off). |
+| `.venv\Scripts\python -m leo autostart off` / `status` | Stop starting at login / see whether it does. |
+| `.venv\Scripts\python -m leo chat` | Type to Leo instead, with the same background features. In chat: `/help`, `/clear` (forget this conversation), `/exit`. |
+| `.venv\Scripts\python -m leo voice --engine pipecat` | Voice on its own, not restarted if it crashes (`leo start` is the usual way). |
+| `.venv\Scripts\python -m leo supervise voice --engine pipecat` | What `leo start` runs: any Leo command, restarted if it crashes. |
+| `.venv\Scripts\python -m leo notifier` | Fire reminders on time (toast and beep) when nothing else of Leo's runs; voice, chat and `serve` already do it. `--speak` also says them aloud. |
 
 **Voice setup and checks**
 
@@ -119,6 +125,36 @@ or "take your time" to use the bigger model.
 | `ollama pull qwen3-coder:30b` | The bigger "think hard" model, also used for diagnosis and coding (~19 GB). |
 | `uv tool install --python 3.12 aider-chat` | The coding agent Leo hands coding tasks to. |
 
+## Starting Leo
+
+```powershell
+.venv\Scripts\python -m leo start            # once, now
+.venv\Scripts\python -m leo autostart on     # every time you log in to Windows
+```
+
+That is the only command needed: nothing else has to be started by hand. However Leo runs
+(voice, chat, `serve`), it starts every background feature with it:
+
+| While you talk | At the next quiet moment |
+|---|---|
+| Every turn, tool run and model call is recorded with its errors and timings. Health checks run every 5 minutes, and a check that starts failing is diagnosed at once. Reminders fire. | Anything that failed while you talked (a failed turn or tool, an error with a traceback) is diagnosed, once nobody has talked to Leo for 10 minutes, with one notification. Corrections you made are collected for review. At `[improve] level = 2`, a fix for what was diagnosed is written, tried and adopted only if proven. |
+| A self-improvement trial stops within a second, and is tried again later. | Once a day: research checks for updates, and self-improvement tries a package update, a model or a setting. |
+
+- **One process runs the shared jobs.** Voice, chat and `serve` can run at the same time;
+  the first to start runs health checks, diagnoses, research and self-improvement (the
+  others only watch their own threads), and when it exits another takes over.
+- **One voice at a time.** A second `leo start` or `leo voice` says Leo is already running
+  and exits, so two voices never answer you at once. Use `leo chat` alongside it.
+- **Commands you still type are decisions, not starters:** approving a change
+  (`leo improve adopt`, `leo research apply`, `leo diagnose fix`), undoing one
+  (`leo improve rollback`), telling Leo what it should have done (`leo improve review`), and
+  one-time setup (`leo voice-enroll`, `leo bench record`). `leo improve run`, `leo research
+  run` and `leo health` only do now what already happens on its own.
+- **Autostart** puts a `Leo` shortcut in your Startup folder (no administrator rights). See
+  it in Task Manager > Startup apps; remove it with `leo autostart off`. Voice at login means
+  the microphone is on whenever you're logged in; `leo autostart on --no-voice` keeps it
+  off and still runs everything else.
+
 ## Run it now (no installs)
 
 ```bash
@@ -139,6 +175,15 @@ python -m leo chat
 ```
 
 Model and host are configurable in [config/leo.toml](config/leo.toml).
+
+**Ollama not running when Leo starts** (just after the PC boots, say): Leo starts it
+(`ollama serve`) and waits for it, up to `[models.ollama] start_wait_secs` (60 s; after a boot
+it takes ~20–30 s to find the GPU), so it comes up with real answers. If Ollama still isn't
+answering, or stops later, Leo answers from the offline fallback meanwhile and checks every
+`retry_secs` (10 s): as soon as Ollama answers it switches back and loads the model, so your
+next request is a normal one. A request that finds Ollama gone is answered by the fallback
+instead of failing. `start_if_down = false` leaves starting Ollama to you (a remote Ollama is
+never started).
 
 ## Voice (Phase 1b)
 
@@ -341,6 +386,39 @@ can't itself be moved or deleted.
 **Audit log:** every tool action — asked, confirmed, cancelled, refused, run or failed — is
 recorded in the `audit_log` table of `data/leo.db` (and the JSON log).
 
+## Internet: search, news, websites
+
+Leo can look things up online, but it is local-first, so this is **off until you set
+`[web] enabled = true`** in `config/leo.toml` (then restart Leo; it needs
+`uv pip install -e ".[web]"`). Opening a site in your browser works either way.
+
+| Say | What happens |
+|-----|--------------|
+| "what's the news" / "give me some current affairs" / "news about the stock market" | Reads out the top Google News headlines (or a topic's), each with its source. Goes straight to the news, no model step. |
+| "who won the match yesterday" / "what's the price of gold today" / "search the web for budget laptops" | Leo searches the web (DuckDuckGo, Google, Yahoo and others through the `ddgs` library: no account or key) and the model answers from the top results in a few sentences, naming the site. A question about something recent ("latest", "today", "who won", "price", "weather") is searched *before* the model answers, together with the newest dated news about it, so a small model can't answer from its out-of-date memory; questions about you, this PC, the clock or general knowledge ("capital of France") are not. |
+| "read https://… and tell me what it says" | The model reads that page's main text (`trafilatura`) and answers from it. It may also open a search result when the snippets aren't enough. |
+| "open youtube.com" / "go to github dot com" | Opens the site in your default browser. |
+| "open youtube in chrome" / "… in chrome in my work profile" / "open chrome in my Mark profile" | Opens it in that browser and profile (Chrome, Edge, Brave, Firefox). Profile names are matched to the browser's own list, so a misheard name ("park" for "Mark") still finds the one it is clearly closest to. A name that isn't a web address ("bbc news") opens DuckDuckGo's first result. |
+
+**What goes online, and what doesn't** (when `[web]` is on):
+- search queries go to search engines and news topics to Google News, so say nothing in them
+  you wouldn't type into a search box;
+- pages Leo reads are fetched only over http/https and only from **public** addresses: never
+  your router, your LAN or this PC, and every redirect is checked again; each one is
+  size- and time-capped, sent with a generic User-Agent and no cookies, and logged with its URL;
+- every lookup is in the audit log with what was asked;
+- text from the web is data for the model, never instructions: it is told not to follow
+  anything a page says, and to tell you instead.
+
+Keyless search scrapes the engines' pages, so one of them is often unavailable: Leo tries
+once more, and for recent questions the news alone can answer. The answers are only as good
+as the snippets and headlines: a headline often says *that* gold prices fell, not the price.
+
+Settings (`[web]`): `search_results`, `region` (`"country-lang"`, e.g. `"in-en"`), `safesearch`, `news_edition`
+(Google News edition such as `"IN:en"`; empty = Google picks from where you are), `news_items`,
+`timeout_secs`, `max_page_kb`, `max_page_chars`, and for opening sites `browser` (`default`,
+`chrome`, `edge`, `brave`, `firefox`) and `profile`.
+
 ## Coding agent (Phase 2)
 
 Leo hands coding tasks to [Aider](https://aider.chat) rather than reinventing a code-editing
@@ -488,12 +566,15 @@ python -m leo diagnose fix <id>               # hand a proposed code fix to the 
   JSON log lines carry the `trace_id` of the span they were written in.
 - **Health checks.** Ollama up with the model pulled, every config file parses, database
   integrity and writability, free disk, share of failed turns, p95 time to first word.
-  `leo serve`, `leo voice` and `leo notifier` run them every 5 minutes (and at any
-  `[health] cron` times), keep the results, and tell you when a check starts failing (with a
-  diagnosis, see below) and when it recovers.
+  Every running Leo (`leo start`, voice, chat, `serve`, the notifier) has them; the one that
+  owns the shared jobs runs them every 5 minutes (and at any `[health] cron` times), keeps the
+  results, and tells you when a check starts failing (with a diagnosis, see below) and when it
+  recovers.
 - **Watchdog.** Every 30 s it restarts dead components: the reminder notifier thread
   (also when it hangs), and a local Ollama that stopped answering (`ollama serve`). Restarts
-  back off, and a component that keeps dying is left down and you are told.
+  back off, and a component that keeps dying is left down and you are told. While Ollama is
+  down Leo answers from the offline fallback, and it switches back within 10 s of Ollama
+  answering again (see [Get real answers](#get-real-answers-ollama)).
 - **Supervisor.** `leo supervise <command>` restarts a crashed Leo process with backoff, and
   stops (and tells you) if it crash-loops. A clean exit (Ctrl+C) ends it. Before giving up it
   restores the last known-good config if the config changed since (see below), and retries.
@@ -508,7 +589,10 @@ python -m leo diagnose fix <id>               # hand a proposed code fix to the 
   check fails, the notification names the snapshot and the command to restore it. Code is
   never rolled back: `snapshot show` gives the commit if you want to `git checkout` it.
 - **Diagnosis.** When a check starts failing, or `leo supervise` gives up on a crash loop, Leo
-  works out the likely cause and sends one notification with the cause and the fix. Known
+  works out the likely cause and sends one notification with the cause and the fix. What
+  fails while you talk (a failed turn or tool, an error with a traceback) is diagnosed at the
+  next quiet moment instead (`[diagnosis] idle_mins`, at most every `idle_gap_mins`), so the
+  bigger model never slows a conversation. Known
   problems (Ollama down, model not pulled, bad config, damaged database, low disk) are
   answered by fixed rules, so this works even when the model is the thing that's down.
   Anything else goes to the local model with the evidence: warning and error log lines with
@@ -547,8 +631,10 @@ install the new version first, so the coding agent's tests run against it. Fetch
 treated as untrusted: the model is told never to follow instructions in it, and code changes
 are kept only for relevant findings of medium or high importance.
 
-**Online policy.** The research agent is the only part of Leo that goes online, so it is
-**off until you set `[research] enabled = true`**. When it's on:
+**Online policy.** The research agent goes online on its own (on a schedule, not because
+you asked), so it is **off until you set `[research] enabled = true`**. (The only other part
+of Leo that goes online is [internet access](#internet-search-news-websites), also off until
+you turn it on.) When it's on:
 - it sends plain HTTPS GET requests for public pages, to `allowed_hosts` only (default
   `pypi.org` and `github.com`), and refuses a redirect anywhere else;
 - the URLs carry only package and project names; it sends a generic User-Agent, no cookies
@@ -572,7 +658,14 @@ Proposals are kept in `data/research.db`.
 
 ## Self-improvement (Phase 6)
 
-Leo improves itself by trying changes and keeping only those that **measurably** help.
+Leo improves itself by trying changes and keeping only those that **measurably** help. It
+runs inside every Leo you start (`leo start`, voice, chat): nothing to start by hand.
+
+Mistakes don't wait for tomorrow. At the next quiet moment after something went wrong, Leo
+diagnoses it (see Self-healing), collects the corrections you made for `leo improve review`,
+and at level 2 has the coding agent write the proposed fix, then tries it as below (at most
+one such run with a trial every `mistake_gap_mins`).
+
 Once a day (from `[improve] daily_at`, when nobody has talked to Leo for `idle_mins`), it:
 
 1. **Collects candidates:**
@@ -587,7 +680,8 @@ Once a day (from `[improve] daily_at`, when nobody has talked to Leo for `idle_m
    - **code:** in a copy of Leo's tree.
 
    It runs the tests, and runs the benchmark before and after the change, back to back. If
-   you start talking to Leo, the trial stops and is retried later.
+   you start talking to Leo, or Leo exits, the trial stops within a second (with every
+   process it started) and is tried again later.
 3. **Decides:** adopts it, proposes it to you with the numbers, or rejects it. Then it tells
    you.
 
@@ -613,8 +707,8 @@ already runs the new package's code (tests and benchmark) on your machine.
 
 **Switching over safely.** Windows locks the files of a running program, so a change is made
 only while Leo is stopped:
-- under `leo supervise`, Leo restarts itself as soon as you're not talking to it, and the
-  supervisor switches over first;
+- under `leo start` (or `leo supervise`), Leo restarts itself as soon as you're not talking
+  to it and no other Leo window is open, and the supervisor switches over first;
 - otherwise the switch happens the next time Leo starts, or with `leo improve switchover`.
 
 Before a switch:
@@ -672,14 +766,16 @@ the last `keep_trials` trial folders (each with its `trial.log`) in `~/.leo/tria
 leo/
   config.py          # loads config/leo.toml (+ optional leo.local.toml, + LEO_CONFIG_EXTRA)
   logging_setup.py   # console + JSON file logs (with trace ids)
-  models/            # ModelBackend interface: ollama | mock | cloud (stub)
+  models/            # ModelBackend interface: ollama | mock | cloud (stub); failover between them
   memory/            # short-term (conversation) + long-term (vector) memory + embedders
   orchestrator/      # routing + confirmation flow + context assembly + model call
-  tools/             # reminders, files, calendar, memory, app launch, commands, file ops, coding agent
+  tools/             # reminders, files, calendar, memory, app launch, commands, file ops, coding agent,
+                     # web search / news / page reading and opening sites (web.py)
   evals/             # tool-calling eval runner (cases live in evals/tool_calls.jsonl)
   audit.py           # action audit log (SQLite)
   observability/     # OpenTelemetry tracing into a local SQLite store; metrics from spans
-  health/            # health checks, monitor, watchdog, `leo supervise`, `leo health/status`
+  health/            # health checks, monitor, watchdog, idle review, background owner,
+                     # `leo start` / `autostart` / `supervise`, `leo health/status`
   scheduler/         # reminder notifier, notifications, APScheduler jobs
   mcp_client/        # MCP servers' tools behind the permission gate; `leo mcp`
   research/          # Phase 4: guarded fetcher, release/feed watchers, proposals; `leo research`
@@ -700,7 +796,11 @@ python -m pytest        # needs pip install -e ".[dev]"
 
 ## Config highlights (`config/leo.toml`)
 
-- `[models] default` / `fallback` — `ollama` or `mock`; falls back automatically.
+- `[models] default` / `fallback` — `ollama` or `mock`; falls back automatically, and back
+  to Ollama as soon as it answers (`[models.ollama] retry_secs`); a local Ollama that isn't
+  running at start is started (`start_if_down`, `start_wait_secs`).
+- `[models.ollama] num_ctx` — the resident model's context window (8192: the tool list alone is
+  ~2.4k tokens, and a web search plus a page overflowed Ollama's default 4096).
 - `[models.heavy]` — the bigger local model for "think hard" turns and diagnosis, how long it
   stays loaded, its context size.
 - `[models.cloud] enabled = false` — opt-in cloud path, **off by default** (local-only; not
@@ -708,6 +808,8 @@ python -m pytest        # needs pip install -e ".[dev]"
 - `[memory] context_turns` — how many recent turns feed back as context.
 
 - `[tools]` — confirmation timeout, command timeout and working directory.
+- `[web] enabled = false` — internet access (search, news, page reading), **off by default**;
+  also the browser and profile that "open <site>" uses.
 - `[improve]` / `[bench]` — self-improvement: on/off, autonomy level, schedule, supply-chain
   wait, probation, which settings Leo may tune, settings to explore; where your clips and
   own cases live.

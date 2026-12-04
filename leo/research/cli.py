@@ -7,7 +7,7 @@ import time
 from .agent import ResearchAgent, research_enabled
 from .store import Proposal, ResearchStore
 
-_ENABLE_HINT = ("The research agent is off: it is the only part of Leo that goes online, so it "
+_ENABLE_HINT = ("The research agent is off: it goes online on its own, so it "
                 "runs only when you turn it on. Set [research] enabled = true in config/leo.toml "
                 "(see that section for what it fetches).")
 

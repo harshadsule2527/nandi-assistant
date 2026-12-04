@@ -5,7 +5,7 @@ Once a day (from ``[research] daily_at``, when nobody has been talking to Leo fo
 (``[research] enabled = true``), it:
 
 1. checks Leo's packages on PyPI and the configured feeds (``sources``), through the
-   guarded fetcher (``fetch``): the only part of Leo that goes online;
+   guarded fetcher (``fetch``): the only way it goes online;
 2. hands each new finding to the local model, which says whether it matters for Leo,
    what changed, what it means for Leo's code, and what to do;
 3. saves the result as a proposal and, when something is worth a look, tells you.
@@ -389,6 +389,9 @@ def run_scheduled(config, notify=None, now: float | None = None, telemetry=None)
     return report
 
 
-def schedule_research(config, scheduler, notify=None, check_secs: float = 900) -> None:
-    """Check every 15 minutes (first a few minutes after Leo starts) whether a run is due."""
-    scheduler.every("research", check_secs, lambda: run_scheduled(config, notify), first_in=300)
+def schedule_research(config, scheduler, notify=None, check_secs: float = 900, guard=None) -> None:
+    """Check every 15 minutes (first a few minutes after Leo starts) whether a run is due.
+    ``guard`` wraps the job so only the Leo process that owns the shared jobs runs it."""
+    guard = guard or (lambda fn: fn)
+    scheduler.every("research", check_secs, guard(lambda: run_scheduled(config, notify)),
+                    first_in=300)

@@ -616,3 +616,92 @@ def test_idle_supervised_leo_restarts_only_when_the_switch_can_happen(tmp_path, 
     monkeypatch.setattr(watch, "other_runtimes", lambda config: [])
     assert watch.maybe_restart(cfg, store, None) is True and asked == ["adopting an improvement"]
     store.close()
+
+
+# ---- stopping part-way, interrupted trials, quiet-moment runs ------------------------------
+
+def test_a_step_stopped_part_way_is_tried_again_not_judged(tmp_path):
+    from leo.improve.proc import STOPPED_RC
+
+    cfg = _config(tmp_path)
+    inner = FakeShell(lambda *a: {"tools.pass_pct": 95.0},
+                      new_lock=_lock({"widget": ("1.1.0", "2025-06-01T00:00:00Z")}))
+
+    def shell(cmd, cwd, env, timeout):     # you start talking while the tests run
+        return (STOPPED_RC, "[stopped]") if "pytest" in cmd else inner(cmd, cwd, env, timeout)
+
+    trial = _runner(tmp_path, cfg, shell, _code_root(tmp_path)).run(_pkg())
+    assert trial.decision == "wait" and "tried again later" in trial.reason
+    assert not (Path(trial.workdir) / "venv").exists()
+
+
+def test_store_upgrades_old_runs_and_recovers_interrupted_trials(tmp_path):
+    path = tmp_path / "improve.db"
+    old = sqlite3.connect(path)
+    old.execute("CREATE TABLE runs (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, "
+                "trials INTEGER NOT NULL, note TEXT NOT NULL)")
+    old.execute("INSERT INTO runs (ts, trials, note) VALUES (1.0, 1, '')")
+    old.commit()
+    old.close()
+    store = ImproveStore(path)
+    assert store.last_run()["kind"] == "daily"
+    store.add_run(0, "", kind="mistakes")
+    assert store.last_run()["ts"] == 1.0 and store.last_run("mistakes") is not None
+    assert store.last_run(None)["kind"] == "mistakes"
+
+    cid = store.add_candidate(_pkg())
+    store.update_candidate(cid, status="trialing", next_try=time.time() + DAY)
+    assert store.recover_interrupted() == 1
+    c = store.candidate(cid)
+    assert c.status == "waiting" and c in store.due(time.time())
+    store.close()
+
+
+def test_quiet_moment_run_works_only_on_mistakes(tmp_path, monkeypatch):
+    from leo.improve import candidates
+    from leo.improve.cycle import MISTAKES
+
+    cfg = _config(tmp_path, level=2, max_trials_per_run=3)
+    store = ImproveStore(tmp_path / "improve.db")
+    swap = setting_candidate(cfg, "models.ollama.model", "small:3b", "discovery")
+    store.add_candidate(swap)
+    fix = Candidate(key="code:diagnosis:7", kind="code", origin="diagnosis", title="fix: crash",
+                    spec={"task": "t", "diagnosis": 7, "base": "abc", "branch": "leo/fix"})
+    monkeypatch.setattr(candidates, "from_diagnoses", lambda telemetry: [fix])
+    monkeypatch.setattr(candidates, "gather", lambda *a, **k: pytest.fail("daily sources in a quiet-moment run"))
+    monkeypatch.setattr(cases_mod, "mine", lambda config, store: 0)
+
+    report = Cycle(cfg, store, trial_factory=_Trials([REJECT])).run(MISTAKES)
+    assert [c.key for c, _ in report.tried] == ["code:diagnosis:7"]
+    assert store.candidate_by_key(swap.key).status == "new"   # model swaps wait for the daily run
+    assert store.last_run("mistakes")["trials"] == 1 and store.last_run("daily") is None
+
+    nothing = Cycle(cfg, store, trial_factory=_Trials([])).run(MISTAKES)
+    assert nothing.tried == []
+    assert len([r for r in store._conn.execute("SELECT * FROM runs")]) == 1   # no empty records
+
+    monkeypatch.setattr(cases_mod, "mine", lambda config, store: 2)   # corrections: worth a record
+    assert Cycle(cfg, store, trial_factory=_Trials([])).run(MISTAKES).new_cases == 2
+    assert len([r for r in store._conn.execute("SELECT * FROM runs")]) == 2
+    store.close()
+
+
+def test_quiet_moment_runs_keep_their_gap_and_never_count_as_the_daily_run(tmp_path, monkeypatch):
+    from leo.improve import cycle
+    from leo.improve.cycle import DAILY, MISTAKES, CycleReport, run_scheduled
+
+    class Idle:
+        def operation_stats(self, *a, **k):
+            return []
+
+    ran = []
+    monkeypatch.setattr(cycle.Cycle, "run", lambda self, mode=DAILY: ran.append(mode) or CycleReport())
+    cfg = _config(tmp_path, mistake_gap_mins=60, daily_at="00:00")
+    store = ImproveStore(tmp_path / "improve.db")
+    store.add_run(1, "", kind=MISTAKES)
+    store.close()
+    assert run_scheduled(cfg, telemetry=Idle(), mode=MISTAKES) is None and ran == []
+    assert run_scheduled(cfg, telemetry=Idle(), mode=DAILY) is not None and ran == [DAILY]
+    later = time.time() + 2 * 3600
+    assert run_scheduled(cfg, telemetry=Idle(), mode=MISTAKES, now=later) is not None
+    assert ran == [DAILY, MISTAKES]

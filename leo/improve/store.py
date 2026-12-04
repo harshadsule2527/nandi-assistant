@@ -78,7 +78,8 @@ CREATE TABLE IF NOT EXISTS runs (
     id      INTEGER PRIMARY KEY AUTOINCREMENT,
     ts      REAL NOT NULL,
     trials  INTEGER NOT NULL,
-    note    TEXT NOT NULL
+    note    TEXT NOT NULL,
+    kind    TEXT NOT NULL DEFAULT 'daily'   -- daily | mistakes (an idle-gap run)
 );
 """
 
@@ -159,6 +160,9 @@ class ImproveStore:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA busy_timeout=10000")
             self._conn.executescript(_SCHEMA)
+            cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(runs)")}
+            if "kind" not in cols:   # databases from before idle-gap runs
+                self._conn.execute("ALTER TABLE runs ADD COLUMN kind TEXT NOT NULL DEFAULT 'daily'")
 
     # -- candidates ------------------------------------------------------------------
 
@@ -203,6 +207,15 @@ class ImproveStore:
         with self._lock:
             rows = self._conn.execute(sql, (*params, limit)).fetchall()
         return [self._candidate(r) for r in rows]
+
+    def recover_interrupted(self) -> int:
+        """Candidates left "trialing" by a Leo that stopped mid-trial: try them again. Call it
+        holding the cycle lock (then no trial is running anywhere)."""
+        with self._lock, self._conn:
+            return self._conn.execute(
+                "UPDATE candidates SET status = 'waiting', next_try = 0, updated = ?, "
+                "note = 'Leo stopped during its trial; tried again' WHERE status = 'trialing'",
+                (time.time(),)).rowcount
 
     def due(self, now: float) -> list[Candidate]:
         """Candidates to try next, oldest first: new ones, and waiting/stale ones whose time came."""
@@ -340,14 +353,18 @@ class ImproveStore:
 
     # -- runs ------------------------------------------------------------------------------
 
-    def add_run(self, trials: int, note: str = "") -> None:
+    def add_run(self, trials: int, note: str = "", kind: str = "daily") -> None:
         with self._lock, self._conn:
-            self._conn.execute("INSERT INTO runs (ts, trials, note) VALUES (?, ?, ?)",
-                               (time.time(), trials, note))
+            self._conn.execute("INSERT INTO runs (ts, trials, note, kind) VALUES (?, ?, ?, ?)",
+                               (time.time(), trials, note, kind))
 
-    def last_run(self) -> sqlite3.Row | None:
+    def last_run(self, kind: str | None = "daily") -> sqlite3.Row | None:
+        """The latest run of ``kind`` (None: of any kind)."""
+        sql, params = "SELECT * FROM runs", ()
+        if kind is not None:
+            sql, params = sql + " WHERE kind = ?", (kind,)
         with self._lock:
-            return self._conn.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+            return self._conn.execute(sql + " ORDER BY id DESC LIMIT 1", params).fetchone()
 
     def close(self) -> None:
         with self._lock:

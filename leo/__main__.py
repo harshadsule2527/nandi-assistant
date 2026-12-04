@@ -1,5 +1,8 @@
 """Leo command-line entry point.
 
+    python -m leo start           # start Leo: voice, with every background feature, kept running
+    python -m leo start --no-voice  # ...without the microphone (chat with: leo chat --remote)
+    python -m leo autostart on    # start Leo when you log in to Windows (off | status)
     python -m leo chat            # text chat (in-process, streaming)
     python -m leo chat --remote http://127.0.0.1:8765
     python -m leo serve           # run the core HTTP service
@@ -69,7 +72,10 @@ def main(argv: list[str] | None = None) -> int:
 
 # Commands that keep running (and hold Leo's packages open): a waiting self-improvement
 # switch is made before they start, when no supervisor does it for them.
-_RUNTIMES = ("serve", "voice", "notifier")
+_RUNTIMES = ("serve", "voice", "notifier", "chat")
+# What `leo start` keeps running: voice with everything, or (--no-voice) the service.
+START_VOICE = ["voice", "--engine", "pipecat"]
+START_NO_VOICE = ["serve"]
 
 
 def _main(argv: list[str] | None = None) -> int:
@@ -77,6 +83,20 @@ def _main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(prog="leo", description="Leo - voice-first local assistant")
     sub = parser.add_subparsers(dest="command")
+
+    p_start = sub.add_parser(
+        "start", help="start Leo: voice with every background feature, restarted if it crashes",
+        description="Starts Leo the usual way: Pipecat voice, with self-healing, research, "
+                    "self-improvement and reminders running in the background, restarted if it "
+                    "crashes. --no-voice runs the same without the microphone (the local service; "
+                    "chat with: leo chat --remote http://127.0.0.1:8765).")
+    p_start.add_argument("--no-voice", action="store_true",
+                         help="no microphone: run the local service with the background features")
+
+    p_auto = sub.add_parser("autostart", help="start Leo when you log in to Windows (on | off | status)")
+    p_auto.add_argument("action", nargs="?", choices=["on", "off", "status"], default="status")
+    p_auto.add_argument("--no-voice", action="store_true",
+                        help="on: start without the microphone (leo start --no-voice)")
 
     p_chat = sub.add_parser("chat", help="text chat with Leo")
     p_chat.add_argument("--session", default=None, help="conversation session name")
@@ -202,11 +222,15 @@ def _main(argv: list[str] | None = None) -> int:
     if args.command == "voice":
         service = f"voice-{args.engine}"
     _init_logging(config, service=f"leo-{service}")
-    if args.command != "supervise":
+    if args.command not in ("supervise", "start", "autostart"):
         from .improve.adopt import register_runtime
 
         register_runtime(config)   # a self-improvement switch waits while Leo runs
-    if args.command in _RUNTIMES:
+    if (args.command == "voice" and not args.check and not args.sim
+            and not _hold_voice(config)):
+        # Exit 0: a supervisor (leo start) takes it as a clean stop, not a crash to retry.
+        return 0
+    if args.command in _RUNTIMES and not getattr(args, "remote", None):
         from .improve.restart import supervised
 
         if not supervised():
@@ -218,9 +242,36 @@ def _main(argv: list[str] | None = None) -> int:
                 return rerun
     session = getattr(args, "session", None) or config.get("app", "default_session", default="default")
 
+    if args.command == "start":
+        from .health.owner import hold_instance
+
+        if not hold_instance(config, "start"):
+            print("Leo is already running (started at login, or in another window).")
+            return 0
+        return _supervise(config, START_NO_VOICE if args.no_voice else START_VOICE)
+
+    if args.command == "autostart":
+        from .health import autostart
+
+        return autostart.command(args.action, START_NO_VOICE if args.no_voice else START_VOICE)
+
     if args.command == "chat":
         from .client import run_text_chat
-        run_text_chat(session=session, remote=args.remote)
+
+        if args.remote:   # the service runs the background features
+            run_text_chat(session=session, remote=args.remote)
+            return 0
+        from .health import start_self_healing
+        from .scheduler import start_reminder_notifier
+
+        # Chat gets what voice gets: reminders, self-healing, research, self-improvement.
+        notifier = start_reminder_notifier(config)
+        healing = start_self_healing(config, notifier)
+        try:
+            run_text_chat(session=session)
+        finally:
+            healing.stop()
+            notifier.stop()
         return 0
 
     if args.command == "serve":
@@ -310,65 +361,12 @@ def _main(argv: list[str] | None = None) -> int:
         return health_cli.snapshot_restore(config, args.id, only=args.only, yes=args.yes)
 
     if args.command == "supervise":
-        from .health.supervisor import supervise
-        from .scheduler import deliver
-
         leo_args = [a for a in args.leo_args if a != "--"]
-        if not leo_args or leo_args[0] in ("supervise", "version", "health", "status"):
+        if not leo_args or leo_args[0] in ("supervise", "start", "autostart", "version", "health",
+                                           "status"):
             print("usage: leo supervise <command> [args]   e.g. leo supervise serve")
             return 2
-        w = lambda key, default: config.get("watchdog", key, default=default)  # noqa: E731
-        rollback = None
-        if (config.get("snapshots", "enabled", default=True)
-                and config.get("snapshots", "auto_rollback_config", default=True)):
-            from .health.snapshots import SnapshotManager
-
-            snapshots = SnapshotManager.from_config(config)
-
-            def rollback():
-                done = snapshots.rollback_config()
-                if done is None:
-                    return None
-                good, files = done
-                return f"restored {', '.join(files)} from known-good snapshot {good.id} ({good.when})"
-
-        from .improve.adopt import has_pending, rollback_in_probation, switchover
-
-        config_rollback = rollback
-
-        def rollback():
-            # A crash loop right after Leo adopted a change: undo that change first.
-            undone = rollback_in_probation(config, "Leo kept crashing after it was adopted")
-            if undone:
-                return f"undid a recent self-improvement ({undone})"
-            return config_rollback() if config_rollback is not None else None
-
-        def before_start():
-            # Self-improvement: switch over a waiting change while Leo is stopped.
-            if has_pending(config):
-                result = switchover(config, notify=deliver, wait_secs=60)
-                if result.waiting:
-                    print(f"Self-improvement: {result.waiting}", flush=True)
-
-        on_give_up = None
-        if config.get("diagnosis", "enabled", default=True):
-            from .health.diagnosis import Diagnoser
-            from .observability import telemetry_store
-
-            def on_give_up(code: int, stderr: str):
-                from .health.snapshots import SnapshotManager
-
-                snaps = (SnapshotManager.from_config(config)
-                         if config.get("snapshots", "enabled", default=True) else None)
-                d = Diagnoser.from_config(config, store=telemetry_store(), snapshots=snaps).diagnose(
-                    f"crash loop: leo {' '.join(leo_args)} exited with code {code}",
-                    extra={"exit_code": code, "command": f"leo {' '.join(leo_args)}",
-                           "stderr": stderr[-3000:]})
-                return f"Likely cause: {d.headline()} Details: python -m leo diagnose show {d.id}"
-
-        return supervise(leo_args, max_restarts=int(w("max_restarts", 5)),
-                         window_secs=float(w("restart_window_mins", 10)) * 60, notify=deliver,
-                         rollback=rollback, on_give_up=on_give_up, before_start=before_start)
+        return _supervise(config, leo_args)
 
     if args.command == "research":
         from .research import cli as research_cli
@@ -472,6 +470,78 @@ def _main(argv: list[str] | None = None) -> int:
 
     parser.print_help()
     return 0
+
+
+def _hold_voice(config) -> bool:
+    """One voice at a time: two would both hear you and both answer."""
+    from .health.owner import hold_instance
+
+    if hold_instance(config, "voice"):
+        return True
+    print("Leo's voice is already running (started at login, or in another window). "
+          "Type to it with: python -m leo chat")
+    return False
+
+
+def _supervise(config, leo_args: list[str]) -> int:
+    """Run ``leo <leo_args>`` and keep it running: restarted when it crashes (after undoing a
+    self-improvement in probation, or restoring the known-good config, if it keeps crashing),
+    and switched over to adopted self-improvements between runs."""
+    from .health.supervisor import supervise
+    from .scheduler import deliver
+
+    w = lambda key, default: config.get("watchdog", key, default=default)  # noqa: E731
+    rollback = None
+    if (config.get("snapshots", "enabled", default=True)
+            and config.get("snapshots", "auto_rollback_config", default=True)):
+        from .health.snapshots import SnapshotManager
+
+        snapshots = SnapshotManager.from_config(config)
+
+        def rollback():
+            done = snapshots.rollback_config()
+            if done is None:
+                return None
+            good, files = done
+            return f"restored {', '.join(files)} from known-good snapshot {good.id} ({good.when})"
+
+    from .improve.adopt import has_pending, rollback_in_probation, switchover
+
+    config_rollback = rollback
+
+    def rollback():
+        # A crash loop right after Leo adopted a change: undo that change first.
+        undone = rollback_in_probation(config, "Leo kept crashing after it was adopted")
+        if undone:
+            return f"undid a recent self-improvement ({undone})"
+        return config_rollback() if config_rollback is not None else None
+
+    def before_start():
+        # Self-improvement: switch over a waiting change while Leo is stopped.
+        if has_pending(config):
+            result = switchover(config, notify=deliver, wait_secs=60)
+            if result.waiting:
+                print(f"Self-improvement: {result.waiting}", flush=True)
+
+    on_give_up = None
+    if config.get("diagnosis", "enabled", default=True):
+        from .health.diagnosis import Diagnoser
+        from .observability import telemetry_store
+
+        def on_give_up(code: int, stderr: str):
+            from .health.snapshots import SnapshotManager
+
+            snaps = (SnapshotManager.from_config(config)
+                     if config.get("snapshots", "enabled", default=True) else None)
+            d = Diagnoser.from_config(config, store=telemetry_store(), snapshots=snaps).diagnose(
+                f"crash loop: leo {' '.join(leo_args)} exited with code {code}",
+                extra={"exit_code": code, "command": f"leo {' '.join(leo_args)}",
+                       "stderr": stderr[-3000:]})
+            return f"Likely cause: {d.headline()} Details: python -m leo diagnose show {d.id}"
+
+    return supervise(leo_args, max_restarts=int(w("max_restarts", 5)),
+                     window_secs=float(w("restart_window_mins", 10)) * 60, notify=deliver,
+                     rollback=rollback, on_give_up=on_give_up, before_start=before_start)
 
 
 if __name__ == "__main__":

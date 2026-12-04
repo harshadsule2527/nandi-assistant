@@ -22,6 +22,14 @@ model = "qwen2.5:7b-instruct"            # resident local model: best tool-calli
 temperature = 0.7
 keep_alive = "30m"                       # keep the model loaded so turns stay fast ("-1" = forever)
 num_predict = 220                        # cap reply length (tokens) for snappier voice; 0 = unlimited
+start_if_down = true                     # Ollama (local) not running when Leo starts: start it (ollama serve)
+start_wait_secs = 60                     # ... and wait this long for it (after boot it takes ~30 s to find the GPU)
+retry_secs = 10                          # while Ollama is down, Leo answers from [models] fallback and checks
+                                         # this often, switching back as soon as it answers
+num_ctx = 8192                           # context window (tokens). The tool list alone is ~2.4k, so
+                                         # Ollama's default 4096 overflowed once a web search and a page
+                                         # were added (it then drops the oldest messages, even your
+                                         # question). 8192 measured the same speed here, ~70 MB more GPU.
 
 [models.heavy]
 # A bigger LOCAL model for turns where you ask Leo to take its time: start (or end) a request
@@ -210,9 +218,10 @@ auto_rollback_config = true
 # out the likely cause and the fix, and sends ONE notification with both. Known problems
 # (Ollama down, model missing, bad config, damaged DB, low disk) are answered by fixed rules;
 # anything else goes to the local model with the evidence (log errors and tracebacks, failed
-# traces, the source lines involved, config changes). Nothing leaves the machine. Leo never
-# applies a fix itself: a proposed code change runs only via `leo diagnose fix <id>`, after you
-# approve, as a coding-agent job on its own branch. python -m leo diagnose | list | show <id>
+# traces, the source lines involved, config changes). Nothing leaves the machine. What fails
+# while you talk to Leo (a failed turn or tool, an error) is diagnosed at the next quiet moment.
+# A proposed code change runs via `leo diagnose fix <id>` after you approve, or, with
+# [improve] level = 2, is tried and adopted only if proven. python -m leo diagnose | list | show <id>
 enabled = true
 use_model = true                         # false = known-problem rules only
 model = "heavy"                          # "heavy" = [models.heavy] model (falls back to the resident
@@ -221,6 +230,32 @@ num_ctx = 8192                           # context for the evidence
 max_evidence_chars = 8000
 window_mins = 60                         # how far back to look
 min_interval_mins = 30                   # automatic model diagnoses at most this often
+review_when_idle = true                  # diagnose what went wrong while you talked, once quiet
+idle_mins = 10                           # ... once nobody has talked to Leo this long
+idle_gap_mins = 60                       # ... at most once this often
+
+[web]
+# Internet access: web search, news headlines and reading web pages, so Leo can answer
+# "what's the news", "give me some current affairs" or "who won yesterday's match". Off by
+# default (Leo is local-first); turn it on here, then restart Leo. Needs: pip install -e ".[web]"
+# When on, search queries go to search engines (via the ddgs library: no account or key) and
+# news topics to Google News; pages Leo reads are fetched over http(s) from public addresses
+# only (never your LAN or this PC), size- and time-capped, with no cookies, and every URL is
+# logged. Web text is data for the model, never instructions.
+# Opening a site in your browser ("open youtube.com", "open youtube in chrome in my work
+# profile") works either way: your browser does the fetching, not Leo.
+enabled = true
+search_results = 5                       # results the model answers from (max 10)
+region = "us-en"                         # search region, "country-lang": "us-en", "uk-en", "in-en", ...
+safesearch = "moderate"                  # on | moderate | off
+news_edition = ""                        # Google News edition "COUNTRY:lang", e.g. "IN:en"; "" = Google's
+                                         # default (it picks one from where you are)
+news_items = 5                           # headlines read out (max 10)
+timeout_secs = 15
+max_page_kb = 3000                       # bigger pages aren't read
+max_page_chars = 4000                    # page text given to the model
+browser = "default"                      # for open_website: default | chrome | edge | brave | firefox
+profile = ""                             # browser profile when you don't name one ("" = the browser's own)
 
 [mcp]
 # Tools from MCP (Model Context Protocol) servers. Which servers run and which of their tools
@@ -239,7 +274,8 @@ max_result_chars = 4000                  # longer tool output is cut before the 
 # upgrades are steps for you, and a code change runs only via `leo research apply <id>`
 # (you approve; coding-agent job on its own branch; never merged for you).
 #   python -m leo research        list proposals     | run  | show <id> | apply <id> | done/dismiss <id>
-# It is the ONLY part of Leo that goes online, so it is off until you turn it on. It sends
+# It goes online on its own (the only other part that goes online is [web], when you ask),
+# so it is off until you turn it on. It sends
 # plain HTTPS GETs for public pages (package and project names in the URL, a generic
 # User-Agent, no cookies or personal data) to allowed_hosts only, and every request is logged.
 enabled = true
@@ -264,20 +300,23 @@ db_path = "data/research.db"
 # itself away from the Leo you use, measures before and after with the benchmark (`leo bench`)
 # and runs the tests, then adopts, proposes or rejects each one. Candidates: package updates
 # the research agent found, chat models you have already pulled in Ollama, the settings
-# listed in [improve.explore], and (level 2) code fixes for failures Leo had.
+# listed in [improve.explore], and (level 2) code fixes for failures Leo had. Mistakes don't
+# wait for the daily run: at the next quiet moment it collects your corrections and (level 2)
+# tries a fix for what was diagnosed. A trial stops as soon as you start talking.
 #   python -m leo improve     list  | run | show <id> | adopt <id> | rollback <id> | review
 # A change switches over only while Leo is stopped (under `leo supervise` it restarts when
 # idle), after a snapshot, and is undone automatically if real use gets worse during
 # probation. Leo never commits: adopted changes show as uncommitted changes.
 # Trying a package update downloads it from PyPI (through uv), so this is off until you turn it on.
 enabled = true
-level = 1                                # 0 = only propose | 1 = also adopt package updates in
+level = 2                                # 0 = only propose | 1 = also adopt package updates in
                                          # pyproject's range, and settings that measured better |
                                          # 2 = also adopt code fixes for Leo's own failures.
                                          # Always yours: major versions, settings outside `tunable`,
                                          # code written from web content.
 daily_at = "11:00"
 idle_mins = 15                           # trials wait until nobody has talked to Leo this long
+mistake_gap_mins = 60                    # quiet-moment runs on mistakes: at most once this often
 max_trials_per_run = 1                   # each trial benchmarks twice and runs the tests (~10 min)
 min_release_age_days = 7                 # supply-chain guard: no release younger than this
 probation_hours = 24

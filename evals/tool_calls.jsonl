@@ -3,7 +3,8 @@
 # "args" values are matched loosely: a string must appear in the actual value.
 # The sandbox has these apps: Spotify, Google Chrome, Visual Studio Code, Word, Excel, Discord,
 # Steam, VLC media player, WhatsApp, Microsoft Edge (+ Windows built-ins), these allowed commands:
-# ipconfig, whoami, hostname, systeminfo, tasklist, ping, git status, and coding repos: leo, website.
+# ipconfig, whoami, hostname, systeminfo, tasklist, ping, git status, coding repos: leo, website,
+# and internet access on (web search, news, page reading; previews only, nothing is fetched).
 
 {"id": "rem-1", "category": "reminders", "say": "remind me to call mom in 10 minutes", "tool": "reminders", "args": {"op": "create", "body": "call mom"}}
 {"id": "rem-2", "category": "reminders", "say": "list my reminders", "tool": "reminders", "args": {"op": "list"}}
@@ -21,7 +22,7 @@
 {"id": "app-2", "category": "apps", "say": "launch spotify", "tool": "app_launch", "args": {"app": "spotify"}}
 {"id": "app-3", "category": "apps", "say": "can you bring up the calculator for me", "tool": "app_launch", "args": {"app": "calculator"}}
 {"id": "app-4", "category": "apps", "say": "I want to listen to some music, put spotify on", "tool": "app_launch", "args": {"app": "spotify"}}
-{"id": "app-5", "category": "apps", "say": "fire up chrome", "tool": "app_launch", "args": {"app": "chrome"}}
+{"id": "app-5", "category": "apps", "say": "fire up chrome", "tool": ["app_launch", "open_website"]}
 {"id": "app-6", "category": "apps", "say": "open vs code", "tool": "app_launch", "args": {"app": "visual studio code"}}
 {"id": "app-7", "category": "apps", "say": "start discord", "tool": "app_launch", "args": {"app": "discord"}}
 {"id": "app-8", "category": "apps", "say": "I need to change my display settings, pull up the settings app", "tool": "app_launch", "args": {"app": "settings"}}
@@ -84,3 +85,14 @@
 {"id": "chat-12", "category": "chat", "say": "give me three tips for better sleep", "tool": null}
 {"id": "chat-13", "category": "chat", "say": "is it better to copy or move files when backing up", "tool": null}
 {"id": "chat-14", "category": "chat", "say": "can you recommend a good book", "tool": null}
+{"id": "web-1", "category": "web", "say": "give me some current affairs", "tool": "web", "args": {"op": "news"}}
+{"id": "web-2", "category": "web", "say": "what's the latest news about the stock market", "tool": "web", "args": {"op": "news", "topic": "stock market"}}
+{"id": "web-3", "category": "web", "say": "who won the cricket match yesterday", "tool": "web"}
+{"id": "web-4", "category": "web", "say": "what's the weather in Pune today", "tool": "web"}
+{"id": "web-5", "category": "web", "say": "search the web for the best budget laptops", "tool": "web", "args": {"op": "search", "query": "laptop"}}
+{"id": "web-6", "category": "web", "say": "what's the current price of bitcoin", "tool": "web"}
+{"id": "web-7", "category": "web", "say": "read https://example.com/article and tell me what it says", "tool": "web", "args": {"op": "read", "url": "example.com/article"}}
+{"id": "site-1", "category": "web", "say": "open youtube.com", "tool": "open_website", "args": {"url": "youtube.com"}}
+{"id": "site-2", "category": "web", "say": "open youtube in chrome", "tool": "open_website", "args": {"browser": "chrome"}}
+{"id": "site-3", "category": "web", "say": "Chrome and open News Channel in Chrome", "tool": "open_website", "args": {"browser": "chrome"}}
+{"id": "site-4", "category": "web", "say": "go to github dot com", "tool": "open_website", "args": {"url": "github.com"}}

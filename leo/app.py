@@ -10,7 +10,8 @@ from __future__ import annotations
 from .audit import AuditLog
 from .mcp_client import McpToolset, start_mcp
 from .memory import LongTermMemory, MemoryStore, build_embedder
-from .models import build_backend
+from .models import build_live_backend
+from .models.failover import FailoverBackend
 from .models.heavy import HeavyModel
 from .orchestrator import Orchestrator
 from .tools import build_registry, load_permissions
@@ -18,7 +19,8 @@ from .tools import build_registry, load_permissions
 
 def build_orchestrator(config) -> Orchestrator:
     db_path = config.resolve_path(config.get("memory", "db_path", default="data/leo.db"))
-    backend = build_backend(config)
+    # Starts a local Ollama that isn't running, and switches to it whenever it answers.
+    backend = build_live_backend(config)
     memory = MemoryStore(db_path)
 
     ltm = None
@@ -31,6 +33,10 @@ def build_orchestrator(config) -> Orchestrator:
         # A provider, not a fixed list: a server that reconnects later still gets its tools offered.
         registry.add_provider(McpToolset(manager, int(config.get("mcp", "max_result_chars", default=4000))))
     permissions = load_permissions(config)
-    return Orchestrator(config, backend, memory, registry=registry,
+    orch = Orchestrator(config, backend, memory, registry=registry,
                         permissions=permissions, ltm=ltm, audit=AuditLog(db_path),
                         heavy=HeavyModel.from_config(config, backend))
+    if isinstance(backend, FailoverBackend):
+        # Ollama came back: load the model now, so your next request isn't the slow one.
+        backend.on_change = lambda up: orch.rewarm() if up else None
+    return orch

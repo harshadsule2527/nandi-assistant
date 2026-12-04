@@ -18,8 +18,10 @@ __all__ = ["Tool", "ToolResult", "ToolRegistry", "Permissions", "load_permission
            "build_coding_agent"]
 
 
-def build_coding_agent(config, perms: Permissions, sink=None, background: bool = True):
-    """The coding agent as configured (used by the registry and by ``leo diagnose fix``)."""
+def build_coding_agent(config, perms: Permissions, sink=None, background: bool = True,
+                       runner=None):
+    """The coding agent as configured (used by the registry, ``leo diagnose fix`` and
+    self-improvement, which passes a ``runner`` that stops when you start talking)."""
     from ..models.hosts import prefer_ipv4_loopback
     from .coding_agent import CodingAgentTool
 
@@ -33,6 +35,7 @@ def build_coding_agent(config, perms: Permissions, sink=None, background: bool =
         timeout=float(coding.get("timeout_secs", 1800)),
         worktree_dir=coding.get("worktree_dir", "~/.leo/worktrees"),
         sink=sink,
+        runner=runner,
         background=background,
     )
 
@@ -61,6 +64,10 @@ def build_registry(config, ltm=None) -> ToolRegistry:
     registry.register(RemindersTool(store))
     registry.register(FileLookupTool(perms))
     registry.register(CalendarReadTool(ics_path=config.get("calendar", "ics_path", default="")))
+    from .web import OpenWebsiteTool, WebSettings, WebTool
+    web = WebSettings.from_config(config)
+    registry.register(WebTool(web))             # news fast path; search/read only when [web] enabled
+    registry.register(OpenWebsiteTool(web))     # before files and apps: "open youtube.com", "... in chrome"
     registry.register(OpenFileTool(perms))      # before app launch: "open the file x" / "open x.pdf"
     registry.register(AppLaunchTool(perms, index=apps))
     registry.register(WriteDocumentTool(perms, index=apps))

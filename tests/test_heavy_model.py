@@ -299,3 +299,11 @@ def test_diagnosis_falls_back_to_the_resident_model_and_refuses_cloud_models(tmp
 
     off = Config({"diagnosis": {"model": "heavy"}, "models": {"heavy": {"enabled": False}}}, tmp_path)
     assert Diagnoser.from_config(off).model == ""
+
+
+def test_resident_model_context_is_sent_with_every_request():
+    from leo.models.ollama_backend import OllamaBackend
+    b = OllamaBackend(host="http://127.0.0.1:1", model="qwen2.5:7b-instruct", num_ctx=8192)
+    assert b._payload([], {})["options"]["num_ctx"] == 8192
+    assert b._payload([], {"num_ctx": 16384})["options"]["num_ctx"] == 16384   # the heavy model's own
+    assert "num_ctx" not in OllamaBackend(host="http://127.0.0.1:1", model="m")._payload([], {})["options"]

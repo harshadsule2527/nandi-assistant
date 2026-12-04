@@ -102,7 +102,8 @@ class CodingAgentTool(Tool):
         self.worktree_dir = Path(worktree_dir).expanduser()
         self.sink = sink
         self.runner = runner or _subprocess_runner
-        self._custom_runner = runner is not None
+        # A stand-in runner (tests) needs no Aider; a real one (``runner.real``) does.
+        self._custom_runner = runner is not None and not getattr(runner, "real", False)
         self.background = background
         self._lock = threading.Lock()
         self.current: CodingJob | None = None

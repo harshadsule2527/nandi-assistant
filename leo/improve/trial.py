@@ -29,9 +29,10 @@ from typing import Callable
 
 from ..config import EXTRA_CONFIG_ENV
 from ..logging_setup import get_logger
-from ..tools.coding_agent import Runner, _subprocess_runner
+from ..tools.coding_agent import Runner
 from .bench import BenchResult, compare
 from .policy import decide
+from .proc import STOPPED_RC, shutting_down, stoppable_runner
 from .store import Candidate, Trial
 
 log = get_logger("leo.improve.trial")
@@ -98,6 +99,10 @@ def _toml_dump(data: dict) -> str:
     return tomlkit.dumps(data)
 
 
+class Stopped(Exception):
+    """A step was stopped: you started talking to Leo, or Leo is exiting."""
+
+
 @dataclass
 class Outcome:
     """What a trial step learned; ``decision`` set means the trial ends here."""
@@ -112,7 +117,8 @@ class TrialRunner:
                  keep_going: Callable[[], bool] | None = None, clock=time.time):
         i = lambda key, default: config.get("improve", key, default=default)  # noqa: E731
         self.config = config
-        self.runner = runner or _subprocess_runner
+        # Steps stop within a second of you talking to Leo, or of Leo exiting.
+        self.runner = runner or stoppable_runner(self._stopped)
         self.python = str(python or i("python", "") or sys.executable)
         self.uv = str(uv or i("uv", "uv"))
         self.code_root = Path(code_root) if code_root else Path(__file__).resolve().parents[2]
@@ -138,6 +144,8 @@ class TrialRunner:
         with self._log.open("a", encoding="utf-8", errors="replace") as fh:
             fh.write(f"\n$ {' '.join(str(c) for c in cmd)}   (in {cwd}, exit {rc}, "
                      f"{time.perf_counter() - start:.1f}s)\n{out[-20000:]}\n")
+        if rc == STOPPED_RC:
+            raise Stopped()
         return rc, out
 
     def _overlay(self, name: str, extra: dict | None = None) -> Path:
@@ -168,7 +176,7 @@ class TrialRunner:
         return rc == 0
 
     def _stopped(self) -> bool:
-        return not self.keep_going()
+        return shutting_down() or not self.keep_going()
 
     # -- a trial ------------------------------------------------------------------------
 
@@ -190,6 +198,10 @@ class TrialRunner:
                 self._code(c, trial)
             else:
                 trial.decision, trial.reason = "reject", f"unknown kind {c.kind}"
+        except Stopped:
+            trial.decision = "wait"
+            trial.reason = ("stopped part-way (you started talking to Leo, or Leo exited); "
+                            "tried again later")
         except Exception as exc:  # noqa: BLE001 - a broken trial must still be recorded
             log.exception("trial failed", extra={"candidate": c.key})
             trial.decision, trial.reason = "error", f"the trial itself failed: {exc}"
@@ -273,7 +285,7 @@ class TrialRunner:
         vpy = venv_python(venv)
 
         baseline = self._bench(vpy, self.code_root, "before")
-        if not self._measured(baseline, trial) or self._interrupted(trial):
+        if self._interrupted(trial) or not self._measured(baseline, trial):
             return
         want = [f"{name}=={to}"] + [f"{n}=={p['version']}" for n, p in changed.items()
                                     if n in before and n != canonical(name)]
@@ -304,7 +316,7 @@ class TrialRunner:
     def _setting(self, c: Candidate, trial: Trial) -> None:
         key, value = c.spec["key"], c.spec["value"]
         baseline = self._bench(self.python, self.code_root, "before")
-        if not self._measured(baseline, trial) or self._interrupted(trial):
+        if self._interrupted(trial) or not self._measured(baseline, trial):
             return
         result = self._bench(self.python, self.code_root, "after", nested(key, value))
         local = self.live_root / "config" / "leo.local.toml"
@@ -353,7 +365,7 @@ class TrialRunner:
         tree = self.work / "tree"
         self._copy_tree(tree)
         baseline = self._bench(self.python, tree, "before")
-        if not self._measured(baseline, trial) or self._interrupted(trial):
+        if self._interrupted(trial) or not self._measured(baseline, trial):
             return
         rc, out = self._run(["git", "apply", "--whitespace=nowarn", patch], tree)
         if rc != 0:

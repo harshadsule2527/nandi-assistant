@@ -1,14 +1,19 @@
-"""Wires self-healing into a running Leo process (``leo serve`` / ``leo voice``).
+"""Wires the background features into a running Leo process (voice, chat, ``serve``,
+``notifier``): however you start Leo, they all start with it.
 
 Starts one background scheduler that runs:
 
-* the watchdog, every ``[watchdog] interval_secs``;
-* the health checks, every ``[health] interval_secs`` and at each ``[health] cron`` time,
-  each healthy run followed by a known-good snapshot when one is due, and each newly
-  failing check followed by a diagnosis (one notification with the cause and the fix);
-* telemetry cleanup, daily (keeps ``[observability] retention_days`` of spans);
-* the research agent (Phase 4) and the self-improvement cycle and probation watch
-  (Phase 6), when turned on.
+* the watchdog, every ``[watchdog] interval_secs`` (in every process: it looks after that
+  process's own threads);
+* and, in the one process that owns the shared jobs (``owner``):
+  * the health checks, every ``[health] interval_secs`` and at each ``[health] cron`` time,
+    each healthy run followed by a known-good snapshot when one is due, and each newly
+    failing check followed by a diagnosis (one notification with the cause and the fix);
+  * the idle review: at the next quiet moment after something went wrong while you talked
+    to Leo, a diagnosis of it, and (self-improvement on) a try at fixing it (``idle``);
+  * telemetry cleanup, daily (keeps ``[observability] retention_days`` of spans);
+  * the research agent (Phase 4) and the self-improvement cycle and probation watch
+    (Phase 6), when turned on.
 """
 
 from __future__ import annotations
@@ -21,6 +26,7 @@ from ..scheduler.jobs import JobScheduler, scheduler_available
 from .checks import CheckResult, build_checks
 from .diagnosis import Diagnoser
 from .monitor import HealthMonitor, HealthReport
+from .owner import BackgroundOwner
 from .snapshots import SnapshotManager
 from .watchdog import McpComponent, OllamaComponent, ThreadComponent, Watchdog, is_local_url
 
@@ -59,6 +65,14 @@ class SelfHealing:
         self.notify = notify
         self.model_interval = float(model_interval_secs)
         self._last_model_run = float("-inf")
+        self.owner: BackgroundOwner | None = None
+
+    def model_allowed(self) -> bool:
+        """The model is the slow, GPU-heavy part: at most one model diagnosis per interval."""
+        return time.monotonic() - self._last_model_run >= self.model_interval
+
+    def model_used(self) -> None:
+        self._last_model_run = time.monotonic()
 
     def on_health_failure(self, failed: list[CheckResult]) -> bool:
         """Monitor hook: diagnose newly failing checks in the background. Returns
@@ -73,8 +87,7 @@ class SelfHealing:
 
     def diagnose_failure(self, failed: list[CheckResult]):
         failing = [f"{r.name}: {r.detail}" for r in failed]
-        # The model is the slow, GPU-heavy part: at most one model diagnosis per interval.
-        use_model = time.monotonic() - self._last_model_run >= self.model_interval
+        use_model = self.model_allowed()
         report = self.monitor.last_report
         names = {r.name for r in failed}
         if report is None or not names <= {r.name for r in report.results if r.status == "fail"}:
@@ -89,7 +102,7 @@ class SelfHealing:
                 self.notify("Leo health problem", "\n".join(failing))
             return None
         if d.source == "llm":
-            self._last_model_run = time.monotonic()
+            self.model_used()
         if self.notify is not None:
             text, spoken = diagnosis_message(d, failing)
             try:
@@ -111,6 +124,13 @@ class SelfHealing:
     def stop(self) -> None:
         if self.scheduler is not None:
             self.scheduler.shutdown()
+        # A trial or coding job still running would outlive this process: stop it now (it is
+        # tried again later), then let another Leo process take over the shared jobs.
+        from ..improve.proc import stop_children
+
+        stop_children()
+        if self.owner is not None:
+            self.owner.release()
 
 
 def _components(config, notifier) -> list:
@@ -160,31 +180,42 @@ def start_self_healing(config, notifier=None) -> SelfHealing:
 
     try:
         sched = JobScheduler()
+        owner = BackgroundOwner.from_config(config)
+        owner.held()           # the first Leo to start owns the shared jobs; others wait their turn
+        healing.owner = owner
+        shared = owner.guard   # jobs only the owning Leo process runs
         if w("enabled", True):
             sched.every("watchdog", float(w("interval_secs", 30)), watchdog.tick)
         if h("enabled", True):
             # First run shortly after start (the model may still be loading).
-            sched.every("health", float(h("interval_secs", 300)), healing.check, first_in=20)
+            sched.every("health", float(h("interval_secs", 300)), shared(healing.check), first_in=20)
             for i, expr in enumerate(h("cron", []) or []):
                 try:
-                    sched.cron(f"health-cron-{i}", str(expr), healing.check)
+                    sched.cron(f"health-cron-{i}", str(expr), shared(healing.check))
                 except ValueError as exc:
                     log.error("bad [health] cron entry %r: %s", expr, exc)
         if store is not None:
             keep = float(config.get("observability", "retention_days", default=7))
-            prune = lambda: store.prune(span_days=keep, health_days=max(keep, 30))  # noqa: E731
+            prune = shared(lambda: store.prune(span_days=keep, health_days=max(keep, 30)))
             sched.cron("telemetry-prune", "17 3 * * *", prune)
             sched.once("telemetry-prune-startup", 60, prune)
+        from .idle import schedule_idle_review
+        # Something went wrong while you talked: diagnose it (and, self-improvement on, try
+        # a fix) at the next quiet moment, not at tomorrow's run.
+        schedule_idle_review(config, sched, healing, shared,
+                             _notify if config.get("improve", "notify", default=True) else None)
         from ..research.agent import research_enabled, schedule_research
         if research_enabled(config):
             # Phase 4: the one component allowed online, and only when turned on.
             schedule_research(config, sched,
-                              _notify if config.get("research", "notify", default=True) else None)
+                              _notify if config.get("research", "notify", default=True) else None,
+                              guard=shared)
         from ..improve.cycle import schedule_improve
         # Phase 6: the daily try-prove-adopt cycle (when on) and the probation watch (always:
         # an adopted change is watched, and undone if it made Leo worse, even if you turn
         # self-improvement off afterwards).
-        schedule_improve(config, sched, _notify if config.get("improve", "notify", default=True) else None)
+        schedule_improve(config, sched, _notify if config.get("improve", "notify", default=True) else None,
+                         guard=shared)
         sched.start()
         healing.scheduler = sched
         log.info("self-healing started", extra={"jobs": sched.job_names(),

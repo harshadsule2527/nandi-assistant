@@ -31,7 +31,7 @@ class OllamaBackend(ModelBackend):
 
     def __init__(self, host: str, model: str, temperature: float = 0.7,
                  timeout: float = 120.0, keep_alive: str = "30m", num_predict: int = 0,
-                 think: bool | None = None):
+                 think: bool | None = None, num_ctx: int = 0):
         self._endpoint = LocalEndpoint(host)  # "localhost" costs ~2 s per request on Windows
         self.model = model
         self.temperature = temperature
@@ -39,6 +39,7 @@ class OllamaBackend(ModelBackend):
         self.keep_alive = keep_alive  # keep the model resident so it doesn't reload each turn
         self.num_predict = num_predict  # cap reply length (tokens); 0 = unlimited
         self.think = think  # None = model default; False disables qwen3 "thinking"
+        self.num_ctx = int(num_ctx or 0)  # context window in tokens; 0 = Ollama's default (4096)
 
     @property
     def host(self) -> str:
@@ -93,9 +94,11 @@ class OllamaBackend(ModelBackend):
         num_predict = opts.get("num_predict", self.num_predict)
         if num_predict and num_predict > 0:
             options["num_predict"] = num_predict
-        if opts.get("num_ctx"):
-            # Context window. A value other than the loaded one makes Ollama reload the model.
-            options["num_ctx"] = int(opts["num_ctx"])
+        num_ctx = opts.get("num_ctx") or self.num_ctx
+        if num_ctx:
+            # Context window. A value other than the loaded one makes Ollama reload the model,
+            # so every caller of the same model passes the same one.
+            options["num_ctx"] = int(num_ctx)
         payload = {
             "model": model,
             "messages": messages,

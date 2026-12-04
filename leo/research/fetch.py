@@ -1,6 +1,7 @@
 """The research agent's only way onto the internet.
 
-Leo is local-first: nothing else in it goes online. The research agent reads public
+Leo is local-first: besides this, only internet access (``leo.tools.web``, off until you
+turn it on) goes online. The research agent reads public
 release information, and every request it makes goes through ``Fetcher``, which
 enforces the online policy:
 

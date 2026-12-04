@@ -38,7 +38,7 @@ allow = ["ipconfig", "whoami", "hostname", "systeminfo", "tasklist", "ping"]
 # Repos the coding agent may work on: spoken name = path, or a table with a
 # test_cmd that Aider runs after each edit (and tries to fix if it fails).
 # Every job runs on a new branch in its own worktree; nothing is merged or pushed.
-leo = { path = "G:/Leo_Assistant", test_cmd = "python -m pytest -q" }
+leo = { path = "G:/Leo_Assistant", test_cmd = "G:/Leo_Assistant/.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider" }
 
 [mcp.servers]
 # MCP servers: other programs that give Leo extra tools (Model Context Protocol).

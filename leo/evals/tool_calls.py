@@ -141,6 +141,7 @@ def sandbox_orchestrator(config, backend, workdir: Path):
     from ..tools.open_file import OpenFileTool
     from ..tools.permissions import Permissions
     from ..tools.reminders import ReminderStore, RemindersTool
+    from ..tools.web import OpenWebsiteTool, WebSettings, WebTool
     from ..tools.write_document import WriteDocumentTool
 
     workdir = Path(workdir)
@@ -160,6 +161,9 @@ def sandbox_orchestrator(config, backend, workdir: Path):
         RemindersTool(ReminderStore(workdir / "reminders.db")),
         FileLookupTool(perms),
         CalendarReadTool(ics_path=""),
+        # Internet on, so the model is offered its tools (the eval only previews: nothing is fetched).
+        WebTool(WebSettings(enabled=True)),
+        OpenWebsiteTool(WebSettings(), finder=lambda b: f"sandbox:{b}", profiles=lambda b: {}),
         OpenFileTool(perms),
         AppLaunchTool(perms, index=apps),
         WriteDocumentTool(perms, index=apps),
@@ -255,7 +259,8 @@ def main(config, models: list[str] | None = None, cases_path: str | None = None,
     for model in models:
         backend = OllamaBackend(host=o.get("host", "http://localhost:11434"), model=model,
                                 keep_alive=o.get("keep_alive", "30m"),
-                                think=o.get("think", None) if think is None else think)
+                                think=o.get("think", None) if think is None else think,
+                                num_ctx=int(o.get("num_ctx", 0) or 0))
         if not backend.available():
             print(f"Ollama isn't reachable at {backend.host}. Start it and try again.")
             return 1

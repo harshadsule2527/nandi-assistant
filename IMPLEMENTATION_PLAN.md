@@ -5,7 +5,7 @@
 
 Status: **Phases 1–4 and 6 built (Phase 2's opt-in cloud model still a stub; Phase 6's online
 model discovery to do); Phase 5 deferred**
-Last updated: 2026-12-03
+Last updated: 2026-12-04
 
 ---
 
@@ -412,6 +412,22 @@ autonomy level the owner chose. Order: after Phase 2's cloud item, before the §
       owner talking), switchover and undo (comments kept, failure undone, stale state, another
       Leo running), probation (regression undone, good change kept), corrections to cases, the
       cycle and its back-off, the supervised restart.*
+- [x] **One start for everything.** *`leo start` runs supervised Pipecat voice (`--no-voice`:
+      the service) and `leo autostart on` puts it in the Windows Startup folder
+      (`leo/health/autostart.py`, no admin rights). Chat starts the same background features
+      as voice. Several Leo processes can run at once; one owns the shared jobs (health,
+      diagnosis, research, self-improvement, probation) through `data/run/background.lock`
+      and another takes over when it exits (`leo/health/owner.py`); a second voice or
+      `leo start` exits cleanly instead of answering twice.*
+- [x] **Mistakes worked on at the next quiet moment.** *`leo/health/idle.py`: what failed
+      while you talked (failed spans, ERROR log lines since the last diagnosis) gets one
+      diagnosis once nobody has talked to Leo for `[diagnosis] idle_mins`; then the cycle's
+      `mistakes` run mines corrections and, at level 2, writes and tries the proposed fix
+      (`[improve] mistake_gap_mins`; daily sources wait for the daily run). Trial steps and
+      coding jobs run through `leo/improve/proc.py`: stopped with their process tree within a
+      second of you talking or Leo exiting, recorded as "wait", and a trial left "trialing"
+      by a Leo that stopped is tried again. Tests: `tests/test_background.py` (13) and 4 more
+      in `tests/test_improve.py`.*
 
 ### Later — "server" evolution
 - [ ] Move core service to a home server; desktop/phone/room-mics become clients.
@@ -459,12 +475,31 @@ Decided 2026-12-03: finish every phase first, then come back to these.
       so Leo answered nonsense. Needs a multilingual Whisper with language detection, replies
       in the language spoken, a TTS voice for each language (Piper has many, e.g. `hi_IN`), and
       a check of how well the local model writes each language.
-- [ ] **Internet access for news and current affairs.** Leo has no web access, so it
-      answers "I can't fetch real-time news" (2026-12-03: "global news", "US markets").
-      Options found: DuckDuckGo search through MCP (`duckduckgo-mcp-server`, no key), page
-      reading (`mcp-server-fetch`), and headline feeds (`feedparser` on Google News or BBC
-      RSS). Search words would leave the machine, so it needs an explicit opt-in. It overlaps
-      Phase 4's online policy.
+- [x] **Internet access for news and current affairs.** Leo had no web access, so it
+      answered "I can't fetch real-time news" (2026-12-03: "global news", "US markets"; again
+      2026-12-04: "give me some current affairs"). *Built 2026-12-04 (`leo/tools/web.py`,
+      `[web]`, off until you turn it on): news headlines from Google News RSS (`feedparser`)
+      straight from phrases like "what's the news"; web search for the model (`ddgs`, no key);
+      reading a page's main text (`trafilatura`) through a fetcher that allows only public
+      http(s) addresses, re-checks every redirect, caps size and time, and logs each URL.
+      Plus `open_website` (always on): a site in the default browser or a named one and
+      profile. The same session also showed the fuzzy matcher scoring a short name highly
+      when its words were a subset of what was said ("news channel" opened a game file
+      `news.sii`; "Chrome and open News Channel in Chrome" opened the News app); names now
+      have to cover the words spoken (deny lists stay lenient). Live check: the 7B answered
+      "who won the latest Test" and "gold price today" from memory with invented sources, so
+      questions about recent things are now searched before it answers (with dated news), and
+      the resident model runs at an 8192 context (a search plus a page overflowed 4096).*
+- [x] **Stuck on the offline fallback after Ollama came back.** 2026-12-04: Leo started right
+      after boot, before Ollama; the watchdog started Ollama (answering 28 s later), but the
+      backend was chosen once at start, so every reply stayed "[mock] …". *Fixed: Leo starts a
+      local Ollama that isn't running and waits for it (`start_if_down`, `start_wait_secs`);
+      `leo.models.failover` answers from the fallback only while Ollama is down, checks every
+      `retry_secs` (10 s), switches back and re-warms the model. Live: switched 9.5 s after
+      Ollama answered, next reply 0.4 s.*
+- [ ] **Answers with the actual number or result.** Recent-question answers are grounded but
+      thin: headlines say gold "fell", not the price. Next: read the top fresh article (or a
+      keyless data source for weather/prices) before answering, within the voice time budget.
 - [ ] **A sentence cut in two by a pause.** "I want you to give me some global news" [pause]
       "various countries": Leo replied after the pause, the rest of the sentence interrupted
       it, and the two halves were answered as separate requests. The interrupted reply was

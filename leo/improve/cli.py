@@ -41,7 +41,7 @@ def improve_list(config, include_all: bool = False) -> int:
         rows = store.candidates() if include_all else [
             c for c in store.candidates() if c.status not in ("rejected", "dismissed", "kept",
                                                               "rolled_back")]
-        last = store.last_run()
+        last = store.last_run(None)   # daily or quiet-moment
         new_cases = len(store.cases("new"))
     finally:
         store.close()

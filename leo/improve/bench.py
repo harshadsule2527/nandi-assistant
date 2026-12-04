@@ -210,7 +210,8 @@ def _backend(config):
     return OllamaBackend(host=o.get("host", "http://localhost:11434"),
                          model=o.get("model", "qwen2.5:7b-instruct"),
                          keep_alive=o.get("keep_alive", "30m"), temperature=0.0,
-                         num_predict=int(o.get("num_predict", 0) or 0), think=o.get("think", None))
+                         num_predict=int(o.get("num_predict", 0) or 0), think=o.get("think", None),
+                         num_ctx=int(o.get("num_ctx", 0) or 0))
 
 
 def _close_orchestrator(orch) -> None:

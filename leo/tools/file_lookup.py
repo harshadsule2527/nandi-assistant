@@ -23,6 +23,13 @@ _MATCH_RE = re.compile(
     re.IGNORECASE,
 )
 
+# "search the web for X" / "look for X online" is an internet search, not a file search.
+_ONLINE_RE = re.compile(
+    r"^(?:the\s+)?(?:web|internet|net|google|online)\b"
+    r"|\b(?:online|on\s+(?:the\s+)?(?:web|internet|google))\s*$",
+    re.IGNORECASE,
+)
+
 _MAX_RESULTS = 25
 _MAX_SCANNED = 200_000  # safety cap on entries walked
 
@@ -41,7 +48,7 @@ class FileLookupTool(Tool):
             return None
         query = m.group("query").strip().strip('"\'')
         # Avoid hijacking unrelated "find"/"look for" sentences.
-        if not query or len(query) > 100:
+        if not query or len(query) > 100 or _ONLINE_RE.search(query):
             return None
         return {"query": query}
 
