@@ -207,11 +207,37 @@ def test_false_claim_is_not_spoken_and_the_retry_runs_the_tool():
             chunks = list(orch.handle_stream("put hi in a note for me", "s"))
             assert "".join(chunks) == "I wrote the note and opened it."
             assert len(opened) == 1
-            retry = backend.calls[1]  # clean context: system + this request only
+            retry = backend.calls[1]  # no earlier conversation here: system + this request
             assert [m["role"] for m in retry] == ["system", "user"]
             assert "must call the matching tool" in retry[0]["content"]
             history = [m.content for m in orch.memory.recent("s", 10)]
             assert history == ["put hi in a note for me", "I wrote the note and opened it."]
+        finally:
+            _close(orch)
+
+
+def test_claim_retry_keeps_the_conversation_but_not_past_claims():
+    # Live session: "Open kiddo" -> no such app; "Kiro Kiro Kiro Kiro" was retried with no
+    # history, so the model had no idea an app was wanted and answered "you're repeating Kiro".
+    with tempfile.TemporaryDirectory() as d:
+        tmp, opened = Path(d), []
+        orch, backend = _claim_orch(tmp, [
+            ["Opening Kiro now."],                                             # claim, no tool call
+            [ToolCall("write_document", {"filename": "k.txt", "content": "Kiro"})],
+            ["Done."],
+        ], opened)
+        try:
+            orch.memory.add("s", "user", "put my todo in a note")
+            orch.memory.add("s", "assistant", "I've written your todo note.")  # said, no tool behind it
+            orch.memory.add("s", "user", "open kiddo")
+            orch.memory.add("s", "assistant", "There's no app named kiddo on this PC.")
+            list(orch.handle_stream("Kiro Kiro Kiro Kiro", "s"))
+            retry = [(m["role"], m["content"]) for m in backend.calls[1]]
+            assert retry[1:] == [("user", "put my todo in a note"),
+                                 ("user", "open kiddo"),
+                                 ("assistant", "There's no app named kiddo on this PC."),
+                                 ("user", "Kiro Kiro Kiro Kiro")]
+            assert "must call the matching tool" in retry[0][1]
         finally:
             _close(orch)
 

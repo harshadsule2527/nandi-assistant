@@ -3,9 +3,12 @@
 A voice-first, local-first personal AI assistant. See
 [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) for the full architecture and roadmap.
 
-**Status:** Phase 1 (voice-first assistant) and Phase 2 (PC control, coding agent) are built.
-Not started: the cloud model path, self-healing (Phase 3), the research agent (Phase 4) and
-trading (Phase 5).
+**Status:** Phase 1 (voice-first assistant), Phase 2 (PC control, coding agent, MCP tools),
+Phase 3 (self-healing), Phase 4 (research agent) and Phase 6 (self-improvement: Leo tries
+changes in an isolated copy, adopts only what the benchmark proves, and undoes them if real
+use gets worse) are built. Not started: the cloud model path, online model discovery, and
+trading (Phase 5, deferred: Leo will later use your separate trading app). All commands are
+listed under [Commands](#commands).
 
 ---
 
@@ -24,6 +27,97 @@ trading (Phase 5).
   `.[control]`. Each feature falls back to a simpler built-in version when its extra is missing.
 - **Ollama** (optional, for real answers): https://ollama.com. Without it, Leo
   automatically uses an offline **mock backend** so you can still run the whole pipeline.
+
+## Commands
+
+Run these from the project folder (`G:\Leo_Assistant`) in PowerShell. They use the Python
+3.12 venv, so voice and the other extras are available; `python -m leo chat` also works
+with any Python 3.11+. `--help` after any command lists its options.
+
+**Everyday**
+
+| Command | What it does |
+|---|---|
+| `.venv\Scripts\python -m leo voice --engine pipecat` | Talk to Leo (the main way to use it). |
+| `.venv\Scripts\python -m leo chat` | Type to Leo instead. In chat: `/help`, `/clear` (forget this conversation), `/exit`. |
+| `.venv\Scripts\python -m leo supervise voice --engine pipecat` | Voice, restarted automatically if it crashes. |
+| `.venv\Scripts\python -m leo notifier` | Fire reminders on time (toast and beep) when voice and `serve` aren't running; both already do it. `--speak` also says them aloud. |
+
+**Voice setup and checks**
+
+| Command | What it does |
+|---|---|
+| `.venv\Scripts\python -m leo voice-enroll` | Teach Leo your voice once, so anything you say wakes it. |
+| `.venv\Scripts\python -m leo voice-enroll --check` | Score a few takes against your voice (try someone else, or the TV, too). |
+| `.venv\Scripts\python -m leo echo-check --no-aec` | Speaker test, part 1: proves the mic can hear the speakers (should report pickups). |
+| `.venv\Scripts\python -m leo echo-check` | Speaker test, part 2: does Leo hear itself while talking? (0 is the goal). |
+| `.venv\Scripts\python -m leo voice --sim` | The old voice loop in console mode: no mic, no models. |
+| `.venv\Scripts\python -m leo voice --check` | Which engines the old voice loop can use. |
+
+In voice: start talking to wake Leo (once enrolled) or say "Hey Leo". Say "go to sleep" to
+pause it until the next "Hey Leo", and talk over Leo to interrupt it. Start with "think hard"
+or "take your time" to use the bigger model.
+
+**Health and recovery**
+
+| Command | What it does |
+|---|---|
+| `.venv\Scripts\python -m leo health` | Run every health check now (exit code 1 if any fail). |
+| `.venv\Scripts\python -m leo status` | Recent metrics, errors and health results (`--window 120` for the last 2 hours). |
+| `.venv\Scripts\python -m leo diagnose` | Work out the likely cause and fix of recent failures. |
+| `.venv\Scripts\python -m leo diagnose list` / `show <id>` | Past diagnoses, and one in full. |
+| `.venv\Scripts\python -m leo diagnose fix <id>` | Hand a proposed code fix to the coding agent, on its own branch (asks first). |
+| `.venv\Scripts\python -m leo snapshot list` | Known-good snapshots of config and data, newest first. |
+| `.venv\Scripts\python -m leo snapshot create` | Health check, then take a snapshot (`--label` to name it). |
+| `.venv\Scripts\python -m leo snapshot show <id>` | One snapshot, and what has changed since. |
+| `.venv\Scripts\python -m leo snapshot restore <id>` | Put a snapshot back (asks first; `--only config` or `--only data`). |
+
+**Research agent (self-learning)**
+
+| Command | What it does |
+|---|---|
+| `.venv\Scripts\python -m leo research` | Open proposals from the research agent (`--all` for every one). |
+| `.venv\Scripts\python -m leo research run` | Check for updates now (only when `[research] enabled = true`). |
+| `.venv\Scripts\python -m leo research show <id>` | One proposal in full: what changed, what it means for Leo, the steps. |
+| `.venv\Scripts\python -m leo research apply <id>` | Hand its code change to the coding agent, on its own branch (asks first). |
+| `.venv\Scripts\python -m leo research done <id>` / `dismiss <id>` | Close a proposal you've handled or don't want. |
+
+**Self-improvement**
+
+| Command | What it does |
+|---|---|
+| `.venv\Scripts\python -m leo improve` | What Leo tried, adopted, undid, and what waits for your OK (`--all` for everything). |
+| `.venv\Scripts\python -m leo improve run` | Run one cycle now (only when `[improve] enabled = true`; ~10 min per trial). |
+| `.venv\Scripts\python -m leo improve show <id>` | One candidate: its trial, the numbers before and after, its adoption. |
+| `.venv\Scripts\python -m leo improve adopt <id>` | Approve a change that needs your OK (asks first). |
+| `.venv\Scripts\python -m leo improve rollback <id>` | Undo an adopted change. |
+| `.venv\Scripts\python -m leo improve switchover` | Make waiting switches now (Leo must be stopped). |
+| `.venv\Scripts\python -m leo improve dismiss <id>` | Never try this one again. |
+| `.venv\Scripts\python -m leo improve cases` | Requests you corrected that Leo saved, and whether each is reviewed yet. |
+| `.venv\Scripts\python -m leo improve review` | Say what Leo should have done for requests you corrected; they become test cases. |
+| `.venv\Scripts\python -m leo bench` | Measure Leo's quality and speed (`--suite tools`, `--json out.json`). |
+| `.venv\Scripts\python -m leo bench record` | Record your voice reading 10 sentences, for the speech and voice-wake measurements. |
+| `.venv\Scripts\python -m leo bench compare a.json b.json` | What got better or worse between two runs. |
+
+**Tools, models and development**
+
+| Command | What it does |
+|---|---|
+| `.venv\Scripts\python -m leo mcp` | Start the configured MCP servers and list their tools and what Leo may do. |
+| `.venv\Scripts\python -m leo eval` | Score the model's tool calling (`--models a,b` to compare, `--category`, `--limit`). |
+| `.venv\Scripts\python -m leo serve` | Run Leo as a local HTTP service (`--host`, `--port`; default 127.0.0.1:8765). |
+| `.venv\Scripts\python -m leo chat --remote http://127.0.0.1:8765` | Chat with a running service. |
+| `.venv\Scripts\python -m pytest -q` | Run the tests. |
+| `.venv\Scripts\python -m leo version` | Print the version. |
+
+**Setup (once)**
+
+| Command | What it does |
+|---|---|
+| `uv venv --python 3.12` then `uv pip install -e ".[all]"` | Create the venv and install everything. |
+| `ollama pull qwen2.5:7b-instruct` | The everyday model. |
+| `ollama pull qwen3-coder:30b` | The bigger "think hard" model, also used for diagnosis and coding (~19 GB). |
+| `uv tool install --python 3.12 aider-chat` | The coding agent Leo hands coding tasks to. |
 
 ## Run it now (no installs)
 
@@ -129,6 +223,68 @@ ollama pull qwen3-coder:30b   # if it isn't pulled yet (~19 GB)
 In voice mode the terminal prints `[listening]` when the wake phrase opens a conversation
 and `[asleep - say "Hey Leo" to wake me]` when `[voice] wake_timeout_secs` of silence
 closes it.
+
+### Waking Leo with your voice
+
+With the Pipecat engine, Leo can wake whenever **you** talk to it, in any words: "are you
+there", "listen", "suno", "kidhar ho", or straight to a request. No wake phrase is needed.
+Teach it your voice once (about a minute: you read six short lines, in English and Hindi):
+
+```powershell
+.venv\Scripts\python -m leo voice-enroll
+```
+
+From then on, each thing the mic hears while Leo is asleep is compared with your voice
+profile. This uses a speaker-recognition model (CAM++, run by `sherpa-onnx` on the CPU, about
+29 MB, downloaded once into `models/speaker`), takes about 50 ms, runs alongside Whisper,
+and works in any language. Other voices (the TV, other people, Leo's own voice) still need
+a wake phrase. Said on their own, the `call_phrases` ("are you there", "suno", "kidhar ho",
+...) get an instant "I'm here." Anything else you say is answered as usual.
+
+Leo answers you whenever you speak, which you won't want while you're talking to someone else
+or on a call. Say **"go to sleep"** (or "stop listening", "so jao"): Leo goes back to sleep,
+and only a wake phrase ("Hey Leo") wakes it again, which also turns voice wake back on.
+
+`--check` records a few takes and prints each score (from 0 = a different voice to 1 = yours).
+Try it with your own voice, someone else's, or a video playing:
+
+```powershell
+.venv\Scripts\python -m leo voice-enroll --check
+```
+
+Settings in `[voice]`:
+- `voice_wake`: `"auto"` turns it on once you've enrolled; `"off"` disables it.
+- `voice_wake_threshold` (default 0.5): lower it if Leo misses you, raise it if others wake it.
+- `voice_profile`: where the profile is saved.
+- `call_phrases` and `sleep_phrases`: the phrase lists above.
+
+Each check is logged as `voice check` with its score in `logs/leo.log`. Your profile stays on
+this machine (`data/`, which git ignores).
+
+### Interrupting Leo (barge-in)
+
+With the Pipecat engine you can talk over Leo to stop it, on speakers too. WebRTC's echo
+canceller (the one in Chrome and most video-call apps, from the `livekit` package in the
+`pipecat` extra) removes Leo's own voice from the mic, so Leo keeps listening while it talks
+without hearing itself. For that to work the canceller has to see each bit of speaker audio
+as it plays and each bit of mic audio as it is recorded, so with echo cancellation on Leo
+opens the default mic and speakers itself (via `sounddevice`) instead of through Pipecat's
+PyAudio transport. At start the terminal says
+`[echo cancellation on: you can talk over Leo to interrupt it]`. When you interrupt, the
+rest of Leo's answer is dropped and the model stops generating it, so your next question
+isn't kept waiting.
+
+Settings in `[voice]`: `echo_cancellation = "auto"` (on when installed; `"off"` to disable),
+`echo_delay_ms` (a speaker-to-mic delay hint, normally 0), `noise_suppression`. Without echo
+cancellation Leo falls back to muting the mic while it speaks (`half_duplex`), so you can't
+interrupt it on speakers. If Leo cuts itself off mid-sentence, its voice is leaking through:
+turn the speaker volume down a little, or set `echo_cancellation = "off"`.
+
+To check a speaker setup, keep the room quiet and run
+`.venv\Scripts\python -m leo echo-check`: Leo says four sentences and reports how often the
+mic picked its voice up (0 is the goal). Run it once with `--no-aec` first; that turns echo
+cancellation off and should report several, which proves the mic can hear the speakers (with
+headphones or muted speakers both report 0, which proves nothing).
 
 ## Tools (Phase 1)
 
@@ -367,11 +523,154 @@ python -m leo diagnose fix <id>               # hand a proposed code fix to the 
 Settings live in `[observability]`, `[health]`, `[watchdog]`, `[snapshots]` and
 `[diagnosis]` in `config/leo.toml`.
 
+## Research agent (Phase 4)
+
+Leo keeps an eye on what it is built on, and tells you when something new matters. Once a
+day, the research agent:
+1. checks every package in `pyproject.toml` on PyPI, and reads the release notes since your
+   version from the project's GitHub releases;
+2. reads the feeds you list (by default the Ollama and Aider releases);
+3. has the **local** model judge each new thing: is it relevant to Leo, how important it is,
+   what changed, what it means for Leo's own files, and what to do;
+4. saves each result as a proposal and, when one is worth a look (relevant, medium or high
+   importance), tells you on screen and out loud.
+
+It runs from `[research] daily_at` (10:00), or when Leo next starts if that day was missed.
+It waits until nobody has talked to Leo for `idle_mins`, since judging findings loads the
+bigger model.
+
+**It never changes Leo itself.** Upgrade steps are for you, and Leo writes the upgrade
+commands itself, not the model or the web page. A proposed code change runs only through
+`leo research apply <id>`: you see the exact task and approve it, the coding agent works on
+a new branch in its own worktree, and nothing is merged or pushed. For a package upgrade, you
+install the new version first, so the coding agent's tests run against it. Fetched text is
+treated as untrusted: the model is told never to follow instructions in it, and code changes
+are kept only for relevant findings of medium or high importance.
+
+**Online policy.** The research agent is the only part of Leo that goes online, so it is
+**off until you set `[research] enabled = true`**. When it's on:
+- it sends plain HTTPS GET requests for public pages, to `allowed_hosts` only (default
+  `pypi.org` and `github.com`), and refuses a redirect anywhere else;
+- the URLs carry only package and project names; it sends a generic User-Agent, no cookies
+  and nothing about you;
+- each request is logged, and each run is recorded in the audit log with every URL fetched.
+
+The judging runs on your machine (an Ollama `:cloud` model is refused).
+
+```powershell
+.venv\Scripts\python -m leo research run      # check now (after enabling it)
+.venv\Scripts\python -m leo research          # open proposals
+.venv\Scripts\python -m leo research show 3
+```
+
+Settings in `[research]`:
+- `model` (default `"heavy"`, the 30B: it judged far more accurately than the 7B in testing).
+- `max_items_per_run` (the rest wait for the next run).
+- `feeds`, `allowed_hosts`, `include_prereleases`, `notify`.
+
+Proposals are kept in `data/research.db`.
+
+## Self-improvement (Phase 6)
+
+Leo improves itself by trying changes and keeping only those that **measurably** help.
+Once a day (from `[improve] daily_at`, when nobody has talked to Leo for `idle_mins`), it:
+
+1. **Collects candidates:**
+   - package updates the research agent found;
+   - chat models you have already pulled in Ollama that fit the GPU and can call tools (it
+     never downloads a model: pull one yourself to have Leo try it);
+   - setting values you listed in `[improve.explore]`;
+   - at level 2, code fixes the coding agent writes for failures Leo's self-diagnosis found.
+2. **Tries one** (`max_trials_per_run`), away from the Leo you use:
+   - **package:** in a new venv identical to Leo's;
+   - **setting:** through a one-off config overlay; your files are not touched;
+   - **code:** in a copy of Leo's tree.
+
+   It runs the tests, and runs the benchmark before and after the change, back to back. If
+   you start talking to Leo, the trial stops and is retried later.
+3. **Decides:** adopts it, proposes it to you with the numbers, or rejects it. Then it tells
+   you.
+
+**What Leo may adopt by itself** (`[improve] level`):
+
+| Level | Leo adopts |
+|---|---|
+| 0 | Nothing: every change is a proposal. |
+| 1 (default) | Package updates within pyproject's version range, when the tests pass and nothing got worse. Settings that made a *quality* measure better, with nothing worse. |
+| 2 | Also code fixes for Leo's own failures, when the tests pass and nothing got worse. |
+
+Always yours, at any level:
+- major versions, and versions outside pyproject's range;
+- settings not in `[improve] tunable`;
+- any code written from text fetched online;
+- a setting that only made Leo *faster* (the benchmark can't yet tell whether a smaller
+  model's conversation got worse).
+
+**Supply-chain guard.** A package is tried only once every package its upgrade changes in
+`uv.lock` has been out for `min_release_age_days` (7). Malicious releases are usually caught
+within days. The check happens before the trial, not only before adoption, because a trial
+already runs the new package's code (tests and benchmark) on your machine.
+
+**Switching over safely.** Windows locks the files of a running program, so a change is made
+only while Leo is stopped:
+- under `leo supervise`, Leo restarts itself as soon as you're not talking to it, and the
+  supervisor switches over first;
+- otherwise the switch happens the next time Leo starts, or with `leo improve switchover`.
+
+Before a switch:
+- the live state must still match what was tried (otherwise the change is tried again);
+- a snapshot is taken;
+- every file replaced and every package version is recorded for the undo.
+
+If any step fails, everything is put back.
+
+**Probation.** For `probation_hours` (24), Leo's real conversations are compared with the
+`baseline_days` before the change. If errors rise by more than 10 points, or the time to
+first words by more than 30%, the change is undone automatically, and you are told. A crash
+loop under the supervisor right after a change also undoes that change first.
+`leo improve rollback <id>` undoes one by hand.
+
+**Leo never commits.** An adopted change shows up as uncommitted changes in your checkout
+(`uv.lock`, code) or in `config/leo.local.toml` (settings), for you to commit or discard.
+Every adoption and undo is in the audit log.
+
+**What "better" means: `leo bench`.**
+
+| Suite | Measures |
+|---|---|
+| tools | The tool-calling eval, plus your own reviewed cases. Pass rate, and decision time. |
+| reply | Five everyday prompts. Time to first words, and to the full reply. |
+| stt | Your clips (`leo bench record`) through Whisper as configured. Word error rate, and speed. |
+| wake | Your clips, and other people's in `data/bench/others/`, scored against your voice profile. Your lowest score, and the gap to the highest other voice. |
+| memory | Ten facts and questions through the embedder. How many questions find their fact. |
+
+The model is asked at temperature 0, so the quality measures repeat exactly. Speed depends on
+what else the PC is doing, so each measure has a noise tolerance, and a change that was only
+slower is measured again in a later run before it is rejected.
+
+**Learning from its own use.** When you correct Leo ("no, I meant..."), the request is
+saved for review. `leo improve review` shows each one with what Leo did; you say what it
+should have done, and it joins your own test cases (`data/evals/own_cases.jsonl`). From then
+on, every trial is measured against it.
+
+**Online.** Trying a package update downloads it from PyPI through uv, so self-improvement is
+**off until you set `[improve] enabled = true`**. Package candidates come from the research
+agent (`[research] enabled`); model and setting trials work offline.
+
+```powershell
+.venv\Scripts\python -m leo bench            # see where Leo stands
+.venv\Scripts\python -m leo improve run      # one cycle now (after enabling it)
+.venv\Scripts\python -m leo improve          # what happened
+```
+
+Records are kept in `data/improve.db`, adoption undo files in `data/improve/adoptions/`, and
+the last `keep_trials` trial folders (each with its `trial.log`) in `~/.leo/trials`.
+
 ## Layout
 
 ```
 leo/
-  config.py          # loads config/leo.toml (+ optional leo.local.toml)
+  config.py          # loads config/leo.toml (+ optional leo.local.toml, + LEO_CONFIG_EXTRA)
   logging_setup.py   # console + JSON file logs (with trace ids)
   models/            # ModelBackend interface: ollama | mock | cloud (stub)
   memory/            # short-term (conversation) + long-term (vector) memory + embedders
@@ -383,6 +682,8 @@ leo/
   health/            # health checks, monitor, watchdog, `leo supervise`, `leo health/status`
   scheduler/         # reminder notifier, notifications, APScheduler jobs
   mcp_client/        # MCP servers' tools behind the permission gate; `leo mcp`
+  research/          # Phase 4: guarded fetcher, release/feed watchers, proposals; `leo research`
+  improve/           # Phase 6: benchmark, candidates, trials, switchover/undo, probation; `leo improve`
   voice/             # wake word / STT / TTS engines + the voice loop (+ console sim)
   service/           # HTTP wrapper around the orchestrator
   client/            # text REPL
@@ -407,6 +708,9 @@ python -m pytest        # needs pip install -e ".[dev]"
 - `[memory] context_turns` — how many recent turns feed back as context.
 
 - `[tools]` — confirmation timeout, command timeout and working directory.
+- `[improve]` / `[bench]` — self-improvement: on/off, autonomy level, schedule, supply-chain
+  wait, probation, which settings Leo may tune, settings to explore; where your clips and
+  own cases live.
 - `[observability]` / `[health]` / `[watchdog]` / `[snapshots]` / `[diagnosis]` — tracing
   retention, check interval and thresholds, restart limits, snapshot retention and automatic
   config rollback, and which model diagnoses failures and how often.

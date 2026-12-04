@@ -191,10 +191,10 @@ class TelemetryStore:
 
     def operation_stats(self, window_secs: float, now: float | None = None,
                         prefix: str | None = None) -> list[OperationStats]:
-        """Per-operation count, errors and latency over the last ``window_secs``."""
+        """Per-operation count, errors and latency over the ``window_secs`` before ``now``."""
         now = time.time() if now is None else now
-        sql = "SELECT name, duration_ms, ok FROM spans WHERE start_ts >= ?"
-        params: list = [now - window_secs]
+        sql = "SELECT name, duration_ms, ok FROM spans WHERE start_ts >= ? AND start_ts < ?"
+        params: list = [now - window_secs, now]
         if prefix:
             sql += " AND substr(name, 1, ?) = ?"
             params += [len(prefix), prefix]
@@ -215,14 +215,14 @@ class TelemetryStore:
     def attribute_values(self, name: str, attribute: str, window_secs: float,
                          now: float | None = None) -> list[float]:
         """Numeric values of one span attribute (e.g. ``leo.first_chunk_ms`` of
-        ``leo.turn``) over the last ``window_secs``, sorted."""
+        ``leo.turn``) over the ``window_secs`` before ``now``, sorted."""
         now = time.time() if now is None else now
         path = '$."' + attribute.replace('"', "") + '"'
         with self._lock:
             rows = self._conn.execute(
                 "SELECT json_extract(attributes, ?) AS v FROM spans "
-                "WHERE name = ? AND start_ts >= ? AND v IS NOT NULL",
-                (path, name, now - window_secs)).fetchall()
+                "WHERE name = ? AND start_ts >= ? AND start_ts < ? AND v IS NOT NULL",
+                (path, name, now - window_secs, now)).fetchall()
         return sorted(float(r["v"]) for r in rows)
 
     @staticmethod

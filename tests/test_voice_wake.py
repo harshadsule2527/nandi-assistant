@@ -1,0 +1,269 @@
+"""Waking Leo on your voice: the voice profile, the speaker check, the Pipecat wake gate,
+and the instant replies to call and sleep phrases."""
+
+import asyncio
+import types
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from leo.config import Config, load_config
+from leo.voice.speaker import (
+    MODEL_FILE,
+    VoiceProfile,
+    setup_voice_wake,
+    speech_only,
+    to_float,
+    voice_id_available,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEAKER_MODEL = ROOT / "models" / "speaker" / MODEL_FILE
+PIPER_VOICE = ROOT / "models" / "piper" / "en_US-lessac-medium.onnx"
+
+
+def _config(tmp_path, **voice):
+    cfg = load_config()
+    data = dict(cfg.data)
+    data["voice"] = {**data.get("voice", {}), "voice_profile": str(tmp_path / "profile.json"),
+                     **voice}
+    return Config(data, root=cfg.root)
+
+
+# ---- profile and audio helpers ------------------------------------------------------
+
+def test_voice_profile_round_trip_and_bad_files(tmp_path):
+    path = tmp_path / "voice" / "profile.json"
+    assert VoiceProfile.load(path) is None
+    VoiceProfile([[0.1, 0.2], [0.3, 0.4]], model="m.onnx").save(path)
+    loaded = VoiceProfile.load(path)
+    assert loaded.embeddings == [[0.1, 0.2], [0.3, 0.4]] and loaded.model == "m.onnx"
+    path.write_text("{not json", encoding="utf-8")
+    assert VoiceProfile.load(path) is None
+
+
+def test_speech_only_drops_the_silence_around_speech():
+    rate = 16000
+    t = np.arange(rate) / rate
+    tone = (0.3 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+    quiet = np.zeros(rate, dtype=np.float32)
+    kept = speech_only(np.concatenate([quiet, tone, quiet]))
+    assert abs(len(kept) - rate) < rate * 0.05
+    assert to_float(b"\x00\x40").tolist() == [0.5]
+
+
+# ---- turning it on ------------------------------------------------------------------
+
+def test_setup_voice_wake_needs_a_profile_unless_off(tmp_path):
+    assert setup_voice_wake(_config(tmp_path, voice_wake="off")) == (None, 0.0)
+    assert setup_voice_wake(_config(tmp_path, voice_wake="auto")) == (None, 0.0)
+    if voice_id_available():
+        with pytest.raises(RuntimeError, match="voice-enroll"):
+            setup_voice_wake(_config(tmp_path, voice_wake="on"))
+
+
+# ---- the real speaker model ---------------------------------------------------------
+
+needs_model = pytest.mark.skipif(
+    not (voice_id_available() and SPEAKER_MODEL.exists() and PIPER_VOICE.exists()),
+    reason="needs sherpa-onnx, models/speaker (leo voice-enroll downloads it) and the Piper voice")
+
+
+def _say(text: str) -> np.ndarray:
+    """Piper speech, with its sampling noise off so every run hears the same audio."""
+    import soxr
+    from piper import PiperVoice, SynthesisConfig
+
+    still = SynthesisConfig(noise_scale=0.0, noise_w_scale=0.0)
+    chunks = list(PiperVoice.load(str(PIPER_VOICE)).synthesize(text, syn_config=still))
+    audio = np.concatenate([c.audio_float_array for c in chunks]).astype(np.float32)
+    return soxr.resample(audio, chunks[0].sample_rate, 16000).astype(np.float32)
+
+
+@needs_model
+def test_verifier_knows_the_enrolled_voice_and_rejects_noise(tmp_path):
+    from leo.voice.speaker import SpeakerVerifier
+
+    verifier = SpeakerVerifier(SPEAKER_MODEL)
+    assert verifier.score(_say("are you there")) == 0.0          # nothing enrolled yet
+    lines = ["Leo, are you there? I need a hand with something.",
+             "Open my project folder and tell me what changed since yesterday.",
+             "Listen, remind me to call my mother this evening at seven."]
+    profile = VoiceProfile([verifier.embed(_say(t)).tolist() for t in lines], verifier.model)
+    profile.save(tmp_path / "profile.json")
+    verifier.use_profile(VoiceProfile.load(tmp_path / "profile.json"))
+
+    assert verifier.score(_say("What's the weather like tomorrow?")) > 0.7
+    assert verifier.score(_say("suno")) > 0.5                    # short calls too
+    noise = (np.random.default_rng(0).standard_normal(32000) * 0.05).astype(np.float32)
+    assert verifier.score(noise) < 0.5                           # below the default threshold
+    assert verifier.score(np.zeros(1000, dtype=np.float32)) == 0.0   # too short to judge
+
+    with pytest.raises(ValueError, match="voice-enroll"):
+        verifier.use_profile(VoiceProfile(profile.embeddings, model="other.onnx"))
+
+
+@needs_model
+def test_setup_voice_wake_loads_the_saved_profile(tmp_path):
+    from leo.voice.speaker import SpeakerVerifier
+
+    v = SpeakerVerifier(SPEAKER_MODEL)
+    VoiceProfile([v.embed(_say("Leo, are you there?")).tolist()], v.model).save(
+        tmp_path / "profile.json")
+    verifier, threshold = setup_voice_wake(_config(tmp_path, voice_wake="auto",
+                                                   voice_wake_threshold=0.6))
+    assert verifier is not None and verifier.enrolled and threshold == 0.6
+
+
+# ---- the Pipecat wake gate ----------------------------------------------------------
+
+pipecat = pytest.importorskip("pipecat")
+
+
+class _FakeVerifier:
+    def __init__(self, score):
+        self.value, self.calls = score, 0
+
+    def score(self, audio):
+        self.calls += 1
+        return self.value
+
+
+def _transcript(text, user=""):
+    from pipecat.frames.frames import TranscriptionFrame
+    return TranscriptionFrame(text, user, "2026-12-02T00:00:00")
+
+
+def test_whisper_marks_your_voice_only_when_asked(monkeypatch):
+    from pipecat.services.whisper.stt import WhisperSTTService
+
+    from leo.voice.voice_wake import OwnerVoiceWhisperSTT
+
+    async def fake_run_stt(self, audio):
+        yield _transcript("kidhar ho")
+
+    monkeypatch.setattr(WhisperSTTService, "run_stt", fake_run_stt)
+    monkeypatch.setattr(WhisperSTTService, "__init__", lambda self, **kw: None)
+
+    async def frames(stt):
+        return [f async for f in stt.run_stt(b"\x00\x00" * 16000)]
+
+    wanted = {"on": True}
+    stt = OwnerVoiceWhisperSTT(verifier=_FakeVerifier(0.8), threshold=0.5,
+                               wanted=lambda: wanted["on"])
+    assert asyncio.run(frames(stt))[0].user_id == "owner"
+    stt._verifier = _FakeVerifier(0.3)
+    assert asyncio.run(frames(stt))[0].user_id == ""                # someone else
+    wanted["on"] = False                                             # awake: no check at all
+    stt._verifier = quiet = _FakeVerifier(0.9)
+    assert asyncio.run(frames(stt))[0].user_id == "" and quiet.calls == 0
+
+
+def test_wake_gate_opens_for_your_voice_and_sleeps_on_request():
+    from pipecat.turns.types import ProcessFrameResult
+    from pipecat.utils.asyncio.task_manager import TaskManager
+
+    from leo.voice.voice_wake import VOICE, VoiceWakeStrategy
+
+    async def scenario():
+        tm = TaskManager()
+        gate = VoiceWakeStrategy(phrases=["hey leo"], timeout=30)
+        await gate.setup(types.SimpleNamespace(task_manager=tm))
+        woke, turns = [], []
+
+        @gate.event_handler("on_wake_phrase_detected")
+        async def _woke(_s, phrase):
+            woke.append(phrase)
+
+        @gate.event_handler("on_user_turn_started")
+        def _turn(_s, params):
+            turns.append(params)
+
+        @gate.event_handler("on_reset_aggregation")
+        def _reset(_s):
+            pass
+
+        # Someone else talking, no wake phrase: stays asleep.
+        assert await gate.process_frame(_transcript("what's on tv")) == ProcessFrameResult.STOP
+        assert gate.listening_for_voice and not turns
+        # You, in any words: wakes and starts your turn.
+        await gate.process_frame(_transcript("suno", user="owner"))
+        await asyncio.sleep(0.05)                    # the wake event handler runs as a task
+        assert not gate.listening_for_voice and len(turns) == 1 and woke == [VOICE]
+        assert await gate.process_frame(_transcript("open notepad")) == ProcessFrameResult.CONTINUE
+
+        # "Go to sleep": asleep, and your voice alone no longer wakes it...
+        gate.sleep()
+        assert gate.voice_paused and not gate.listening_for_voice
+        await gate.process_frame(_transcript("are you there", user="owner"))
+        assert len(turns) == 1
+        # ...until a wake phrase, which also turns waking on your voice back on.
+        await gate.process_frame(_transcript("hey leo"))
+        assert len(turns) == 2 and not gate.voice_paused
+        await gate.cleanup()
+
+    asyncio.run(scenario())
+
+
+def test_voice_wake_off_is_the_plain_wake_phrase_gate():
+    from leo.voice.voice_wake import VoiceWakeStrategy
+
+    gate = VoiceWakeStrategy(phrases=["hey leo"], timeout=30, voice=False)
+    assert not gate.listening_for_voice
+
+
+# ---- call and sleep phrases ----------------------------------------------------------
+
+class _Context:
+    def __init__(self, text):
+        self._messages = [{"role": "user", "content": text}]
+
+    def get_messages(self):
+        return self._messages
+
+
+class _NoModel:
+    def handle_stream(self, *a, **kw):
+        raise AssertionError("a call or sleep phrase must not reach the model")
+
+
+def _reply(text, *, on_sleep=None, orchestrator=None):
+    from pipecat.frames.frames import LLMContextFrame, LLMTextFrame
+
+    from leo.voice_pipecat import _build_leo_llm_processor
+
+    proc = _build_leo_llm_processor(
+        orchestrator or _NoModel(), "s", ["hey leo", "leo"],
+        call_phrases=["are you there", "suno", "kidhar ho"],
+        sleep_phrases=["go to sleep", "so jao"], on_sleep=on_sleep, sleep_reply="Okay.")
+    pushed = []
+
+    async def push(frame, direction=None):
+        pushed.append(frame)
+
+    proc.push_frame = push
+    asyncio.run(proc._answer(LLMContextFrame(context=_Context(text))))
+    return "".join(f.text for f in pushed if isinstance(f, LLMTextFrame))
+
+
+def test_call_phrases_get_an_instant_reply():
+    from leo.voice_pipecat import CALL_REPLY
+
+    assert _reply("Suno!") == CALL_REPLY
+    assert _reply("Hey Leo, are you there?") == CALL_REPLY
+    assert _reply("Kidhar ho?") == CALL_REPLY
+    assert _reply("Hey Leo.") == "Yes?"
+
+
+def test_sleep_phrase_puts_leo_to_sleep_only_with_a_wake_gate():
+    slept = []
+    assert _reply("Go to sleep.", on_sleep=lambda: slept.append(1)) == "Okay."
+    assert slept == [1]
+
+    class Model:
+        def handle_stream(self, text, session, extra_system=None):
+            yield f"model got: {text}"
+
+    # No wake gate to put to sleep: it's an ordinary request.
+    assert _reply("go to sleep", orchestrator=Model()) == "model got: go to sleep"

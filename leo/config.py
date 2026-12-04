@@ -2,7 +2,9 @@
 
 Resolves the project root (``LEO_HOME`` env var, else the repo root), loads
 ``config/leo.toml`` (writing defaults if absent), applies an optional
-``config/leo.local.toml`` override, and exposes a simple attribute-style view.
+``config/leo.local.toml`` override, then the file named by ``LEO_CONFIG_EXTRA`` if
+set (self-improvement trials use it to try a setting without touching your files),
+and exposes a simple attribute-style view.
 Uses only the standard library (``tomllib``, available in Python 3.11+).
 """
 
@@ -73,11 +75,19 @@ engine = "auto"
 sample_rate = 16000
 wake_word = "hey_jarvis"
 wake_threshold = 0.35
+echo_cancellation = "auto"
+echo_delay_ms = 0
+noise_suppression = true
 half_duplex = true
 half_duplex_tail_secs = 0.5
 vad_stop_secs = 0.6
 wake_phrases = ["hey leo", "hi leo", "ok leo", "okay leo", "hello leo", "leo"]
 wake_timeout_secs = 30
+voice_wake = "auto"
+voice_wake_threshold = 0.5
+voice_profile = "data/voice_profile.json"
+call_phrases = ["are you there", "you there", "listen", "hello", "wake up", "suno", "suniye", "kidhar ho", "kahan ho", "uth jao", "utho"]
+sleep_phrases = ["go to sleep", "stop listening", "sleep", "so jao"]
 
 [voice.record]
 silence_ms = 1500
@@ -156,7 +166,53 @@ enabled = true
 startup_timeout_secs = 60
 call_timeout_secs = 60
 max_result_chars = 4000
+
+[research]
+enabled = false
+daily_at = "10:00"
+idle_mins = 10
+packages = "auto"
+feeds = ["https://github.com/ollama/ollama/releases.atom", "https://github.com/Aider-AI/aider/releases.atom"]
+allowed_hosts = ["pypi.org", "github.com"]
+model = "heavy"
+max_items_per_run = 10
+include_prereleases = false
+feed_days = 30
+timeout_secs = 20
+notify = true
+db_path = "data/research.db"
+
+[improve]
+enabled = false
+level = 1
+daily_at = "11:00"
+idle_mins = 15
+max_trials_per_run = 1
+min_release_age_days = 7
+probation_hours = 24
+probation_min_turns = 10
+baseline_days = 3
+restart_when_idle = true
+discover_local_models = true
+max_model_gb = 6.0
+tunable = ["models.ollama.model", "voice.stt.model", "voice.stt.compute_type", "memory.ltm.fastembed_model", "memory.ltm.top_k", "app.persona"]
+trial_dir = "~/.leo/trials"
+keep_trials = 5
+bench_timeout_secs = 2400
+test_timeout_secs = 1800
+uv = "uv"
+notify = true
+db_path = "data/improve.db"
+
+[improve.explore]
+
+[bench]
+dir = "data/bench"
+own_cases = "data/evals/own_cases.jsonl"
 """
+
+
+EXTRA_CONFIG_ENV = "LEO_CONFIG_EXTRA"
 
 
 def project_root() -> Path:
@@ -223,6 +279,11 @@ def load_config() -> Config:
     local = config_dir / "leo.local.toml"
     if local.exists():
         with local.open("rb") as fh:
+            data = _deep_merge(data, tomllib.load(fh))
+
+    extra = os.environ.get(EXTRA_CONFIG_ENV)
+    if extra:
+        with Path(extra).open("rb") as fh:
             data = _deep_merge(data, tomllib.load(fh))
 
     # Ensure runtime directories exist.

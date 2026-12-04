@@ -148,6 +148,21 @@ def _claims_action(text: str) -> bool:
     return bool(_ACTION_CLAIM.search(text.replace("’", "'")))
 
 
+def _claim_retry_messages(system: str, history, user_text: str) -> list[dict]:
+    """Messages for the retry after a reply claimed an action no tool performed.
+
+    The conversation stays, so a follow-up like "Anything" or "Kiro" keeps its
+    meaning, but Leo's own past replies that read like "I opened it" are left out:
+    memory keeps only what was said, not the tool calls behind it, so those replies
+    look to the model like actions done by just saying so, and teach it to do that again.
+    """
+    kept = [m.as_dict() for m in history
+            if not (m.role == "assistant" and _claims_action(m.content))]
+    return [{"role": "system", "content": system + "\n\n" + _CLAIM_NUDGE},
+            *kept,
+            {"role": "user", "content": user_text}]
+
+
 class _AgentUnavailable(Exception):
     """The backend can't do function calling (raised before anything was output)."""
 
@@ -518,15 +533,12 @@ class Orchestrator:
                         yield _CLAIM_FAILED
                         return
                     nudged = True
-                    set_attributes(**{"leo.agent.claim_retry": True})
+                    rejected = "".join(text).strip()
+                    set_attributes(**{"leo.agent.claim_retry": True,
+                                      "leo.agent.claim_text": rejected[:200]})
                     log.info("model claimed an action without a tool call; retrying",
-                             extra={"session": session})
-                    # Retry without the conversation history: earlier replies that
-                    # claimed an action teach the model to do it again.
-                    messages = [
-                        {"role": "system", "content": messages[0]["content"] + "\n\n" + _CLAIM_NUDGE},
-                        {"role": "user", "content": user_text},
-                    ]
+                             extra={"session": session, "rejected": rejected[:200]})
+                    messages = _claim_retry_messages(messages[0]["content"], history, user_text)
                     continue
                 elif holding and held:
                     output_started = True

@@ -8,6 +8,9 @@
     python -m leo status          # recent metrics, errors, health
     python -m leo snapshot list   # known-good snapshots (create | show | restore)
     python -m leo diagnose        # what's wrong and how to fix it (list | show | fix)
+    python -m leo research        # updates to what Leo is built on (run | show | apply ...)
+    python -m leo improve         # what Leo tried, adopted, proposes (run | show | adopt ...)
+    python -m leo bench           # measure Leo's quality and speed (record | compare)
     python -m leo mcp             # MCP servers and their tools (what Leo may use)
     python -m leo version
 """
@@ -51,6 +54,27 @@ def _build_notifier_tts(config):
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run a Leo command. A supervised Leo that shuts down to apply a self-improvement exits
+    with ``RESTART_EXIT``, so the supervisor switches over and starts it again."""
+    from .improve.restart import RESTART_EXIT, restart_requested
+
+    try:
+        code = _main(argv)
+    except KeyboardInterrupt:
+        if not restart_requested():
+            raise
+        code = 0
+    return RESTART_EXIT if restart_requested() else code
+
+
+# Commands that keep running (and hold Leo's packages open): a waiting self-improvement
+# switch is made before they start, when no supervisor does it for them.
+_RUNTIMES = ("serve", "voice", "notifier")
+
+
+def _main(argv: list[str] | None = None) -> int:
+    import sys
+
     parser = argparse.ArgumentParser(prog="leo", description="Leo - voice-first local assistant")
     sub = parser.add_subparsers(dest="command")
 
@@ -68,6 +92,16 @@ def main(argv: list[str] | None = None) -> int:
     p_voice.add_argument("--sim", action="store_true", help="legacy only: console mode, no mic/models")
     p_voice.add_argument("--real", action="store_true", help="legacy only: force real engines")
     p_voice.add_argument("--check", action="store_true", help="legacy only: report engine readiness and exit")
+
+    p_echo = sub.add_parser("echo-check",
+                            help="Pipecat voice: check Leo doesn't hear itself on the speakers")
+    p_echo.add_argument("--no-aec", action="store_true",
+                        help="control run with echo cancellation and mic mute off")
+
+    p_enroll = sub.add_parser("voice-enroll",
+                              help="Pipecat voice: teach Leo your voice, so anything you say wakes it")
+    p_enroll.add_argument("--check", action="store_true",
+                          help="score a few takes against your saved voice profile")
 
     p_notifier = sub.add_parser("notifier", help="fire reminders at their due time (always-on)")
     p_notifier.add_argument("--speak", action="store_true", help="also speak reminders aloud (needs a Piper voice)")
@@ -101,6 +135,43 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("mcp", help="start the configured MCP servers and list their tools and what Leo may do")
 
+    p_res = sub.add_parser(
+        "research", help="research agent: updates to what Leo is built on, as proposals (list | run | show | apply | done | dismiss)",
+        description="leo research [list] [--all]  |  leo research run  |  leo research show <id>  |  "
+                    "leo research apply <id>  (code change -> coding agent, after you approve)  |  "
+                    "leo research done <id>  |  leo research dismiss <id>")
+    p_res.add_argument("action", nargs="?", choices=["list", "run", "show", "apply", "done", "dismiss"],
+                       default="list")
+    p_res.add_argument("id", nargs="?", type=int, help="proposal number (show / apply / done / dismiss)")
+    p_res.add_argument("--all", action="store_true", help="list: include closed and not-relevant ones")
+    p_res.add_argument("--yes", action="store_true", help="apply: don't ask for confirmation")
+
+    p_imp = sub.add_parser(
+        "improve", help="self-improvement: what Leo tried, adopted and proposes (list | run | show | adopt | rollback ...)",
+        description="leo improve [list] [--all]  |  run  |  show <id>  |  adopt <id>  |  dismiss <id>  |  "
+                    "rollback <id>  |  switchover  |  cases  |  review [<case id> --tool T --arg k=v | --skip]")
+    p_imp.add_argument("action", nargs="?", default="list",
+                       choices=["list", "run", "show", "adopt", "dismiss", "rollback", "switchover",
+                                "cases", "review"])
+    p_imp.add_argument("id", nargs="?", type=int, help="candidate number (or case number for review)")
+    p_imp.add_argument("--all", action="store_true", help="list: include rejected, kept and undone")
+    p_imp.add_argument("--yes", action="store_true", help="adopt / rollback: don't ask for confirmation")
+    p_imp.add_argument("--tool", default=None, help="review: the tool Leo should have used (or none)")
+    p_imp.add_argument("--arg", action="append", default=[], help="review: key=value the tool should get")
+    p_imp.add_argument("--skip", action="store_true", help="review: drop this case")
+
+    p_bench = sub.add_parser(
+        "bench", help="measure Leo's quality and speed (run | record | compare)",
+        description="leo bench [run] [--suite tools ...]  |  leo bench record  |  "
+                    "leo bench compare <before.json> <after.json>")
+    p_bench.add_argument("action", nargs="?", default="run", choices=["run", "record", "compare"])
+    p_bench.add_argument("paths", nargs="*", help="compare: two result files")
+    p_bench.add_argument("--suite", action="append", default=None,
+                         choices=["tools", "reply", "stt", "wake", "memory"], help="only this suite (repeatable)")
+    p_bench.add_argument("--json", default=None, help="where to save the result")
+    p_bench.add_argument("--quiet", action="store_true", help="no progress or report")
+    p_bench.add_argument("--count", type=int, default=None, help="record: how many sentences")
+
     p_diag = sub.add_parser(
         "diagnose", help="diagnose recent failures: likely cause and fix (run | list | show | fix)",
         description="leo diagnose [run]  |  leo diagnose list  |  leo diagnose show <id>  |  "
@@ -131,6 +202,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "voice":
         service = f"voice-{args.engine}"
     _init_logging(config, service=f"leo-{service}")
+    if args.command != "supervise":
+        from .improve.adopt import register_runtime
+
+        register_runtime(config)   # a self-improvement switch waits while Leo runs
+    if args.command in _RUNTIMES:
+        from .improve.restart import supervised
+
+        if not supervised():
+            from .improve.adopt import startup_switchover
+            from .scheduler.notify import deliver
+
+            rerun = startup_switchover(config, list(sys.argv[1:] if argv is None else argv), deliver)
+            if rerun is not None:
+                return rerun
     session = getattr(args, "session", None) or config.get("app", "default_session", default="default")
 
     if args.command == "chat":
@@ -247,6 +332,24 @@ def main(argv: list[str] | None = None) -> int:
                 good, files = done
                 return f"restored {', '.join(files)} from known-good snapshot {good.id} ({good.when})"
 
+        from .improve.adopt import has_pending, rollback_in_probation, switchover
+
+        config_rollback = rollback
+
+        def rollback():
+            # A crash loop right after Leo adopted a change: undo that change first.
+            undone = rollback_in_probation(config, "Leo kept crashing after it was adopted")
+            if undone:
+                return f"undid a recent self-improvement ({undone})"
+            return config_rollback() if config_rollback is not None else None
+
+        def before_start():
+            # Self-improvement: switch over a waiting change while Leo is stopped.
+            if has_pending(config):
+                result = switchover(config, notify=deliver, wait_secs=60)
+                if result.waiting:
+                    print(f"Self-improvement: {result.waiting}", flush=True)
+
         on_give_up = None
         if config.get("diagnosis", "enabled", default=True):
             from .health.diagnosis import Diagnoser
@@ -265,11 +368,65 @@ def main(argv: list[str] | None = None) -> int:
 
         return supervise(leo_args, max_restarts=int(w("max_restarts", 5)),
                          window_secs=float(w("restart_window_mins", 10)) * 60, notify=deliver,
-                         rollback=rollback, on_give_up=on_give_up)
+                         rollback=rollback, on_give_up=on_give_up, before_start=before_start)
+
+    if args.command == "research":
+        from .research import cli as research_cli
+        if args.action in ("show", "apply", "done", "dismiss") and args.id is None:
+            print(f"leo research {args.action} needs a proposal number (see: leo research list)")
+            return 2
+        if args.action == "run":
+            return research_cli.research_run(config)
+        if args.action == "show":
+            return research_cli.research_show(config, args.id)
+        if args.action == "apply":
+            return research_cli.research_apply(config, args.id, yes=args.yes)
+        if args.action in ("done", "dismiss"):
+            return research_cli.research_mark(config, args.id,
+                                              "done" if args.action == "done" else "dismissed")
+        return research_cli.research_list(config, include_all=args.all)
+
+    if args.command == "improve":
+        from .improve import cli as improve_cli
+
+        if args.action in ("show", "adopt", "dismiss", "rollback") and args.id is None:
+            print(f"leo improve {args.action} needs a candidate number (see: leo improve list)")
+            return 2
+        if args.action == "run":
+            return improve_cli.improve_run(config)
+        if args.action == "show":
+            return improve_cli.improve_show(config, args.id)
+        if args.action == "adopt":
+            return improve_cli.improve_adopt(config, args.id, yes=args.yes)
+        if args.action == "dismiss":
+            return improve_cli.improve_dismiss(config, args.id)
+        if args.action == "rollback":
+            return improve_cli.improve_rollback(config, args.id, yes=args.yes)
+        if args.action == "switchover":
+            return improve_cli.improve_switchover(config)
+        if args.action == "cases":
+            return improve_cli.improve_cases(config)
+        if args.action == "review":
+            return improve_cli.improve_review(config, args.id, tool=args.tool, args=args.arg,
+                                              skip=args.skip)
+        return improve_cli.improve_list(config, include_all=args.all)
+
+    if args.command == "bench":
+        from .improve.cli import bench_command
+        return bench_command(config, args.action, args.paths, args.suite, args.json, args.quiet,
+                             args.count)
 
     if args.command == "mcp":
         from .mcp_client.cli import list_servers
         return list_servers(config)
+
+    if args.command == "echo-check":
+        from .voice.echo_check import run_echo_check
+        return run_echo_check(config, no_aec=args.no_aec)
+
+    if args.command == "voice-enroll":
+        from .voice.enroll import run_enroll
+        return run_enroll(config, check=args.check)
 
     if args.command == "diagnose":
         from .health import cli as health_cli

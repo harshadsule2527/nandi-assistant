@@ -3,8 +3,9 @@
 > A Jarvis-style, voice-first personal assistant with an orchestrator + specialist-agent
 > architecture. Local-first by design, with an opt-in cloud seam for heavy reasoning.
 
-Status: **Phases 1–3 built (Phase 2's opt-in cloud model still a stub); Phase 4 not started**
-Last updated: 2026-12-02
+Status: **Phases 1–4 and 6 built (Phase 2's opt-in cloud model still a stub; Phase 6's online
+model discovery to do); Phase 5 deferred**
+Last updated: 2026-12-03
 
 ---
 
@@ -23,8 +24,11 @@ primary interface**.
    failure mode of projects like this.
 3. **Safety is built in, not bolted on.** Destructive or outward-facing actions require
    confirmation. Permissions are deny-by-default. Everything the assistant does is logged.
-4. **Deterministic recovery; gated self-modification.** Auto-recover from *known* failures
-   automatically. Any change to Leo's own code requires human approval.
+4. **Deterministic recovery; proven, reversible self-modification.** Auto-recover from
+   *known* failures automatically. Leo may change itself only when tests and benchmarks prove
+   the change, it is within the autonomy level the owner chose, and it can be rolled back
+   (Phase 6). Framework switches, major versions and code written from web content always
+   need human approval.
 5. **Client/service split from day one.** Voice I/O is a thin client talking to a local
    service, so "desktop now, server later" needs no rewrite.
 
@@ -223,10 +227,26 @@ Leo_Assistant/
 - [x] Core service + thin client split (local HTTP, token-protected).
 - [x] Voice loop: Whisper (CPU) → local model (Ollama) → Piper (CPU), on **Pipecat**
       (replaced the hand-rolled loop; Silero VAD for turn-taking).
-- [ ] Streaming + barge-in for low latency. *Streaming is in. Barge-in only works with
-      headphones: on speakers the mic is muted while Leo talks (no echo cancellation yet).*
+- [ ] Streaming + barge-in for low latency. *Streaming is in. Barge-in on speakers via
+      WebRTC echo cancellation (livekit's prebuilt module), replacing the half-duplex mute
+      (kept as fallback); an interrupted answer stops the model. First version ran the
+      canceller in Pipecat's audio filters: a standalone test on the laptop speakers removed
+      24–29 dB of echo, but in the first live session (2026-12-02) Leo heard its own first
+      words about 1 s into 4 replies and answered them. Now Leo drives the mic and speakers
+      itself (sounddevice callbacks feed the canceller in step with the sound card,
+      `leo/voice/aec_transport.py`); verified in simulation and on the real devices (no gaps,
+      no errors). Still to do: `leo echo-check` (after `--no-aec` shows the mic hears the
+      speakers) and a live session on speakers, then tick.*
 - [ ] Wake word. *Works by matching "hey leo" in the transcript; a trained wake-word model
       (so Whisper doesn't run on all speech) is still to do.*
+- [ ] Wake on the owner's voice, in any words ("are you there", "suno", "kidhar ho").
+      *Built: speaker recognition (CAM++ via sherpa-onnx, `leo/voice/speaker.py`), one-time
+      `leo voice-enroll`, checked against each segment while asleep
+      (`leo/voice/voice_wake.py`); instant reply to call phrases; "go to sleep" pauses it
+      until a wake phrase. Verified end to end with synthetic voices through the real
+      pipeline: the enrolled voice scored 0.74 and woke Leo, another voice scored 0.32 and was
+      ignored. Still to do: enroll the real voice, check `voice-enroll --check` scores
+      (own voice vs. TV or another person), a live session, then tick.*
 - [x] Orchestrator with basic intent routing (phrase patterns, then model function calling).
 - [x] `ModelBackend` interface (local impl now; cloud stub).
 - [x] Memory: SQLite conversation history + semantic long-term memory
@@ -287,11 +307,32 @@ remembers context — fully offline.
       crontab-style `[health] cron` times; notifies on failure and recovery.*
 
 ### Phase 4 — Self-learning (research agent)
-- [ ] Decide online policy (this component needs internet — explicit, manual enable).
-- [ ] Research agent monitors sources → summarizes relevant improvements.
-- [ ] Produces reviewable proposals/PRs. **Never** silent self-edits.
+- [x] Decide online policy (this component needs internet — explicit, manual enable).
+      *Off until `[research] enabled = true`; the only component that goes online. HTTPS GET
+      to `allowed_hosts` only (pypi.org, github.com), redirects elsewhere refused, generic
+      User-Agent, no cookies or personal data, size cap and timeout (`leo/research/fetch.py`).
+      Every request logged; every run in the audit log with the URLs fetched. Judging is local
+      (Ollama `:cloud` refused).*
+- [x] Research agent monitors sources → summarizes relevant improvements. *Every pyproject
+      dependency on PyPI (yanked and pre-releases skipped) with GitHub release notes since the
+      installed version, plus RSS/Atom feeds (Ollama, Aider). Each new finding is judged once by
+      the local model with structured output (relevant, importance, summary, impact for Leo's
+      files, steps, code change), fetched text treated as untrusted. Daily from `daily_at`,
+      only when nobody has talked to Leo for `idle_mins`; catches up a missed day; one run
+      across processes (file lock + last run). Live test 2026-12-03: 34 pages, 21 findings;
+      top ones mcp 2.3.0 (major, outside pyproject's range) and pipecat-ai 1.17.0. The 30B
+      judged far better than the 7B (which invented files), so `model = "heavy"` is the default.*
+- [x] Produces reviewable proposals/PRs. **Never** silent self-edits. *Proposals in
+      `data/research.db`; `leo research list | show | apply | done | dismiss`. Upgrade
+      commands are written by Leo, never taken from the model or the page. `apply` shows the
+      exact task, needs your yes, and runs the coding agent on its own branch (never merged or
+      pushed, audited). Package upgrades must be installed first. Code changes are kept only for
+      relevant medium or high findings.*
 
 ### Phase 5 — Trading agent (crypto, autonomous within limits)
+*Deferred (2026-12-03): the owner is building a separate trading application. Later, Leo
+will use that application (e.g. as an MCP server behind Leo's permission gate) rather than
+trade by itself; the items below then apply to that integration.*
 - [ ] Pick exchange; wire adapter in **testnet/paper mode only**.
 - [ ] Market-data feed + feature/signal layer.
 - [ ] **Risk manager** (position/loss/exposure caps) + kill switch — build before any LLM decisions.
@@ -299,6 +340,78 @@ remembers context — fully offline.
 - [ ] Backtesting engine; validate before paper.
 - [ ] Full audit log; run paper for a defined period.
 - [ ] Live mode behind an explicit, manual user toggle (not before paper results are reviewed).
+
+### Phase 6 — Self-improvement (closed loop)
+*Added 2026-12-03. Goal: once built, Leo improves its own speed and quality by itself:
+Phase 4 learns what is new, Phase 3's safety net protects, and this phase closes the loop:
+**try → prove → adopt → watch → roll back if worse**. A change is adopted only when
+measurements show it is no worse anywhere and better somewhere, and only within the
+autonomy level the owner chose. Order: after Phase 2's cloud item, before the §10 fixes.*
+
+- [x] **Benchmark suite** (`leo bench`), the measure of "better". *`leo/improve/bench.py`:
+      tools (the eval plus the owner's reviewed cases: pass rate, decision time), reply (five
+      prompts: first words and full reply), stt (the owner's clips from `leo bench record`
+      through Whisper as configured: word error rate with `jiwer`, time per audio second), wake
+      (owner clips and `data/bench/others/` against the voice profile: lowest owner score, gap
+      to other voices), memory (ten facts and questions: recall). The model is asked at
+      temperature 0 so runs repeat; each metric has a noise tolerance. Instead of one stored
+      baseline, every trial measures before and after back to back on the same machine, so
+      load and model state cancel out. Speed still swings with other load on the PC (a run
+      during the test suite was 30-55% slower), so a change that was only slower is measured
+      again in a later run before it is rejected. Reply speed is measured through the
+      orchestrator, not the full voice pipeline. Live check 2026-12-03: 81 s per run; tools
+      95.7% on qwen2.5:7b in both runs of a trial (repeatable).*
+- [x] **Trial runner.** *`leo/improve/trial.py`. Package: `uv lock --upgrade-package
+      name==version` on a scratch copy of pyproject/uv.lock, then a new venv identical to
+      Leo's (`uv pip sync` of its exact versions), benchmarked, upgraded, tested, benchmarked.
+      Setting: Leo's own venv with a config overlay (`LEO_CONFIG_EXTRA`); the owner's files are
+      never touched. Code: a copy of the tree as it is (uncommitted changes included), patched
+      with the coding agent's branch diff. Trials write no telemetry (it would skew probation),
+      log every command to `trial.log`, and stop when the owner starts talking. Live check
+      2026-12-03: dateparser 1.5.0 -> 1.5.1 tried end to end in 340 s (venv, tests, two
+      benchmarks): adopt; qwen2.5:3b as the everyday model in 181 s: first words 1384 -> 850 ms
+      but tools no better, so proposed, not adopted. A real switchover and undo on a throwaway
+      venv put dateparser and uv.lock forward and back exactly.*
+- [x] **Autonomy levels** (`[improve] level`, default 1). *`leo/improve/policy.py`. Level 1
+      adopts package updates in range when tests pass and nothing got worse (no gain needed:
+      their value is fixes the benchmark can't see), and settings only with a quality gain; a
+      setting that is only faster is proposed, because the benchmark can't yet judge a
+      smaller model's conversation. Level 2 adds code fixes for diagnosed failures (the coding
+      agent writes them on its own branch). Owner-only at any level: major or out-of-range
+      versions, settings outside `[improve] tunable`, code from web content.*
+- [x] **Supply-chain guard.** *Every package an upgrade changes in `uv.lock` must be older than
+      `min_release_age_days` (from the lock's upload times), checked before the trial, since a
+      trial already runs the package's code. Simpler and more exact than `exclude-newer`,
+      which would also force downgrades of current packages. Every adoption and undo is audited.*
+- [x] **Adopt safely.** *`leo/improve/adopt.py`. A switch happens only while no Leo process
+      runs (each holds a lock file in `data/run/`): Windows locks a running program's files.
+      Under `leo supervise`, an idle Leo exits with code 75 and the supervisor switches before
+      restarting it; otherwise at the next start or `leo improve switchover`. The live state
+      must still match the trial, then a snapshot, then every replaced file and package version
+      is recorded; a failed step undoes everything. Leo never commits: changes show as
+      uncommitted. The owner is told what changed, with the numbers.*
+- [x] **Watch and auto-rollback.** *`leo/improve/watch.py`: for `probation_hours` real
+      conversations (telemetry `leo.turn`) are compared with `baseline_days` before; errors up
+      10 points or first words 30% slower undoes the change at the next switch, and it is
+      never tried again. A crash loop under the supervisor undoes the change in probation
+      first. Wake and STT failures in live use aren't tracked yet (no telemetry for them).*
+- [ ] **Discover, not only upgrade.** *Partly: chat models already pulled in Ollama that fit
+      `max_model_gb` and support tools become candidates (nothing is downloaded), and any
+      setting values listed in `[improve.explore]` (a Whisper size, a persona, a memory model)
+      are tried. Still to do: searching online (Ollama library, Hugging Face) for new speech,
+      voice and speaker models.*
+- [x] **Learn from its own use.** *`leo/improve/cases.py`: a request followed by a correction
+      ("no, I meant...") is saved for review; `leo improve review` asks what Leo should have
+      done, and the answer joins `data/evals/own_cases.jsonl`, which every benchmark (so every
+      trial) includes as its own measure. Prompt variants are tried by listing `app.persona`
+      values in `[improve.explore]`. Failed turns alone aren't mined: the span doesn't keep the
+      request text.*
+- [x] Docs, commands in the README, and tests. *`tests/test_improve.py` (29): verdict and
+      tolerances, decision rules, trials through a fake shell (package, too-new release,
+      failing tests, regression, no baseline, setting overlay, patch that no longer applies,
+      owner talking), switchover and undo (comments kept, failure undone, stale state, another
+      Leo running), probation (regression undone, good change kept), corrections to cases, the
+      cycle and its back-off, the supervised restart.*
 
 ### Later — "server" evolution
 - [ ] Move core service to a home server; desktop/phone/room-mics become clients.
@@ -311,7 +424,10 @@ remembers context — fully offline.
   multi-file reasoning needs the opt-in cloud route or a GPU upgrade.
 - **Latency vs quality trade-off** in voice — streaming everywhere is essential.
 - **Full PC control is a real attack surface** — the security model in §5 is non-negotiable.
-- **"Self-learning" is the most over-hyped feature** — scoped to *propose, human approves*.
+- **"Self-learning" is the most over-hyped feature.** Leo adopts only what it can prove by
+  measurement, within the owner's chosen level, with automatic rollback; big changes stay
+  proposals. A change is only as good as the benchmark that judged it, so the benchmark must
+  cover what matters (speed, understanding, wake, tools) and grow from real failures.
 - **Model swap latency** — loading the heavy model on demand costs a few seconds on first hit.
 - **Autonomous crypto trading is the highest-risk component by far.** LLMs have no proven edge
   on price; most "AI trading agent" results online are overfit, cherry-picked, or grift. Real
@@ -324,9 +440,35 @@ remembers context — fully offline.
 ## 9. Open items to revisit later (not blocking Phase 1)
 - Exact wake-word engine (openWakeWord vs Porcupine licensing).
 - Which cloud model for the opt-in heavy path.
-- Research agent's online policy (Phase 4).
+- ~~Research agent's online policy (Phase 4).~~ Decided: see Phase 4.
 - GPU upgrade decision for stronger local coding.
 - Crypto exchange choice for the trading agent (Binance vs Coinbase vs Kraken) + which has the
   best paper/testnet sandbox.
 - Trading strategy/signal design and the exact risk-limit values (Phase 5).
 ```
+
+---
+
+## 10. Issues from live sessions — fix after all phases are built
+
+Decided 2026-12-03: finish every phase first, then come back to these.
+
+- [ ] **Fully multilingual voice: understand and speak any language** (the goal is any
+      language, not only Hindi). Whisper `base.en` is English-only. In the 2026-12-03 session,
+      Hindi came out as made-up English ("How do you feel about your children's children?"),
+      so Leo answered nonsense. Needs a multilingual Whisper with language detection, replies
+      in the language spoken, a TTS voice for each language (Piper has many, e.g. `hi_IN`), and
+      a check of how well the local model writes each language.
+- [ ] **Internet access for news and current affairs.** Leo has no web access, so it
+      answers "I can't fetch real-time news" (2026-12-03: "global news", "US markets").
+      Options found: DuckDuckGo search through MCP (`duckduckgo-mcp-server`, no key), page
+      reading (`mcp-server-fetch`), and headline feeds (`feedparser` on Google News or BBC
+      RSS). Search words would leave the machine, so it needs an explicit opt-in. It overlaps
+      Phase 4's online policy.
+- [ ] **A sentence cut in two by a pause.** "I want you to give me some global news" [pause]
+      "various countries": Leo replied after the pause, the rest of the sentence interrupted
+      it, and the two halves were answered as separate requests. The interrupted reply was
+      also saved to history although it was never heard. Fix: join a fragment that interrupts
+      a reply not yet spoken to the request before it, and save only what was said.
+- [ ] Still to verify on the laptop speakers: `leo echo-check` (barge-in, Phase 1), and the
+      voice-wake scores against the TV or another person (`leo voice-enroll --check`).

@@ -85,9 +85,14 @@ sample_rate = 16000
 wake_word = "hey_jarvis"
 wake_threshold = 0.35                    # lower = easier to trigger (0..1); raise if it false-fires
 
-# Pipecat engine only: mute the mic while Leo speaks so it can't hear itself
-# (on speakers, Leo otherwise hears its own voice and replies to itself).
-# Set false ONLY with headphones, for full-duplex barge-in.
+# Pipecat engine only. Echo cancellation removes Leo's own voice from the mic, so Leo keeps
+# listening while it talks and you can interrupt it, even on speakers (WebRTC's canceller,
+# from the livekit package in the pipecat extra). auto = on when installed | on | off.
+echo_cancellation = "auto"
+echo_delay_ms = 0                        # speaker-to-mic delay hint; 0 = use the sound card's own figure
+noise_suppression = true                 # also clean background noise from the mic (with echo cancellation)
+# Fallback when echo cancellation is off or unavailable: mute the mic while Leo speaks so it
+# can't hear itself (no interrupting on speakers). false = full duplex, for headphones only.
 half_duplex = true
 half_duplex_tail_secs = 0.5              # keep the mic muted this long after Leo stops (room echo)
 vad_stop_secs = 0.6                      # Pipecat: silence after speech before ending your turn (higher = fewer cut-offs)
@@ -95,6 +100,18 @@ vad_stop_secs = 0.6                      # Pipecat: silence after speech before 
 # wake_timeout_secs after each exchange. Empty list = respond to all speech.
 wake_phrases = ["hey leo", "hi leo", "ok leo", "okay leo", "hello leo", "leo"]
 wake_timeout_secs = 30                   # the terminal shows [listening] / [asleep] as this opens and closes
+# Pipecat: wake on YOUR voice, in any words ("are you there", "listen", "suno", "kidhar ho"),
+# no wake phrase needed. Teach Leo your voice once: python -m leo voice-enroll (then
+# --check to test). Other voices (TV, other people) still need a wake phrase.
+voice_wake = "auto"                      # auto = on once you've enrolled | on | off
+voice_wake_threshold = 0.5               # how closely it must sound like you (0..1); raise if others wake it
+voice_profile = "data/voice_profile.json"
+# Said on their own, these get an instant "I'm here." instead of a model reply.
+call_phrases = ["are you there", "you there", "listen", "hello", "wake up", "suno", "suniye",
+                "kidhar ho", "kahan ho", "uth jao", "utho"]
+# Said on their own, these put Leo back to sleep, and your voice alone won't wake it
+# until you say a wake phrase (for when you're talking to someone else, or on a call).
+sleep_phrases = ["go to sleep", "stop listening", "sleep", "so jao"]
 
 [voice.record]
 # End of your turn is detected after this much trailing silence (ms).
@@ -213,3 +230,80 @@ enabled = true
 startup_timeout_secs = 60                # a first npx/uvx start downloads the server
 call_timeout_secs = 60
 max_result_chars = 4000                  # longer tool output is cut before the model sees it
+
+[research]
+# Phase 4: the research agent watches what Leo is built on and proposes improvements. Each
+# day it checks Leo's packages on PyPI (a newer release? its release notes from GitHub) and
+# the feeds below, has the LOCAL model judge what each new thing means for Leo, and saves
+# that as a proposal; when something is worth a look it tells you. It never changes Leo:
+# upgrades are steps for you, and a code change runs only via `leo research apply <id>`
+# (you approve; coding-agent job on its own branch; never merged for you).
+#   python -m leo research        list proposals     | run  | show <id> | apply <id> | done/dismiss <id>
+# It is the ONLY part of Leo that goes online, so it is off until you turn it on. It sends
+# plain HTTPS GETs for public pages (package and project names in the URL, a generic
+# User-Agent, no cookies or personal data) to allowed_hosts only, and every request is logged.
+enabled = true
+daily_at = "10:00"                       # once a day from this time, inside a running Leo (a missed
+                                         # day runs when Leo next starts) ...
+idle_mins = 10                           # ... once nobody has talked to Leo for this long
+packages = "auto"                        # "auto" = every dependency in pyproject.toml that's installed
+feeds = ["https://github.com/ollama/ollama/releases.atom",
+         "https://github.com/Aider-AI/aider/releases.atom"]
+allowed_hosts = ["pypi.org", "github.com"]
+model = "heavy"                          # "heavy" = [models.heavy] (judges far better than the 7B;
+                                         # falls back to the resident model if not pulled) | "" | a name
+max_items_per_run = 10                   # new findings judged per run (the rest wait for the next)
+include_prereleases = false
+feed_days = 30                           # ignore feed entries older than this
+timeout_secs = 20
+notify = true                            # tell you (and say it) when a run finds something worth a look
+db_path = "data/research.db"
+
+[improve]
+# Phase 6: self-improvement. Once a day, while nobody is talking to Leo, it tries changes to
+# itself away from the Leo you use, measures before and after with the benchmark (`leo bench`)
+# and runs the tests, then adopts, proposes or rejects each one. Candidates: package updates
+# the research agent found, chat models you have already pulled in Ollama, the settings
+# listed in [improve.explore], and (level 2) code fixes for failures Leo had.
+#   python -m leo improve     list  | run | show <id> | adopt <id> | rollback <id> | review
+# A change switches over only while Leo is stopped (under `leo supervise` it restarts when
+# idle), after a snapshot, and is undone automatically if real use gets worse during
+# probation. Leo never commits: adopted changes show as uncommitted changes.
+# Trying a package update downloads it from PyPI (through uv), so this is off until you turn it on.
+enabled = true
+level = 1                                # 0 = only propose | 1 = also adopt package updates in
+                                         # pyproject's range, and settings that measured better |
+                                         # 2 = also adopt code fixes for Leo's own failures.
+                                         # Always yours: major versions, settings outside `tunable`,
+                                         # code written from web content.
+daily_at = "11:00"
+idle_mins = 15                           # trials wait until nobody has talked to Leo this long
+max_trials_per_run = 1                   # each trial benchmarks twice and runs the tests (~10 min)
+min_release_age_days = 7                 # supply-chain guard: no release younger than this
+probation_hours = 24
+probation_min_turns = 10                 # conversations needed to judge a change in real use
+baseline_days = 3                        # real use before the change, to compare against
+restart_when_idle = true                 # under `leo supervise`: restart to switch over when idle
+discover_local_models = true             # try chat models already pulled in Ollama (no downloads)
+max_model_gb = 6.0                       # ... that fit the GPU
+tunable = ["models.ollama.model", "voice.stt.model", "voice.stt.compute_type",
+           "memory.ltm.fastembed_model", "memory.ltm.top_k", "app.persona"]
+trial_dir = "~/.leo/trials"
+keep_trials = 5
+bench_timeout_secs = 2400
+test_timeout_secs = 1800
+uv = "uv"
+notify = true
+db_path = "data/improve.db"
+
+[improve.explore]
+# Settings values for Leo to try, judged by the benchmark. A value that isn't downloaded
+# yet (a bigger Whisper model) is downloaded during its trial. For example:
+# "voice.stt.model" = ["small.en", "distil-small.en"]
+# "memory.ltm.top_k" = [3, 6]
+
+[bench]
+# `leo bench`: the measurements self-improvement judges by. `leo bench record` saves clips
+# of your voice here (speech/); other people's voices for the wake check go in others/.
+dir = "data/bench"
+own_cases = "data/evals/own_cases.jsonl"  # requests you corrected and reviewed (leo improve review)

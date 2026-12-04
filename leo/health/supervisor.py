@@ -15,6 +15,12 @@ restores the last known-good config if the config changed since. Most crash
 loops right after an edit are a bad edit. The rollback is itself snapshotted,
 so it can be undone (``leo snapshot list`` shows the ``pre-restore`` entry).
 
+Self-improvement (Phase 6): the child runs with ``LEO_SUPERVISED=1``. When it has a
+change to adopt (or undo) and is idle, it exits with ``RESTART_EXIT``; that is not a crash:
+``before_start`` makes the switch (packages and code can only be swapped while Leo is
+stopped) and the child is started again straight away. ``before_start`` also runs before
+the first start.
+
 The child's stderr is passed through to this console and its last lines are
 kept: a crash during startup (a bad config file, a missing package) happens
 before logging is set up, so this is the only record of it. When supervision
@@ -24,6 +30,7 @@ diagnosis with it) and may add a line to the final message.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import threading
@@ -31,6 +38,7 @@ import time
 from collections import deque
 from typing import Callable
 
+from ..improve.restart import RESTART_EXIT, SUPERVISED_ENV
 from ..logging_setup import get_logger
 
 log = get_logger("leo.supervisor")
@@ -69,6 +77,7 @@ def supervise(args: list[str], max_restarts: int = 5, window_secs: float = 600,
               backoff_max: float = 60, notify: Callable[[str, str], None] | None = None,
               rollback: Callable[[], str | None] | None = None,
               on_give_up: Callable[[int, str], str | None] | None = None,
+              before_start: Callable[[], None] | None = None,
               popen=subprocess.Popen, sleep=time.sleep, clock=time.monotonic) -> int:
     """Run and restart ``python -m leo <args>``. Returns the final exit code.
 
@@ -79,10 +88,16 @@ def supervise(args: list[str], max_restarts: int = 5, window_secs: float = 600,
     crashes: deque[float] = deque()
     delay = 1.0
     rolled_back: str | None = None
+    env = {**os.environ, SUPERVISED_ENV: "1"}
     while True:
+        if before_start is not None:
+            try:
+                before_start()
+            except Exception:  # noqa: BLE001 - a failed switch must not keep Leo down
+                log.exception("pre-start step failed")
         started = clock()
         log.info("supervisor starting child", extra={"cmd": cmd})
-        proc = popen(cmd, stderr=subprocess.PIPE)
+        proc = popen(cmd, stderr=subprocess.PIPE, env=env)
         stderr_tail: deque[str] = deque(maxlen=60)
         tee = None
         if getattr(proc, "stderr", None) is not None:
@@ -103,6 +118,9 @@ def supervise(args: list[str], max_restarts: int = 5, window_secs: float = 600,
         if code in _FINAL_CODES:
             log.info("child exited", extra={"code": code})
             return code
+        if code == RESTART_EXIT:
+            log.info("child asked to restart (a change is waiting to switch over)")
+            continue
 
         now = clock()
         if now - started > window_secs:  # it had been running fine: start counting afresh

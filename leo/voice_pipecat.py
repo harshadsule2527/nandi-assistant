@@ -34,8 +34,14 @@ VOICE_STYLE = (
     "Your reply will be spoken aloud by text-to-speech. Answer in one or two "
     "short sentences by default; only go longer if the user explicitly asks for "
     "detail. Do not use markdown, asterisks, bullet points, numbered lists, "
-    "headings, code blocks, or emoji. Be brief and conversational."
+    "headings, code blocks, or emoji. Be brief and conversational. If the user is "
+    "only calling you or checking that you are there (for example 'are you there', "
+    "'listen', or Hindi like 'suno' or 'kidhar ho', which speech recognition may "
+    "spell oddly), just say you're here and ask what they need."
 )
+
+# Said alone, these only call Leo ("are you there?"): it answers at once, without the model.
+CALL_REPLY = "I'm here."
 
 
 class VoiceAnnouncer:
@@ -65,6 +71,56 @@ class VoiceAnnouncer:
         except RuntimeError:  # loop already closed
             return False
         return True
+
+
+async def relay_stream(make_stream, push) -> None:
+    """Run a blocking generator (``orchestrator.handle_stream``, which waits on Ollama)
+    in a thread and ``await push(chunk)`` for each chunk on the event loop.
+
+    If the awaiting task is cancelled (the user barged in), the generator is closed
+    as soon as it yields its next chunk. That ends the model request, so the next
+    turn doesn't queue behind the rest of an answer nobody will hear, and the
+    conversation history keeps only what was produced. Errors come back as a
+    spoken apology rather than an exception.
+    """
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue()
+    sentinel = object()
+    stop = threading.Event()
+
+    def put(item) -> None:
+        try:
+            loop.call_soon_threadsafe(queue.put_nowait, item)
+        except RuntimeError:  # the event loop is gone (shutting down)
+            stop.set()
+
+    def produce() -> None:
+        stream = None
+        try:
+            stream = make_stream()
+            for chunk in stream:
+                if stop.is_set():
+                    break
+                put(chunk)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("orchestrator failed in voice turn")
+            put(f"Sorry, something went wrong. {exc}")
+        finally:
+            if stream is not None and hasattr(stream, "close"):
+                stream.close()  # ends the model request if we stopped early
+            put(sentinel)
+
+    threading.Thread(target=produce, name="leo-llm", daemon=True).start()
+    try:
+        while True:
+            chunk = await queue.get()
+            if chunk is sentinel:
+                return
+            if chunk:
+                await push(chunk)
+    except asyncio.CancelledError:
+        stop.set()
+        raise
 
 
 def _last_user_text(context) -> str:
@@ -97,6 +153,13 @@ def strip_wake_phrase(text: str, phrases: list[str]) -> str:
     return text.strip()
 
 
+def normalize_phrase(text: str) -> str:
+    """Lower case, punctuation dropped, single spaces: "Suno!" -> "suno"."""
+    import re
+
+    return " ".join(re.sub(r"[^\w\s]", " ", text.lower()).split())
+
+
 def _count_user_messages(context) -> int:
     try:
         return sum(1 for m in context.get_messages()
@@ -105,8 +168,18 @@ def _count_user_messages(context) -> int:
         return 0
 
 
-def _build_leo_llm_processor(orchestrator, session: str, wake_phrases: list[str] | None = None):
-    """A FrameProcessor that answers with Leo's orchestrator, streaming to TTS."""
+def _build_leo_llm_processor(orchestrator, session: str, wake_phrases: list[str] | None = None,
+                             call_phrases: list[str] | None = None,
+                             sleep_phrases: list[str] | None = None,
+                             on_sleep=None, sleep_reply: str = "Okay."):
+    """A FrameProcessor that answers with Leo's orchestrator, streaming to TTS.
+
+    A call phrase on its own ("are you there") gets ``CALL_REPLY`` straight away. A sleep
+    phrase on its own ("go to sleep") gets ``sleep_reply`` and calls ``on_sleep`` (only
+    when there is a wake gate to put to sleep).
+    """
+    calls = {normalize_phrase(p) for p in call_phrases or []}
+    sleeps = {normalize_phrase(p) for p in sleep_phrases or []} if on_sleep else set()
     from pipecat.frames.frames import (
         Frame,
         LLMContextFrame,
@@ -146,44 +219,65 @@ def _build_leo_llm_processor(orchestrator, session: str, wake_phrases: list[str]
             print(f"you> {raw}", flush=True)
 
             await self.push_frame(LLMFullResponseStartFrame())
-            if not text:  # just "Hey Leo"
-                await self.push_frame(LLMTextFrame("Yes?"))
+            said_alone = normalize_phrase(text)
+            quick = ("Yes?" if not text                      # just "Hey Leo"
+                     else sleep_reply if said_alone in sleeps
+                     else CALL_REPLY if said_alone in calls
+                     else None)
+            if quick is not None:
+                print(f"leo> {quick}\n", flush=True)
+                await self.push_frame(LLMTextFrame(quick))
                 await self.push_frame(LLMFullResponseEndFrame())
+                if said_alone in sleeps:
+                    log.info("going to sleep on request", extra={"session": self._session})
+                    on_sleep()
                 return
 
-            # orchestrator.handle_stream is a blocking generator (hits Ollama);
-            # run it in a thread and forward chunks to the event loop as they arrive.
-            loop = asyncio.get_running_loop()
-            queue: asyncio.Queue = asyncio.Queue()
-            sentinel = object()
+            said: list[str] = []
 
-            def produce():
-                try:
-                    for chunk in self._orch.handle_stream(
-                        text, self._session, extra_system=VOICE_STYLE
-                    ):
-                        loop.call_soon_threadsafe(queue.put_nowait, chunk)
-                except Exception as exc:  # noqa: BLE001
-                    log.exception("orchestrator failed in voice turn")
-                    loop.call_soon_threadsafe(queue.put_nowait, f"Sorry, something went wrong. {exc}")
-                finally:
-                    loop.call_soon_threadsafe(queue.put_nowait, sentinel)
+            async def speak(chunk: str) -> None:
+                said.append(chunk)
+                await self.push_frame(LLMTextFrame(chunk))
 
-            threading.Thread(target=produce, name="leo-llm", daemon=True).start()
-
-            said = []
-            while True:
-                chunk = await queue.get()
-                if chunk is sentinel:
-                    break
-                if chunk:
-                    said.append(chunk)
-                    await self.push_frame(LLMTextFrame(chunk))
-
+            try:
+                await relay_stream(
+                    lambda: self._orch.handle_stream(text, self._session, extra_system=VOICE_STYLE),
+                    speak)
+            except asyncio.CancelledError:
+                # Barge-in: Pipecat cancels this task when you start talking over Leo.
+                # relay_stream has already told the model to stop.
+                log.info("voice turn interrupted", extra={"session": self._session})
+                print(f"leo> {''.join(said).strip()} [interrupted]\n", flush=True)
+                raise
             print(f"leo> {''.join(said).strip()}\n", flush=True)
             await self.push_frame(LLMFullResponseEndFrame())
 
     return LeoLLMProcessor()
+
+
+def setup_echo_cancellation(config):
+    """The echo canceller for this run (at the sound card rate, for
+    ``EchoCancellingAudioTransport``), or None (then the half-duplex mic mute is used).
+
+    ``[voice] echo_cancellation``: "auto" uses it when the library is installed, "on"
+    requires it, "off" never uses it.
+    """
+    from .voice.echo import DEVICE_RATE, EchoCanceller, echo_cancellation_available
+
+    mode = str(config.get("voice", "echo_cancellation", default="auto")).lower()
+    if mode in ("off", "false", "no"):
+        return None
+    if not echo_cancellation_available():
+        msg = ('echo cancellation needs the livekit and sounddevice packages '
+               '(pip install -e ".[pipecat]")')
+        if mode in ("on", "true", "yes"):
+            raise RuntimeError(msg)
+        log.info("%s; muting the mic while Leo speaks instead", msg)
+        return None
+    return EchoCanceller(
+        rate=DEVICE_RATE,
+        noise_suppression=bool(config.get("voice", "noise_suppression", default=True)),
+    )
 
 
 def _build_half_duplex_gate(tail_secs: float = 0.5):
@@ -195,8 +289,8 @@ def _build_half_duplex_gate(tail_secs: float = 0.5):
     half-duplex; ``tail_secs`` keeps it muted a little longer for the room echo
     and audio still in the output buffer. The output transport pushes
     BotStarted/StoppedSpeaking frames upstream, so this gate (placed right after
-    the mic) sees them. Trade-off: no barge-in on speakers — use headphones and
-    set [voice] half_duplex=false for full duplex.
+    the mic) sees them. Trade-off: no barge-in on speakers. Used only when echo
+    cancellation isn't available or is turned off (see ``setup_echo_cancellation``).
     """
     import time
 
@@ -267,13 +361,30 @@ async def _run(config, announcer: VoiceAnnouncer | None = None) -> None:
     except Exception as exc:  # noqa: BLE001
         log.debug("model warmup failed: %s", exc)
 
-    transport = LocalAudioTransport(
-        LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True)
-    )
+    echo = setup_echo_cancellation(config)
+    if echo is not None:
+        # Mic and speakers driven together so Leo's voice is removed in step with playback.
+        from .voice.aec_transport import EchoCancellingAudioTransport
+        transport = EchoCancellingAudioTransport(
+            echo, fixed_delay_ms=int(config.get("voice", "echo_delay_ms", default=0)))
+    else:
+        transport = LocalAudioTransport(
+            LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True))
 
     wake_phrases = [str(p) for p in config.get("voice", "wake_phrases", default=[]) or []]
+    # Wake on your voice (any words) once you've enrolled; needs a wake gate to open.
+    from .voice.speaker import setup_voice_wake
+    verifier, voice_threshold = setup_voice_wake(config) if wake_phrases else (None, 0.0)
+    wake = None
+    if wake_phrases:
+        from .voice.voice_wake import VoiceWakeStrategy
+        wake = VoiceWakeStrategy(
+            phrases=wake_phrases,
+            timeout=float(config.get("voice", "wake_timeout_secs", default=30)),
+            voice=verifier is not None,
+        )
 
-    stt = WhisperSTTService(
+    stt_args = dict(
         device="cpu",
         compute_type=config.get("voice", "stt", "compute_type", default="int8"),
         settings=WhisperSTTService.Settings(
@@ -282,6 +393,12 @@ async def _run(config, announcer: VoiceAnnouncer | None = None) -> None:
             hotwords=str(config.get("voice", "stt", "hotwords", default="Leo")) or None,
         ),
     )
+    if verifier is not None:
+        from .voice.voice_wake import OwnerVoiceWhisperSTT
+        stt = OwnerVoiceWhisperSTT(verifier=verifier, threshold=voice_threshold,
+                                   wanted=lambda: wake.listening_for_voice, **stt_args)
+    else:
+        stt = WhisperSTTService(**stt_args)
 
     voice_path = config.get("voice", "tts", "voice_path", default="")
     if voice_path:
@@ -292,10 +409,15 @@ async def _run(config, announcer: VoiceAnnouncer | None = None) -> None:
     tts = PiperTTSService(download_dir=Path(download_dir),
                           settings=PiperTTSService.Settings(voice=voice_id))
 
-    leo_llm = _build_leo_llm_processor(orchestrator, session, wake_phrases)
+    wake_name = wake_phrases[0].title() if wake_phrases else ""
+    leo_llm = _build_leo_llm_processor(
+        orchestrator, session, wake_phrases,
+        call_phrases=[str(p) for p in config.get("voice", "call_phrases", default=[]) or []],
+        sleep_phrases=[str(p) for p in config.get("voice", "sleep_phrases", default=[]) or []],
+        on_sleep=wake.sleep if wake is not None else None,
+        sleep_reply=f'Okay. Say "{wake_name}" when you need me.')
 
     from pipecat.audio.vad.vad_analyzer import VADParams
-    from pipecat.turns.user_start import WakePhraseUserTurnStartStrategy
     from pipecat.turns.user_turn_strategies import (
         UserTurnStrategies,
         default_user_turn_start_strategies,
@@ -307,27 +429,25 @@ async def _run(config, announcer: VoiceAnnouncer | None = None) -> None:
         stop_secs=float(config.get("voice", "vad_stop_secs", default=0.6)),
     ))
 
-    # Wake phrase gate: ignore speech (TV, other people) until "Hey Leo", then
-    # stay awake for follow-ups until wake_timeout_secs of inactivity.
+    # Wake gate: ignore speech (TV, other people) until "Hey Leo" or, once enrolled, until
+    # you talk to Leo in any words; then stay awake for follow-ups until
+    # wake_timeout_secs of inactivity.
     start_strategies = default_user_turn_start_strategies()
-    if wake_phrases:
-        wake = WakePhraseUserTurnStartStrategy(
-            phrases=wake_phrases,
-            timeout=float(config.get("voice", "wake_timeout_secs", default=30)),
-        )
-        wake_name = wake_phrases[0].title()
-
+    if wake is not None:
         # Say in the terminal when Leo starts and stops listening, so silence
         # after the window closes doesn't look like a hang.
         @wake.event_handler("on_wake_phrase_detected")
         async def _on_wake(_strategy, phrase):
-            log.info("wake phrase heard", extra={"phrase": phrase})
+            log.info("woke up", extra={"by": phrase})
             print("[listening]", flush=True)
 
         @wake.event_handler("on_wake_phrase_timeout")
-        async def _on_sleep(_strategy):
+        async def _on_sleep(strategy):
             log.info("wake window closed")
-            print(f'[asleep - say "{wake_name}" to wake me]', flush=True)
+            if strategy.listening_for_voice:
+                print(f'[asleep - just talk to me, or say "{wake_name}"]', flush=True)
+            else:
+                print(f'[asleep - say "{wake_name}" to wake me]', flush=True)
 
         start_strategies = [wake, *start_strategies]
 
@@ -341,8 +461,12 @@ async def _run(config, announcer: VoiceAnnouncer | None = None) -> None:
     )
 
     stages = [transport.input()]
-    if config.get("voice", "half_duplex", default=True):
-        # mute mic while Leo speaks (echo fix)
+    if echo is not None:
+        print("[echo cancellation on: you can talk over Leo to interrupt it]", flush=True)
+    elif config.get("voice", "half_duplex", default=True):
+        # No echo cancellation: mute the mic while Leo speaks so it can't hear itself.
+        print("[mic muted while Leo speaks (no echo cancellation); use headphones to interrupt]",
+              flush=True)
         stages.append(_build_half_duplex_gate(
             float(config.get("voice", "half_duplex_tail_secs", default=0.5))))
     stages += [stt, user_aggregator, leo_llm, tts, transport.output(), assistant_aggregator]
@@ -359,8 +483,11 @@ async def _run(config, announcer: VoiceAnnouncer | None = None) -> None:
         conversation_id=session,
     )
 
-    if wake_phrases:
-        print(f'Leo (Pipecat) ready. Say "{wake_phrases[0].title()}" to start; it stays awake for '
+    if verifier is not None:
+        print(f'Leo (Pipecat) ready. Just talk to me (I know your voice), or say "{wake_name}"; '
+              'I stay awake for follow-ups. "Go to sleep" pauses that. Ctrl+C to stop.')
+    elif wake_phrases:
+        print(f'Leo (Pipecat) ready. Say "{wake_name}" to start; it stays awake for '
               'follow-ups. Ctrl+C to stop.')
     else:
         print('Leo (Pipecat) ready. Just start talking. Ctrl+C to stop.')

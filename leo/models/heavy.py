@@ -53,6 +53,23 @@ def parse_keep_alive(value) -> float | None:
     return total
 
 
+def resolve_model_choice(config, choice) -> tuple[str, str | None]:
+    """A background job's ``model`` setting -> (Ollama model, keep_alive).
+
+    "heavy" is the [models.heavy] model with its keep_alive when that path is on, else the
+    resident model; "" is the resident model; anything else is that model's name. An empty
+    model name means "the backend's own model"; a keep_alive means re-warm the resident
+    model afterwards.
+    """
+    choice = str(choice or "")
+    if choice != "heavy":
+        return choice, None
+    h = config.get("models", "heavy", default={}) or {}
+    if h.get("enabled", True) and h.get("model"):
+        return str(h["model"]), h.get("keep_alive", "2m")
+    return "", None
+
+
 class HeavyModel:
     def __init__(self, backend, model: str, keep_alive: str = "2m", num_ctx: int = 8192,
                  num_predict: int = 1500, timer_factory: Callable = threading.Timer):

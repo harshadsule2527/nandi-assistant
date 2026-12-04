@@ -22,7 +22,6 @@ Nothing is sent off the machine: a diagnosis uses a local backend only.
 
 from __future__ import annotations
 
-import json
 import re
 import time
 from dataclasses import dataclass, field
@@ -30,6 +29,7 @@ from pathlib import Path
 from typing import Callable
 
 from ..logging_setup import get_logger
+from ..models.base import parse_json_answer
 from ..observability import span
 from . import evidence as evidence_mod
 from .evidence import Evidence
@@ -203,23 +203,6 @@ def _from_findings(trigger: str, findings: list[_Finding], ev: Evidence) -> Diag
 # -- model ---------------------------------------------------------------------------
 
 
-def _parse(text: str) -> dict | None:
-    text = text.strip()
-    if text.startswith("```"):
-        text = text.strip("`").removeprefix("json").strip()
-    try:
-        data = json.loads(text)
-    except ValueError:
-        start, end = text.find("{"), text.rfind("}")
-        if start < 0 or end <= start:
-            return None
-        try:
-            data = json.loads(text[start:end + 1])
-        except ValueError:
-            return None
-    return data if isinstance(data, dict) and data.get("summary") else None
-
-
 class Diagnoser:
     def __init__(self, *, log_dir, code_root, store=None, snapshots=None,
                  backend_factory: Callable[[], object] | None = None, model: str = "",
@@ -247,13 +230,10 @@ class Diagnoser:
             from ..models import build_backend
             return build_backend(config)
 
-        model, keep_alive = str(d("model", "heavy") or ""), None
-        if model == "heavy":  # the [models.heavy] model when it's on, else the resident one
-            h = config.get("models", "heavy", default={}) or {}
-            if h.get("enabled", True) and h.get("model"):
-                model, keep_alive = str(h["model"]), h.get("keep_alive", "2m")
-            else:
-                model = ""
+        from ..models.heavy import resolve_model_choice
+
+        # "heavy" = the [models.heavy] model when it's on, else the resident one.
+        model, keep_alive = resolve_model_choice(config, d("model", "heavy"))
         return cls(log_dir=config.resolve_path(config.get("logging", "dir", default="logs")),
                    code_root=Path(__file__).resolve().parents[2], store=store, snapshots=snapshots,
                    backend_factory=backend if d("use_model", True) else None,
@@ -348,7 +328,7 @@ class Diagnoser:
         finally:
             if model and self.keep_alive:
                 self._rewarm_resident(backend, model)
-        data = _parse(text)
+        data = parse_json_answer(text, "summary")
         if data is None:
             log.warning("diagnosis model returned unusable output", extra={"output": text[:500]})
             return None

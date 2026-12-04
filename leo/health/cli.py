@@ -266,10 +266,7 @@ def _fix_task(d) -> str:
 
 def diagnose_fix(config, diag_id: int, yes: bool = False) -> int:
     """Hand a proposed code change to the coding agent, after you approve it."""
-    from pathlib import Path
-
-    from ..audit import AuditLog
-    from ..tools import build_coding_agent, load_permissions
+    from ..tools.self_fix import run_self_fix
 
     store = _diag_store(config)
     d = store.get_diagnosis(diag_id)
@@ -284,54 +281,10 @@ def diagnose_fix(config, diag_id: int, yes: bool = False) -> int:
         print(f"Diagnosis #{diag_id} already has a fix: {d.status} {d.fix_ref or ''}".strip())
         return 1
 
-    perms = load_permissions(config)
-    code_root = Path(__file__).resolve().parents[2]
-    repo = next((name for name, cfg in perms.coding_repos().items()
-                 if Path(cfg["path"]).resolve() == code_root), None)
-    if repo is None:
-        print(f"Leo's own repo ({code_root}) isn't under [coding.repos] in config/permissions.toml, "
-              "so the coding agent may not change it. Add it there to allow fixes.")
-        return 1
-
-    tool = build_coding_agent(config, perms, background=False)
-    task = _fix_task(d)
-    args = {"op": "run", "spoken": repo, "repo": repo, "task": task}
-    invalid = tool.validate(args)
-    if invalid is not None:
-        print(invalid.message)
-        return 1
-
-    print(f"The coding agent ({tool.model}) would get this task, in repo '{repo}':\n")
-    print("    " + task.replace("\n", "\n    "))
-    print("\nIt works on a new branch in its own worktree. Nothing is merged or pushed; "
-          "you review the branch and merge it yourself.")
-    if not yes:
-        if not sys.stdin.isatty():
-            print("Not starting: confirm with --yes when running non-interactively.")
-            return 1
-        if input("Type yes to start the coding job: ").strip().lower() != "yes":
-            print("Cancelled.")
-            return 1
-
-    audit = AuditLog(config.resolve_path(config.get("memory", "db_path", default="data/leo.db")))
-    audit_args = {"diagnosis": diag_id, "repo": repo}
-    store.set_diagnosis_status(diag_id, "fix_started")
-    print("Coding job running (this can take a while)...", flush=True)
-    try:
-        try:
-            result = tool.run(args)
-        except Exception as exc:  # noqa: BLE001
-            audit.record("diagnose", tool.name, "code_change", audit_args, "error", False, str(exc))
-            store.set_diagnosis_status(diag_id, "fix_failed")
-            print(f"The coding job failed: {exc}")
-            return 1
-        branch = (result.data or {}).get("branch")
-        made_changes = (result.ok and "made no changes" not in result.message
-                        and "crashed" not in result.message)
-        store.set_diagnosis_status(diag_id, "fix_done" if made_changes else "fix_failed", branch)
-        audit.record("diagnose", tool.name, "code_change", audit_args, "ran", made_changes,
-                     result.message)
-    finally:
-        audit.close()
+    result = run_self_fix(config, _fix_task(d), source="diagnose", audit_args={"diagnosis": diag_id},
+                          yes=yes, on_start=lambda: store.set_diagnosis_status(diag_id, "fix_started"))
+    if result.started:
+        store.set_diagnosis_status(diag_id, "fix_done" if result.made_changes else "fix_failed",
+                                   result.branch)
     print(result.message)
-    return 0 if made_changes else 1
+    return 0 if result.made_changes else 1

@@ -10,12 +10,18 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
-# Voice, current engine: Pipecat pipeline (Whisper STT, Silero VAD, Piper TTS, local audio).
+# Voice, current engine: Pipecat pipeline (Whisper STT, Silero VAD, Piper TTS, local audio),
+# plus WebRTC echo cancellation (from livekit, driven by sounddevice's sound card
+# callbacks) so you can interrupt Leo on speakers, and speaker recognition (sherpa-onnx)
+# so your voice alone wakes Leo.
 pipecat = [
     "pipecat-ai>=1.13",
     "pyaudio",
     "faster-whisper",
     "piper-tts",
+    "livekit>=1.0,<2",
+    "sounddevice>=0.4.6",
+    "sherpa-onnx>=1.10",
 ]
 # Voice, legacy hand-rolled loop.
 voice = [
@@ -54,6 +60,21 @@ ops = [
 mcp = [
     "mcp>=1.10,<2",
 ]
+# Research agent (Phase 4): release feeds and version comparison. It is off until you
+# turn it on ([research] enabled), being the only part of Leo that goes online.
+research = [
+    "feedparser>=6",
+    "packaging>=23",
+]
+# Self-improvement (Phase 6): speech-to-text accuracy scoring for the benchmark, editing
+# config/leo.local.toml without losing your comments, and the locks that keep a switchover
+# from swapping packages under a running Leo.
+improve = [
+    "jiwer>=3",
+    "tomlkit>=0.12",
+    "filelock>=3.12",
+    "packaging>=23",
+]
 # Opt-in cloud heavy-reasoning path (off by default).
 cloud = [
     "anthropic",
@@ -62,7 +83,7 @@ dev = [
     "pytest",
 ]
 all = [
-    "leo-assistant[pipecat,memory,reminders,control,ops,mcp,dev]",
+    "leo-assistant[pipecat,memory,reminders,control,ops,mcp,research,improve,dev]",
 ]
 
 [project.scripts]

@@ -59,3 +59,24 @@ class ModelBackend(ABC):
     def complete(self, messages: list[Message], **opts) -> str:
         """Convenience: collect the full streamed response into one string."""
         return "".join(self.generate(messages, **opts))
+
+
+def parse_json_answer(text: str, required: str) -> dict | None:
+    """A model's JSON object answer (tolerating code fences or text around it), or None
+    when there is none or it lacks the ``required`` field."""
+    import json
+
+    text = (text or "").strip()
+    if text.startswith("```"):
+        text = text.strip("`").removeprefix("json").strip()
+    try:
+        data = json.loads(text)
+    except ValueError:
+        start, end = text.find("{"), text.rfind("}")
+        if start < 0 or end <= start:
+            return None
+        try:
+            data = json.loads(text[start:end + 1])
+        except ValueError:
+            return None
+    return data if isinstance(data, dict) and data.get(required) else None

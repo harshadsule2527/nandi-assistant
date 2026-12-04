@@ -6,7 +6,9 @@ Starts one background scheduler that runs:
 * the health checks, every ``[health] interval_secs`` and at each ``[health] cron`` time,
   each healthy run followed by a known-good snapshot when one is due, and each newly
   failing check followed by a diagnosis (one notification with the cause and the fix);
-* telemetry cleanup, daily (keeps ``[observability] retention_days`` of spans).
+* telemetry cleanup, daily (keeps ``[observability] retention_days`` of spans);
+* the research agent (Phase 4) and the self-improvement cycle and probation watch
+  (Phase 6), when turned on.
 """
 
 from __future__ import annotations
@@ -173,6 +175,16 @@ def start_self_healing(config, notifier=None) -> SelfHealing:
             prune = lambda: store.prune(span_days=keep, health_days=max(keep, 30))  # noqa: E731
             sched.cron("telemetry-prune", "17 3 * * *", prune)
             sched.once("telemetry-prune-startup", 60, prune)
+        from ..research.agent import research_enabled, schedule_research
+        if research_enabled(config):
+            # Phase 4: the one component allowed online, and only when turned on.
+            schedule_research(config, sched,
+                              _notify if config.get("research", "notify", default=True) else None)
+        from ..improve.cycle import schedule_improve
+        # Phase 6: the daily try-prove-adopt cycle (when on) and the probation watch (always:
+        # an adopted change is watched, and undone if it made Leo worse, even if you turn
+        # self-improvement off afterwards).
+        schedule_improve(config, sched, _notify if config.get("improve", "notify", default=True) else None)
         sched.start()
         healing.scheduler = sched
         log.info("self-healing started", extra={"jobs": sched.job_names(),
