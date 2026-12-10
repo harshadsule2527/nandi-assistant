@@ -335,7 +335,6 @@ async def _run(config, announcer: VoiceAnnouncer | None = None) -> None:
         LLMUserAggregatorParams,
     )
     from pipecat.services.piper.tts import PiperTTSService
-    from pipecat.services.whisper.stt import WhisperSTTService
     from pipecat.transports.local.audio import LocalAudioTransport, LocalAudioTransportParams
 
     try:
@@ -384,21 +383,12 @@ async def _run(config, announcer: VoiceAnnouncer | None = None) -> None:
             voice=verifier is not None,
         )
 
-    stt_args = dict(
-        device="cpu",
-        compute_type=config.get("voice", "stt", "compute_type", default="int8"),
-        settings=WhisperSTTService.Settings(
-            model=config.get("voice", "stt", "model", default="base.en"),
-            # Bias toward words Whisper otherwise mishears ("Leo" -> "Alice", "Lia"...).
-            hotwords=str(config.get("voice", "stt", "hotwords", default="Leo")) or None,
-        ),
-    )
-    if verifier is not None:
-        from .voice.voice_wake import OwnerVoiceWhisperSTT
-        stt = OwnerVoiceWhisperSTT(verifier=verifier, threshold=voice_threshold,
-                                   wanted=lambda: wake.listening_for_voice, **stt_args)
-    else:
-        stt = WhisperSTTService(**stt_args)
+    # Speech-to-text: [voice.stt] engine (Parakeet by default; see voice/asr.py). While Leo
+    # is asleep it also checks whether the speech is your voice, to wake on it.
+    from .voice.stt_pipecat import OwnerCheck, build_stt
+    owner = (OwnerCheck(verifier, voice_threshold, wanted=lambda: wake.listening_for_voice)
+             if verifier is not None else None)
+    stt = build_stt(config, owner=owner)
 
     voice_path = config.get("voice", "tts", "voice_path", default="")
     if voice_path:
@@ -418,21 +408,28 @@ async def _run(config, announcer: VoiceAnnouncer | None = None) -> None:
         sleep_reply=f'Okay. Say "{wake_name}" when you need me.')
 
     from pipecat.audio.vad.vad_analyzer import VADParams
-    from pipecat.turns.user_turn_strategies import (
-        UserTurnStrategies,
-        default_user_turn_start_strategies,
-    )
+    from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
-    # Wait longer after speech stops before ending the turn, so natural pauses
-    # don't chop a sentence into fragments (default stop_secs is only 0.2s).
+    from .voice.barge_in import BargeInStartStrategy
+
+    # Silence before voice detection calls your speech finished. Pipecat's Smart Turn model
+    # (its default end-of-turn check) then decides whether the sentence is complete, and
+    # waits up to 3 s more if it isn't, so this needn't cover mid-sentence pauses. Whisper
+    # transcribes each piece of speech separately, though, so shorter means more and
+    # smaller pieces, each slower and less accurate; see [voice] vad_stop_secs.
     vad = SileroVADAnalyzer(params=VADParams(
-        stop_secs=float(config.get("voice", "vad_stop_secs", default=0.6)),
+        stop_secs=float(config.get("voice", "vad_stop_secs", default=0.4)),
     ))
 
     # Wake gate: ignore speech (TV, other people) until "Hey Leo" or, once enrolled, until
     # you talk to Leo in any words; then stay awake for follow-ups until
     # wake_timeout_secs of inactivity.
-    start_strategies = default_user_turn_start_strategies()
+    # Your turn starts as soon as you speak, but while Leo is talking only real words
+    # interrupt it (not a cough, an "mm" or the TV).
+    start_strategies = [BargeInStartStrategy(
+        min_words=int(config.get("voice", "interrupt_min_words", default=2)),
+        phrases=[str(p) for p in config.get("voice", "interrupt_phrases", default=[]) or []],
+    )]
     if wake is not None:
         # Say in the terminal when Leo starts and stops listening, so silence
         # after the window closes doesn't look like a hang.

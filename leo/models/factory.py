@@ -25,6 +25,7 @@ def _make(name: str, config) -> ModelBackend:
             num_predict=o.get("num_predict", 0),
             think=o.get("think", None),
             num_ctx=int(o.get("num_ctx", 0) or 0),
+            num_gpu=int(o.get("num_gpu", 0) or 0),
         )
     if name == "mock":
         return MockBackend()

@@ -22,7 +22,8 @@ def _real_engines(config):
     wake_threshold = float(config.get("voice", "wake_threshold", default=0.5))
 
     from .wakeword_oww import OpenWakeWordDetector
-    from .stt_whisper import WhisperListener
+    from .asr import ASRConfig
+    from .stt_listener import RecognizerListener
     from .tts_piper import PiperTTS
 
     rec = config.get("voice", "record", default={})
@@ -33,12 +34,7 @@ def _real_engines(config):
         rms_threshold=float(rec.get("rms_threshold", 500)),
     )
     wake = OpenWakeWordDetector(model_name=wake_name, threshold=wake_threshold, sample_rate=sr)
-    listener = WhisperListener(
-        recorder,
-        model_size=config.get("voice", "stt", "model", default="base.en"),
-        compute_type=config.get("voice", "stt", "compute_type", default="int8"),
-        language=config.get("voice", "stt", "language", default="en"),
-    )
+    listener = RecognizerListener(recorder, ASRConfig.from_config(config))
     tts = PiperTTS(voice_path=config.get("voice", "tts", "voice_path", default=""))
     return wake, listener, tts
 

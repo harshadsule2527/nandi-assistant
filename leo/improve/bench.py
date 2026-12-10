@@ -211,7 +211,7 @@ def _backend(config):
                          model=o.get("model", "qwen2.5:7b-instruct"),
                          keep_alive=o.get("keep_alive", "30m"), temperature=0.0,
                          num_predict=int(o.get("num_predict", 0) or 0), think=o.get("think", None),
-                         num_ctx=int(o.get("num_ctx", 0) or 0))
+                         num_ctx=int(o.get("num_ctx", 0) or 0), num_gpu=int(o.get("num_gpu", 0) or 0))
 
 
 def _close_orchestrator(orch) -> None:
@@ -312,11 +312,31 @@ def other_clips(directory: Path) -> list[Path]:
     return sorted(p for p in directory.iterdir() if p.suffix.lower() in AUDIO_EXT)
 
 
-def _load_audio(path: Path):
-    """16 kHz mono float32 (faster-whisper's decoder reads any common format)."""
-    from faster_whisper import decode_audio
+def _load_audio(path: Path, rate: int = 16000):
+    """16 kHz mono float32. libsndfile (soundfile) reads WAV, FLAC, OGG and MP3; PyAV
+    (FFmpeg) reads the rest (M4A, WebM). Not faster-whisper's ``decode_audio``: it
+    passes PyAV an option that PyAV 19 removed, so every clip failed to load."""
+    import numpy as np
+    import soundfile as sf
+    import soxr
 
-    return decode_audio(str(path), sampling_rate=16000)
+    try:
+        audio, source_rate = sf.read(str(path), dtype="float32", always_2d=True)
+        audio = audio.mean(axis=1)
+    except sf.LibsndfileError:
+        import av
+
+        resampler = av.AudioResampler(format="flt", layout="mono", rate=rate)
+        chunks = []
+        with av.open(str(path)) as container:
+            for frame in container.decode(audio=0):
+                chunks += [f.to_ndarray().reshape(-1) for f in resampler.resample(frame)]
+            chunks += [f.to_ndarray().reshape(-1) for f in resampler.resample(None)]
+        audio = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
+        source_rate = rate
+    if source_rate != rate:
+        audio = soxr.resample(audio, source_rate, rate)
+    return np.ascontiguousarray(audio, dtype=np.float32)
 
 
 def _normalize_text(text: str) -> str:
@@ -325,32 +345,31 @@ def _normalize_text(text: str) -> str:
 
 
 def run_stt(config, result: BenchResult) -> None:
+    """Word errors and speed of the speech recogniser ``[voice.stt]`` configures (the same
+    code the voice pipeline runs, see ``voice/asr.py``), on your recorded clips."""
     clips = speech_clips(bench_dir(config) / "speech")
     if not clips:
         result.skipped["stt"] = "no recorded clips yet (record some with: leo bench record)"
         return
     try:
         import jiwer
-        from faster_whisper import WhisperModel
+
+        from ..voice.asr import ASRConfig, make_recognizer
+        cfg = ASRConfig.from_config(config)
+        recognizer = make_recognizer(cfg)
     except ImportError as exc:
         result.skipped["stt"] = f"missing package: {exc.name}"
         return
-    stt = lambda key, default: config.get("voice", "stt", key, default=default)  # noqa: E731
-    model_name = str(stt("model", "base.en"))
-    model = WhisperModel(model_name, device="cpu", compute_type=str(stt("compute_type", "int8")))
-    language = str(stt("language", "en")) or None
-    hotwords = str(stt("hotwords", "Leo")) or None
     refs, hyps, audio_secs, spent = [], [], 0.0, 0.0
     for path, ref in clips:
         audio = _load_audio(path)
         start = time.perf_counter()
-        segments, _ = model.transcribe(audio, language=language, hotwords=hotwords)
-        text = "".join(s.text for s in segments)
+        text = recognizer.transcribe(audio)
         spent += time.perf_counter() - start
         audio_secs += len(audio) / 16000
         refs.append(_normalize_text(ref))
         hyps.append(_normalize_text(text))
-    result.info["stt_model"] = model_name
+    result.info["stt_model"] = cfg.model if cfg.engine == "whisper" else f"{cfg.engine}:{Path(cfg.model).name}"
     result.metrics["stt.wer"] = round(float(jiwer.wer(refs, hyps)), 4)
     result.metrics["stt.ms_per_s"] = round(1000 * spent / max(audio_secs, 1e-6), 1)
     result.samples["stt.wer"] = result.samples["stt.ms_per_s"] = len(clips)

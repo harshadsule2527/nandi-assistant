@@ -307,3 +307,50 @@ def test_resident_model_context_is_sent_with_every_request():
     assert b._payload([], {})["options"]["num_ctx"] == 8192
     assert b._payload([], {"num_ctx": 16384})["options"]["num_ctx"] == 16384   # the heavy model's own
     assert "num_ctx" not in OllamaBackend(host="http://127.0.0.1:1", model="m")._payload([], {})["options"]
+
+
+def test_whole_model_on_the_gpu_only_for_the_resident_model():
+    from leo.models.ollama_backend import OllamaBackend
+    b = OllamaBackend(host="http://127.0.0.1:1", model="qwen2.5:7b-instruct", num_gpu=99)
+    assert b._payload([], {})["options"]["num_gpu"] == 99
+    # The heavy model (30B) can't fit a small GPU: Ollama decides for it.
+    assert "num_gpu" not in b._payload([], {"model": "qwen3-coder:30b"})["options"]
+
+
+def test_out_of_gpu_memory_falls_back_to_ollamas_split_for_the_session():
+    from leo.models.base import Message
+    from leo.models.ollama_backend import OllamaBackend
+    b = OllamaBackend(host="http://127.0.0.1:1", model="qwen2.5:7b-instruct", num_gpu=99)
+    sent = []
+
+    def fake(payload):
+        sent.append(dict(payload["options"]))
+        if "num_gpu" in payload["options"]:
+            raise RuntimeError("Ollama returned 500: llama runner process has terminated: "
+                               "cudaMalloc failed: out of memory")
+        yield "hello"
+
+    b._stream_once = fake
+    assert "".join(b.generate([Message("user", "hi")])) == "hello"
+    assert [("num_gpu" in o) for o in sent] == [True, False]
+    assert b.num_gpu == 0
+    assert "".join(b.generate([Message("user", "hi")])) == "hello"
+    assert "num_gpu" not in sent[-1]            # not forced again this session
+
+
+def test_other_errors_are_not_retried():
+    import pytest
+    from leo.models.base import Message
+    from leo.models.ollama_backend import OllamaBackend
+    b = OllamaBackend(host="http://127.0.0.1:1", model="qwen2.5:7b-instruct", num_gpu=99)
+    calls = []
+
+    def fake(payload):
+        calls.append(1)
+        raise RuntimeError("Ollama returned 400: model does not support tools")
+        yield  # pragma: no cover
+
+    b._stream_once = fake
+    with pytest.raises(RuntimeError, match="400"):
+        list(b.generate([Message("user", "hi")]))
+    assert calls == [1] and b.num_gpu == 99

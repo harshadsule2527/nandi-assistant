@@ -35,6 +35,7 @@ temperature = 0.7
 keep_alive = "30m"
 num_predict = 220
 num_ctx = 8192
+num_gpu = 99
 start_if_down = true
 start_wait_secs = 60
 retry_secs = 10
@@ -84,11 +85,13 @@ echo_delay_ms = 0
 noise_suppression = true
 half_duplex = true
 half_duplex_tail_secs = 0.5
-vad_stop_secs = 0.6
+vad_stop_secs = 0.4
+interrupt_min_words = 2
+interrupt_phrases = ["stop", "wait", "leo", "cancel", "enough", "quiet", "ruko", "bas", "chup"]
 wake_phrases = ["hey leo", "hi leo", "ok leo", "okay leo", "hello leo", "leo"]
 wake_timeout_secs = 30
 voice_wake = "auto"
-voice_wake_threshold = 0.5
+voice_wake_threshold = 0.68
 voice_profile = "data/voice_profile.json"
 call_phrases = ["are you there", "you there", "listen", "hello", "wake up", "suno", "suniye", "kidhar ho", "kahan ho", "uth jao", "utho"]
 sleep_phrases = ["go to sleep", "stop listening", "sleep", "so jao"]
@@ -99,10 +102,14 @@ max_ms = 15000
 rms_threshold = 500
 
 [voice.stt]
-model = "base.en"
+engine = "sherpa-offline"
+model = "models/asr/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
+threads = 4
 hotwords = "Leo"
+hotwords_score = 2.0
 compute_type = "int8"
 language = "en"
+tail_secs = 0.6
 
 [voice.tts]
 voice_path = ""

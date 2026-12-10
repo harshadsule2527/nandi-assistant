@@ -30,6 +30,11 @@ num_ctx = 8192                           # context window (tokens). The tool lis
                                          # Ollama's default 4096 overflowed once a web search and a page
                                          # were added (it then drops the oldest messages, even your
                                          # question). 8192 measured the same speed here, ~70 MB more GPU.
+num_gpu = 99                             # layers of the model on the GPU: 99 = all, 0 = Ollama decides.
+                                         # Ollama's own estimate left 5 of 29 layers on the CPU here
+                                         # (26 tokens/s); all on the GPU writes 58 tokens/s and still
+                                         # leaves ~1.2 GB free. If it ever doesn't fit (a game holding
+                                         # GPU memory), Leo goes back to Ollama's split by itself.
 
 [models.heavy]
 # A bigger LOCAL model for turns where you ask Leo to take its time: start (or end) a request
@@ -103,7 +108,14 @@ noise_suppression = true                 # also clean background noise from the 
 # can't hear itself (no interrupting on speakers). false = full duplex, for headphones only.
 half_duplex = true
 half_duplex_tail_secs = 0.5              # keep the mic muted this long after Leo stops (room echo)
-vad_stop_secs = 0.6                      # Pipecat: silence after speech before ending your turn (higher = fewer cut-offs)
+vad_stop_secs = 0.4                      # Pipecat: silence before your speech counts as finished. Smart Turn (a
+                                         # small model) then judges whether the sentence is complete and waits up
+                                         # to 3 s more if not, so this needn't cover pauses. Lower = Leo replies
+                                         # sooner, but Whisper transcribes each piece separately: more, smaller
+                                         # pieces are slower and less accurate. 0.2 suits a streaming recogniser.
+# Pipecat: while Leo is talking, only words interrupt it (not a cough, an "mm" or the TV):
+interrupt_min_words = 2                  # at least this many words...
+interrupt_phrases = ["stop", "wait", "leo", "cancel", "enough", "quiet", "ruko", "bas", "chup"]  # ...or one of these alone
 # Pipecat: Leo only responds after hearing one of these, then stays awake for
 # wake_timeout_secs after each exchange. Empty list = respond to all speech.
 wake_phrases = ["hey leo", "hi leo", "ok leo", "okay leo", "hello leo", "leo"]
@@ -112,7 +124,10 @@ wake_timeout_secs = 30                   # the terminal shows [listening] / [asl
 # no wake phrase needed. Teach Leo your voice once: python -m leo voice-enroll (then
 # --check to test). Other voices (TV, other people) still need a wake phrase.
 voice_wake = "auto"                      # auto = on once you've enrolled | on | off
-voice_wake_threshold = 0.5               # how closely it must sound like you (0..1); raise if others wake it
+voice_wake_threshold = 0.68              # how closely it must sound like you (0..1); raise if others wake it.
+                                         # Measured here: you scored 0.71-0.88 when clearly heard, while the TV
+                                         # and other background speech got through at 0.50-0.65 under 0.5.
+                                         # Check yours: python -m leo voice-enroll --check (or leo bench, wake)
 voice_profile = "data/voice_profile.json"
 # Said on their own, these get an instant "I'm here." instead of a model reply.
 call_phrases = ["are you there", "you there", "listen", "hello", "wake up", "suno", "suniye",
@@ -129,14 +144,28 @@ max_ms = 15000          # hard cap on a single utterance
 rms_threshold = 500     # loudness treated as speech (lower if soft speech is missed)
 
 [voice.stt]
-# faster-whisper model: tiny.en | base.en | small.en | distil-small.en | medium.en.
-# Bigger = fewer mishearings but slower on the CPU. base.en is the fast default;
-# try small.en if Leo often hears you wrong (downloads ~460 MB on first use).
-model = "base.en"
-# Words to bias recognition toward, comma separated (names Whisper gets wrong).
+# Speech recogniser for the Pipecat engine (and `leo bench`). Measured on your recorded clips
+# (data/bench/speech, CPU, 2026-12-10), words wrong / wait after you stop:
+#   whisper base.en         11.1% / 845 ms   the old default
+#   parakeet (this one)      1.7% / ~600 ms  most accurate; hears "Leo" with hotwords below
+#   nemotron streaming       5.6% / ~160 ms  transcribes while you talk; less accurate
+#   whisper large-v3-turbo   1.1% / 10.8 s   too slow on the CPU
+engine = "sherpa-offline"                # whisper | sherpa-offline | sherpa-streaming
+# sherpa: a model folder (downloaded the first time, ~500 MB, from sherpa-onnx's releases).
+# whisper: a size (base.en, small.en, ...) or a folder.
+model = "models/asr/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
+# For the streaming engine instead (then also set [voice] vad_stop_secs = 0.2):
+#   engine = "sherpa-streaming"
+#   model = "models/asr/sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25"
+threads = 4                              # CPU threads (8 measured slower on this 8-core laptop)
+# Words to listen harder for, comma separated (names it otherwise mishears). With "Leo" the
+# recogniser heard it 10/10 times instead of 5/10, and added it nowhere it wasn't said.
 hotwords = "Leo"
-compute_type = "int8"                    # CPU-friendly
-language = "en"
+hotwords_score = 2.0                     # sherpa: higher = harder; too high inserts the words
+compute_type = "int8"                    # whisper only
+language = "en"                          # whisper: language code. A multilingual sherpa
+                                         # model takes "auto" or a language ("en", "hi")
+tail_secs = 0.6                          # streaming: silence fed after speech to finish words
 
 [voice.tts]
 # Path to a Piper voice (.onnx). Empty => console fallback (prints instead of speaks).
@@ -337,8 +366,9 @@ db_path = "data/improve.db"
 
 [improve.explore]
 # Settings values for Leo to try, judged by the benchmark. A value that isn't downloaded
-# yet (a bigger Whisper model) is downloaded during its trial. For example:
-# "voice.stt.model" = ["small.en", "distil-small.en"]
+# yet (a speech model) is downloaded during its trial. For example (a model must suit
+# [voice.stt] engine: a sherpa-onnx model folder for the sherpa engines):
+# "voice.stt.model" = ["models/asr/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming"]
 # "memory.ltm.top_k" = [3, 6]
 
 [bench]

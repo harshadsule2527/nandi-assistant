@@ -10,7 +10,8 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
-# Voice, current engine: Pipecat pipeline (Whisper STT, Silero VAD, Piper TTS, local audio),
+# Voice, current engine: Pipecat pipeline (Parakeet or Whisper STT, Silero VAD, Piper TTS,
+# local audio),
 # plus WebRTC echo cancellation (from livekit, driven by sounddevice's sound card
 # callbacks) so you can interrupt Leo on speakers, and speaker recognition (sherpa-onnx)
 # so your voice alone wakes Leo.
@@ -21,11 +22,12 @@ pipecat = [
     "piper-tts",
     "livekit>=1.0,<2",
     "sounddevice>=0.4.6",
-    "sherpa-onnx>=1.10",
+    "sherpa-onnx>=2.0",
 ]
 # Voice, legacy hand-rolled loop.
 voice = [
     "faster-whisper",
+    "sherpa-onnx>=2.0",
     "openwakeword",
     "piper-tts",
     "sounddevice",
@@ -78,6 +80,8 @@ web = [
 # from swapping packages under a running Leo.
 improve = [
     "jiwer>=3",
+    "soundfile>=0.12",
+    "soxr>=0.3",
     "tomlkit>=0.12",
     "filelock>=3.12",
     "packaging>=23",

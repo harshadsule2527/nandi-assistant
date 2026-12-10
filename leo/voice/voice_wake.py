@@ -1,9 +1,9 @@
 """Pipecat pieces for waking Leo on your voice (see ``speaker.py`` for the voice check).
 
-* ``OwnerVoiceWhisperSTT`` is Pipecat's Whisper service that also scores each spoken
-  segment against your voice profile while Leo is asleep, and marks the transcription
-  ``user_id = "owner"`` when it is you. The check runs in a thread alongside Whisper, so
-  it adds no delay.
+* The speech-to-text service (``stt_pipecat.OwnerCheck``) scores each stretch of speech
+  against your voice profile while Leo is asleep, and marks its transcription
+  ``user_id = "owner"`` when it is you. The check runs in a thread alongside the
+  transcription, so it adds no delay.
 * ``VoiceWakeStrategy`` is Pipecat's wake-phrase gate that also opens for anything you
   say (a marked transcription), in any words: "are you there", "listen", "suno". Anyone
   can still wake Leo with a wake phrase. Saying a sleep phrase ("go to sleep") pauses
@@ -15,11 +15,7 @@ Importing this module needs pipecat (the Python 3.12 venv).
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Callable
-
 from pipecat.frames.frames import Frame, TranscriptionFrame
-from pipecat.services.whisper.stt import WhisperSTTService
 from pipecat.turns.types import ProcessFrameResult
 from pipecat.turns.user_start.wake_phrase_user_turn_start_strategy import (
     WakePhraseUserTurnStartStrategy,
@@ -27,37 +23,11 @@ from pipecat.turns.user_start.wake_phrase_user_turn_start_strategy import (
 )
 
 from ..logging_setup import get_logger
-from .speaker import OWNER, SpeakerVerifier
+from .speaker import OWNER
 
 log = get_logger("leo.voice.wake")
 
 VOICE = "your voice"   # the "phrase" reported when your voice woke Leo
-
-
-class OwnerVoiceWhisperSTT(WhisperSTTService):
-    def __init__(self, *, verifier: SpeakerVerifier, threshold: float,
-                 wanted: Callable[[], bool] = lambda: True, **kwargs):
-        super().__init__(**kwargs)
-        self._verifier = verifier
-        self._threshold = threshold
-        self._wanted = wanted
-
-    async def run_stt(self, audio: bytes):
-        check = (asyncio.ensure_future(asyncio.to_thread(self._verifier.score, audio))
-                 if self._wanted() else None)
-        try:
-            async for frame in super().run_stt(audio):
-                if check is not None and isinstance(frame, TranscriptionFrame) and frame.text.strip():
-                    score = await check
-                    mine = score >= self._threshold
-                    if mine:
-                        frame.user_id = OWNER
-                    log.info("voice check", extra={"score": round(score, 3), "yours": mine,
-                                                   "heard": frame.text.strip()[:80]})
-                yield frame
-        finally:
-            if check is not None and not check.done():
-                check.cancel()
 
 
 class VoiceWakeStrategy(WakePhraseUserTurnStartStrategy):

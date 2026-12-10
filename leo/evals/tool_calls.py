@@ -260,7 +260,8 @@ def main(config, models: list[str] | None = None, cases_path: str | None = None,
         backend = OllamaBackend(host=o.get("host", "http://localhost:11434"), model=model,
                                 keep_alive=o.get("keep_alive", "30m"),
                                 think=o.get("think", None) if think is None else think,
-                                num_ctx=int(o.get("num_ctx", 0) or 0))
+                                num_ctx=int(o.get("num_ctx", 0) or 0),
+                                num_gpu=int(o.get("num_gpu", 0) or 0))
         if not backend.available():
             print(f"Ollama isn't reachable at {backend.host}. Start it and try again.")
             return 1

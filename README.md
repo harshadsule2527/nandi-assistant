@@ -214,8 +214,10 @@ pip install -e ".[voice]"
 #       [voice.tts] voice_path = "C:/path/to/en_US-amy-medium.onnx"
 ```
 
-Engines (all local/offline): **openWakeWord** (wake word), **faster-whisper** (STT, runs on
-CPU to keep the GPU free for the LLM), **Piper** (TTS).
+Engines (all local/offline): **openWakeWord** (wake word), a speech recogniser (NVIDIA's
+**Parakeet** through sherpa-onnx by default, or **faster-whisper**; see
+[Speech recognition](#speech-recognition); runs on the CPU to keep the GPU free for the LLM),
+**Piper** (TTS).
 
 **Honest notes:**
 - The default wake phrase is **"hey_jarvis"** (a pretrained openWakeWord model). A custom
@@ -223,6 +225,40 @@ CPU to keep the GPU free for the LLM), **Piper** (TTS).
 - STT and TTS run on **CPU** by design (6 GB VRAM is reserved for the model).
 - Real mic/model behaviour (and exact Piper API across versions) is finalized on *your*
   machine the first time you run `python -m leo voice` — the sim path is what's verified here.
+
+### Speech recognition
+
+`[voice.stt] engine` picks the recogniser, for the Pipecat engine, the legacy loop and
+`leo bench` alike. Measured on the recorded clips in `data/bench/speech` (CPU, i7-10870H),
+scored against what was actually said:
+
+| engine | model | words wrong | wait after you stop |
+|---|---|---|---|
+| `sherpa-offline` (default) | Parakeet TDT 0.6B v2, with `hotwords = "Leo"` | 1.7% | ~0.6 s |
+| `sherpa-streaming` | Nemotron speech streaming 0.6B (560 ms) | 5.6% | ~0.16 s |
+| `whisper` | base.en (the old default) | 11.1% | ~0.85 s |
+| `whisper` | large-v3-turbo | 1.1% | ~10.8 s |
+
+- **Parakeet** (the default) transcribes each stretch of speech once it ends, like Whisper
+  did, but is far more accurate and a bit faster. Its model (~630 MB) downloads into
+  `models/asr` from sherpa-onnx's releases the first time Leo starts.
+- **Nemotron streaming** transcribes *while* you talk, so the text is ready about 0.16 s
+  after you stop, and partial text lets you interrupt Leo before you pause. It mishears
+  more. To use it, set in `[voice.stt]` `engine = "sherpa-streaming"` and
+  `model = "models/asr/sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25"`,
+  and in `[voice]` `vad_stop_secs = 0.2`.
+- **Hotwords**: `hotwords = "Leo"` makes the recogniser listen harder for Leo's name, which
+  the wake phrases depend on. Without it Parakeet heard "Leo" 5 times in 10 ("Halio",
+  "Hi Leho"), with it 10 in 10, and never added it where it wasn't said. Add other names it
+  mishears, comma separated; `hotwords_score` (default 2.0) sets how hard (too high inserts
+  them where they weren't said).
+- **Hindi and Hinglish**: these English models write Hindi words as the nearest English.
+  NVIDIA's multilingual Nemotron 3.5 streaming model (`language = "auto"`) does understand
+  Hindi, but in a test it also wrote Indian-accented *English* in Devanagari, which Leo's
+  phrase matching can't use yet.
+
+To compare on your own voice, record clips (`leo bench record`) and run
+`python -m leo bench --suite stt` with each setting.
 
 ### Speed
 
@@ -232,6 +268,13 @@ How fast Leo answers depends mostly on how fast the GPU generates text. Two thin
   well below its full power (an RTX 3060 Laptop measured 30 W and about 7 tokens/s on the
   7b model). Use the vendor's Performance profile and Windows "Best performance" power
   mode while plugged in. Check with `nvidia-smi` while Leo is answering.
+- **The whole model on the GPU.** Ollama plans with a cautious estimate of free GPU memory
+  and left 5 of the 7B's 29 layers on the CPU here (26 tokens/s). `[models.ollama] num_gpu = 99`
+  puts all of them on the GPU: 58 tokens/s, a 60-word answer in about 1.5 s, and ~1.2 GB of a
+  6 GB GPU still free. It applies only to the resident model (the heavy one doesn't fit), and if
+  a load ever runs out of GPU memory (a game holding it), Leo goes back to Ollama's own split
+  for the rest of the session. Check with `ollama ps` (the PROCESSOR column should say
+  `100% GPU`).
 - **Model size.** `qwen2.5:3b` generates about twice as fast as `qwen2.5:7b-instruct` and
   scores a little lower on tool calling (`python -m leo eval`).
 
@@ -281,7 +324,7 @@ Teach it your voice once (about a minute: you read six short lines, in English a
 
 From then on, each thing the mic hears while Leo is asleep is compared with your voice
 profile. This uses a speaker-recognition model (CAM++, run by `sherpa-onnx` on the CPU, about
-29 MB, downloaded once into `models/speaker`), takes about 50 ms, runs alongside Whisper,
+29 MB, downloaded once into `models/speaker`), takes about 50 ms, runs alongside speech recognition,
 and works in any language. Other voices (the TV, other people, Leo's own voice) still need
 a wake phrase. Said on their own, the `call_phrases` ("are you there", "suno", "kidhar ho",
 ...) get an instant "I'm here." Anything else you say is answered as usual.
@@ -299,7 +342,10 @@ Try it with your own voice, someone else's, or a video playing:
 
 Settings in `[voice]`:
 - `voice_wake`: `"auto"` turns it on once you've enrolled; `"off"` disables it.
-- `voice_wake_threshold` (default 0.5): lower it if Leo misses you, raise it if others wake it.
+- `voice_wake_threshold` (default 0.68): lower it if Leo misses you, raise it if others wake it.
+  In real use the TV and other background speech scored 0.50-0.65 against an enrolled voice,
+  and its owner 0.71-0.88 when heard clearly. Check yours with `--check`, or with `leo bench`
+  (the wake suite) once other people's clips are in `data/bench/others`.
 - `voice_profile`: where the profile is saved.
 - `call_phrases` and `sleep_phrases`: the phrase lists above.
 
@@ -324,6 +370,30 @@ Settings in `[voice]`: `echo_cancellation = "auto"` (on when installed; `"off"` 
 cancellation Leo falls back to muting the mic while it speaks (`half_duplex`), so you can't
 interrupt it on speakers. If Leo cuts itself off mid-sentence, its voice is leaking through:
 turn the speaker volume down a little, or set `echo_cancellation = "off"`.
+
+Only words interrupt Leo, not a cough, an "mm" or the TV: while it is talking it waits until
+you have said at least `interrupt_min_words` words (default 2: "wait, stop", "hold on"), or
+one of the `interrupt_phrases` on its own ("stop", "wait", "leo", "ruko", "bas", ...). A word
+on its own that isn't one of those is dropped, and logged as `not an interruption`. With
+Parakeet or Whisper the words come once you pause, so an interruption lands then rather than on your
+first syllable. While Leo is quiet, your turn still starts as soon as you speak.
+
+### When Leo thinks you've finished (end of turn)
+
+After `vad_stop_secs` of silence (default 0.4 s), Pipecat's Smart Turn model (a small model
+on the CPU) judges whether what you said is a complete sentence; if it isn't, Leo waits up to
+3 s more for the rest. So a pause mid-sentence doesn't cut you off, and `vad_stop_secs` only
+sets how soon Leo can answer a finished one. Lower answers sooner, but Parakeet and Whisper transcribe
+each stretch of speech separately, so more, shorter stretches are slower and less accurate.
+
+### Made-up transcripts
+
+On sound it can't make out (the TV, a distant voice, noise), Whisper sometimes writes a
+stock subtitle line ("Thanks for watching") or loops a phrase ("Good morning. Good morning.
+Good morning."). Leo drops those, and parts Whisper itself rates as a failed decode (very low
+confidence, or text that repeats itself), so it doesn't answer words nobody said. Each is
+logged as `dropped transcript` with the reason in `logs/leo.log`. "Thank you" on its own is
+kept: people do say it to Leo.
 
 To check a speaker setup, keep the room quiet and run
 `.venv\Scripts\python -m leo echo-check`: Leo says four sentences and reports how often the
@@ -734,7 +804,7 @@ Every adoption and undo is in the audit log.
 |---|---|
 | tools | The tool-calling eval, plus your own reviewed cases. Pass rate, and decision time. |
 | reply | Five everyday prompts. Time to first words, and to the full reply. |
-| stt | Your clips (`leo bench record`) through Whisper as configured. Word error rate, and speed. |
+| stt | Your clips (`leo bench record`) through the speech recogniser as configured (`[voice.stt]`). Word error rate, and speed. |
 | wake | Your clips, and other people's in `data/bench/others/`, scored against your voice profile. Your lowest score, and the gap to the highest other voice. |
 | memory | Ten facts and questions through the embedder. How many questions find their fact. |
 

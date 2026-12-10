@@ -32,6 +32,10 @@ MODEL_DIR = "models/speaker"
 RATE = 16000
 OWNER = "owner"
 MIN_SPEECH_SECS = 0.25          # shorter than this can't be told apart; scored 0
+# Default [voice] voice_wake_threshold. Real use showed the TV and other background speech
+# scoring 0.50-0.65 against an enrolled voice, while its owner scored 0.71-0.88 when heard
+# clearly; between the two, a missed wake costs a "Hey Leo", a false one a reply to the TV.
+DEFAULT_THRESHOLD = 0.68
 
 
 def voice_id_available() -> bool:
@@ -172,7 +176,7 @@ def setup_voice_wake(config) -> tuple[SpeakerVerifier | None, float]:
     installed), "on" requires both, "off" never uses it.
     """
     mode = str(config.get("voice", "voice_wake", default="auto")).lower()
-    threshold = float(config.get("voice", "voice_wake_threshold", default=0.5))
+    threshold = float(config.get("voice", "voice_wake_threshold", default=DEFAULT_THRESHOLD))
     if mode in ("off", "false", "no"):
         return None, 0.0
     required = mode in ("on", "true", "yes")

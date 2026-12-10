@@ -135,29 +135,22 @@ def _transcript(text, user=""):
     return TranscriptionFrame(text, user, "2026-12-02T00:00:00")
 
 
-def test_whisper_marks_your_voice_only_when_asked(monkeypatch):
-    from pipecat.services.whisper.stt import WhisperSTTService
+def test_owner_check_marks_your_voice_only_when_asked():
+    from leo.voice.stt_pipecat import OwnerCheck
 
-    from leo.voice.voice_wake import OwnerVoiceWhisperSTT
-
-    async def fake_run_stt(self, audio):
-        yield _transcript("kidhar ho")
-
-    monkeypatch.setattr(WhisperSTTService, "run_stt", fake_run_stt)
-    monkeypatch.setattr(WhisperSTTService, "__init__", lambda self, **kw: None)
-
-    async def frames(stt):
-        return [f async for f in stt.run_stt(b"\x00\x00" * 16000)]
+    async def mark(check):
+        frame = _transcript("kidhar ho")
+        await check.apply(frame, check.start(b"\x00\x00" * 16000))
+        return frame.user_id
 
     wanted = {"on": True}
-    stt = OwnerVoiceWhisperSTT(verifier=_FakeVerifier(0.8), threshold=0.5,
-                               wanted=lambda: wanted["on"])
-    assert asyncio.run(frames(stt))[0].user_id == "owner"
-    stt._verifier = _FakeVerifier(0.3)
-    assert asyncio.run(frames(stt))[0].user_id == ""                # someone else
+    check = OwnerCheck(_FakeVerifier(0.8), 0.5, wanted=lambda: wanted["on"])
+    assert asyncio.run(mark(check)) == "owner"
+    check.verifier = _FakeVerifier(0.3)
+    assert asyncio.run(mark(check)) == ""                            # someone else
     wanted["on"] = False                                             # awake: no check at all
-    stt._verifier = quiet = _FakeVerifier(0.9)
-    assert asyncio.run(frames(stt))[0].user_id == "" and quiet.calls == 0
+    check.verifier = quiet = _FakeVerifier(0.9)
+    assert asyncio.run(mark(check)) == "" and quiet.calls == 0
 
 
 def test_wake_gate_opens_for_your_voice_and_sleeps_on_request():

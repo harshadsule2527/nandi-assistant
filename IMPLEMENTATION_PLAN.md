@@ -497,6 +497,10 @@ Decided 2026-12-03: finish every phase first, then come back to these.
       `leo.models.failover` answers from the fallback only while Ollama is down, checks every
       `retry_secs` (10 s), switches back and re-warms the model. Live: switched 9.5 s after
       Ollama answered, next reply 0.4 s.*
+- [x] **Slow writing: part of the 7B on the CPU.** Ollama's free-memory estimate (5.0 of 6 GB,
+      minus a 457 MB margin) left 5 of 29 layers on the CPU: 26 tokens/s. *Fixed 2026-12-04:
+      `[models.ollama] num_gpu = 99` (resident model only; back to Ollama's split for the
+      session if a load runs out of GPU memory). 58 tokens/s, 4.65 GB on the GPU, 1.2 GB free.*
 - [ ] **Answers with the actual number or result.** Recent-question answers are grounded but
       thin: headlines say gold "fell", not the price. Next: read the top fresh article (or a
       keyless data source for weather/prices) before answering, within the voice time budget.

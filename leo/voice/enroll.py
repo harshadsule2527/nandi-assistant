@@ -18,6 +18,7 @@ import time
 import numpy as np
 
 from .speaker import (
+    DEFAULT_THRESHOLD,
     MODEL_DIR,
     RATE,
     SpeakerVerifier,
@@ -110,7 +111,7 @@ def _leave_one_out(verifier: SpeakerVerifier, embeddings: list) -> list[float]:
 
 
 def run_enroll(config, check: bool = False) -> int:
-    threshold = float(config.get("voice", "voice_wake_threshold", default=0.5))
+    threshold = float(config.get("voice", "voice_wake_threshold", default=DEFAULT_THRESHOLD))
     path = profile_path(config)
     if check:
         return _run_check(config, threshold)
