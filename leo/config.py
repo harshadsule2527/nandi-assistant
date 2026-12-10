@@ -53,11 +53,6 @@ max_steps = 4
 temperature = 0.3
 num_predict = 1500
 
-[models.cloud]
-enabled = false
-provider = "none"
-model = ""
-
 [memory]
 db_path = "data/leo.db"
 context_turns = 6
@@ -112,6 +107,9 @@ language = "en"
 tail_secs = 0.6
 
 [voice.tts]
+engine = "pocket"
+voice = ""
+speed = 1.0
 voice_path = ""
 
 [tools]

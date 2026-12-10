@@ -60,12 +60,6 @@ max_steps = 4                            # tool rounds per request (lets it chai
 temperature = 0.3                        # lower = more reliable tool choices
 num_predict = 1500                       # room for documents it writes (overrides models.ollama num_predict)
 
-[models.cloud]
-# Opt-in heavy-reasoning path. OFF by default (local-only principle).
-enabled = false
-provider = "none"                        # e.g. "anthropic" when you enable it later
-model = ""
-
 [memory]
 db_path = "data/leo.db"
 context_turns = 6                        # recent turns as context (smaller = faster prompt eval)
@@ -168,7 +162,19 @@ language = "en"                          # whisper: language code. A multilingua
 tail_secs = 0.6                          # streaming: silence fed after speech to finish words
 
 [voice.tts]
-# Path to a Piper voice (.onnx). Empty => console fallback (prints instead of speaks).
+# Leo's voice (Pipecat engine; all local, on the CPU). Measured on an i7-10870H, from the
+# end of a short first sentence to Leo's first sound:
+#   "pocket"  Kyutai Pocket TTS  ~0.1 s, natural (streams within a sentence)   [default]
+#   "kokoro"  Kokoro 82M         ~0.6-1.3 s, the most natural
+#   "piper"   Piper              ~0.07 s, flat and robotic (the old voice)
+# Models download on first use (Pocket from Hugging Face, Kokoro into models/kokoro).
+engine = "pocket"
+# Empty = the engine's default. pocket: alba, marius, javert, jean, fantine, cosette,
+# eponine, azelma. kokoro: af_heart, af_bella, am_michael, bf_emma, bm_george, ...
+# piper: a voice name in models/piper (en_US-lessac-medium).
+voice = ""
+speed = 1.0                              # kokoro only
+# piper only: path to a Piper voice (.onnx). Empty => the voice above in models/piper.
 # Download voices: https://github.com/rhasspy/piper/releases
 voice_path = ""
 

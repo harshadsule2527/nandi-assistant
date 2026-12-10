@@ -279,3 +279,52 @@ def test_ordinary_answers_are_not_treated_as_claims():
             assert len(backend.calls) == 1
         finally:
             _close(orch)
+
+
+def test_each_checked_sentence_is_spoken_without_waiting_for_more():
+    # The start of a reply used to be held until 80 characters had arrived, so "Sure." waited
+    # for most of the next sentence before Leo said anything.
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        produced = []
+
+        def tokens():
+            for t in ["Sure", ".", " Tokyo", " is the capital", " of Japan", ".", " It is", " big."]:
+                produced.append(t)
+                yield t
+
+        orch, backend = _claim_orch(tmp, [tokens()], [])
+        try:
+            stream = orch.handle_stream("capital of japan?", "s")
+            assert next(stream) == "Sure. "
+            # Only as far as the 12 characters that tell prose from a written-out tool call.
+            assert produced == ["Sure", ".", " Tokyo", " is the capital"]
+            assert "".join(stream) == "Tokyo is the capital of Japan. It is big."
+        finally:
+            _close(orch)
+
+
+def test_a_claim_in_a_later_sentence_is_still_caught():
+    with tempfile.TemporaryDirectory() as d:
+        tmp, opened = Path(d), []
+        orch, backend = _claim_orch(tmp, [
+            ["Sure", ". ", "I've opened", " Notepad for you."],               # claim, no tool call
+            [ToolCall("write_document", {"filename": "n.txt", "content": "hi"})],
+            ["I wrote the note and opened it."],
+        ], opened)
+        try:
+            chunks = list(orch.handle_stream("put hi in a note", "s"))
+            assert "".join(chunks) == "Sure. I wrote the note and opened it."
+            assert "I've opened" not in "".join(chunks) and len(opened) == 1
+        finally:
+            _close(orch)
+
+
+def test_split_sentences():
+    from leo.orchestrator.orchestrator import _split_sentences
+
+    assert _split_sentences("Sure. Tok") == ("Sure. ", "Tok")
+    assert _split_sentences("Sure.") == ("", "Sure.")            # might be "3.5": wait for more
+    assert _split_sentences('He said "hi!" Then') == ('He said "hi!" ', "Then")
+    assert _split_sentences("A list:\n- one") == ("A list:\n", "- one")
+    assert _split_sentences("It costs 3.50 dollars") == ("", "It costs 3.50 dollars")

@@ -255,13 +255,15 @@ def test_build_stt_follows_the_engine(monkeypatch):
                     reason="Parakeet or the Piper voice isn't downloaded")
 def test_parakeet_hears_leo_with_the_hotword():
     import soxr
-    from piper import PiperVoice
+    from piper import PiperVoice, SynthesisConfig
 
     from leo.voice.asr import make_recognizer
 
     voice = PiperVoice.load(str(PIPER_VOICE))
     pcm = np.concatenate([np.frombuffer(c.audio_int16_bytes, dtype=np.int16)
-                          for c in voice.synthesize("Hey Leo, open notepad.")])
+                          # No random variation: the same speech every run.
+                          for c in voice.synthesize("Hey Leo, open notepad.", syn_config=SynthesisConfig(
+                              noise_scale=0.0, noise_w_scale=0.0))])
     audio = soxr.resample(pcm.astype(np.float32) / 32768, voice.config.sample_rate, 16000)
     audio = np.concatenate([np.zeros(8000, np.float32), audio.astype(np.float32)])
     rec = make_recognizer(ASRConfig("sherpa-offline", str(PARAKEET), hotwords="Leo"))

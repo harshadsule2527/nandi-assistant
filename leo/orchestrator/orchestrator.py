@@ -140,7 +140,10 @@ _ACTION_CLAIM = re.compile(
       r"(?![^.!?]*\b(?:means?|is|are|refers|involves|can|lets|allows|requires)\b)",
     re.IGNORECASE,
 )
-_CLAIM_HOLD_CHARS = 80  # judge this much of a reply before any of it is spoken
+_CLAIM_HOLD_CHARS = 80  # judge at least this much of a reply before letting the rest stream
+# The end of a sentence in streamed text: a full stop, ! or ? (maybe closing a quote or
+# bracket) followed by a space, or a line break.
+_SENTENCE_END = re.compile(r"[.!?\u2026]+[\"')\]\u201d\u2019]*\s+|\n")
 _CLAIM_NUDGE = (
     "Important: saying something is done does not do it. If the user is asking you to do "
     "something on the PC, you must call the matching tool now. Otherwise answer without saying "
@@ -151,6 +154,14 @@ _CLAIM_FAILED = "Sorry, I didn't manage to do that. Please ask me again."
 
 def _claims_action(text: str) -> bool:
     return bool(_ACTION_CLAIM.search(text.replace("’", "'")))
+
+
+def _split_sentences(text: str) -> tuple[str, str]:
+    """``(complete sentences, the unfinished rest)`` of streamed text."""
+    last = None
+    for last in _SENTENCE_END.finditer(text):
+        pass
+    return (text[:last.end()], text[last.end():]) if last else ("", text)
 
 
 def _claim_retry_messages(system: str, history, user_text: str) -> list[dict]:
@@ -515,9 +526,12 @@ class Orchestrator:
             for _step in range(self.agent_max_steps):
                 steps += 1
                 text, calls = [], []
-                # Until a tool has run, hold the start of the reply back and
-                # check it doesn't claim an action nobody performed.
-                held, holding, claim = "", not tools_ran, False
+                # Until a tool has run, the start of the reply is checked for claiming an
+                # action nobody performed before it is spoken: each sentence goes out as soon
+                # as it is complete and passes, so a short first sentence ("Sure.") isn't kept
+                # waiting for the next ones. Once _CLAIM_HOLD_CHARS have passed, the rest
+                # streams unchecked.
+                held, judged, holding, claim = "", "", not tools_ran, False
                 try:
                     for item in self._stream_step(messages, specs, model_opts):
                         if isinstance(item, ToolCall):
@@ -526,11 +540,14 @@ class Orchestrator:
                         text.append(item)
                         if holding:
                             held += item
-                            if len(held) < _CLAIM_HOLD_CHARS:
+                            ready, rest = _split_sentences(held)
+                            if len(judged) + len(held) >= _CLAIM_HOLD_CHARS:
+                                ready, rest, holding = held, "", False
+                            elif not ready:
                                 continue
-                            holding = False
-                            claim = _claims_action(held)
-                            item = held
+                            held, judged = rest, judged + ready
+                            claim = claim or _claims_action(judged)
+                            item = ready
                         if claim:
                             continue
                         output_started = True
@@ -545,8 +562,8 @@ class Orchestrator:
                         self._tools_broken = True
                         raise _AgentUnavailable() from exc
                     raise
-                if holding and held:  # a short reply: judge all of it
-                    claim = _claims_action(held)
+                if holding and held and not claim:  # the end of a short reply: judge it
+                    claim = _claims_action(judged + held)
                 if claim and calls:
                     claim = False  # it is acting; the tool result will be reported next
                 elif claim:

@@ -1,7 +1,7 @@
 """Pluggable model backends.
 
-The orchestrator talks only to the ``ModelBackend`` interface, so local
-(Ollama), offline (mock), and opt-in cloud backends are interchangeable.
+The orchestrator talks only to the ``ModelBackend`` interface, so local (Ollama) and
+offline (mock) backends are interchangeable. Leo uses no cloud or paid models.
 """
 
 from .base import Message, ModelBackend

@@ -8,8 +8,8 @@ Phase 3 (self-healing), Phase 4 (research agent) and Phase 6 (self-improvement: 
 changes in an isolated copy, adopts only what the benchmark proves, and undoes them if real
 use gets worse) are built, plus [internet access](#internet-search-news-websites) (web search,
 news, reading pages; opt-in) and opening sites in your browser. One command, `leo start`, starts Leo with all of them (and
-`leo autostart on` runs it at login): see [Starting Leo](#starting-leo). Not started: the
-cloud model path, online model discovery, and trading (Phase 5, deferred: Leo will later use
+`leo autostart on` runs it at login): see [Starting Leo](#starting-leo). Not started: online
+model discovery and trading (Phase 5, deferred: Leo will later use
 your separate trading app). All commands are listed under [Commands](#commands).
 
 ---
@@ -216,8 +216,9 @@ pip install -e ".[voice]"
 
 Engines (all local/offline): **openWakeWord** (wake word), a speech recogniser (NVIDIA's
 **Parakeet** through sherpa-onnx by default, or **faster-whisper**; see
-[Speech recognition](#speech-recognition); runs on the CPU to keep the GPU free for the LLM),
-**Piper** (TTS).
+[Speech recognition](#speech-recognition)), and a voice (Kyutai's **Pocket TTS** by default
+with the Pipecat engine, or **Kokoro** or **Piper**; see [Leo's voice](#leos-voice)). Both run
+on the CPU to keep the GPU free for the LLM. The legacy loop speaks with Piper.
 
 **Honest notes:**
 - The default wake phrase is **"hey_jarvis"** (a pretrained openWakeWord model). A custom
@@ -260,6 +261,34 @@ scored against what was actually said:
 To compare on your own voice, record clips (`leo bench record`) and run
 `python -m leo bench --suite stt` with each setting.
 
+### Leo's voice
+
+`[voice.tts] engine` picks the voice for the Pipecat engine. Measured on an i7-10870H with a
+reply arriving at the 7B model's speed, from its first word to Leo's first sound:
+
+| engine | model | first sound | sounds |
+|---|---|---|---|
+| `pocket` (default) | Kyutai Pocket TTS (100M) | ~0.4 s | natural |
+| `kokoro` | Kokoro 82M | ~1.5 s | the most natural |
+| `piper` | Piper, en_US-lessac-medium | ~0.45 s | flat, robotic (the old voice) |
+
+Most of the 0.4 s is the first sentence arriving: each voice speaks a sentence once it is
+complete. Pocket TTS then starts sound within ~0.1 s and keeps streaming; Kokoro needs
+0.5-1.3 s per sentence on this CPU, so it costs about a second per reply (it couldn't use
+the GPU: DirectML fails on one of its layers).
+
+- `voice` picks the speaker. Pocket TTS: `alba` (default), `marius`, `javert`, `jean`,
+  `fantine`, `cosette`, `eponine`, `azelma`. Kokoro: `af_heart` (default), `af_bella`,
+  `am_michael`, `bf_emma` (British), `bm_george`, and
+  [more](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md). `speed` (Kokoro) sets
+  the pace.
+- Models download on first use: Pocket TTS (~230 MB) from Hugging Face, Kokoro (~350 MB) into
+  `models/kokoro`. Pocket TTS loads PyTorch, which adds about 7 s to startup.
+- Markdown the model writes (`**bold**`, bullets) is stripped before it is spoken.
+
+To compare, listen to the same replies in each voice: `data/voice-samples/` (made on this
+machine; not in git).
+
 ### Speed
 
 How fast Leo answers depends mostly on how fast the GPU generates text. Two things matter:
@@ -281,6 +310,11 @@ How fast Leo answers depends mostly on how fast the GPU generates text. Two thin
 Leo already connects to Ollama on `127.0.0.1` even when the config says `localhost`
 (`localhost` costs about two seconds per request on Windows), and warms the model with the
 real tool prompt at start so the first turn is not slower than the rest.
+
+Before a reply is spoken, Leo checks that it doesn't claim an action no tool performed ("I've
+opened Notepad" with nothing opened); such a reply is retried with the tool. Each sentence goes
+out as soon as it has passed that check, so a short "Sure." is spoken straight away. (It used
+to hold back the first 80 characters, about 0.3 s of a 7B reply.)
 
 ### Heavy model ("think hard")
 
@@ -836,7 +870,7 @@ the last `keep_trials` trial folders (each with its `trial.log`) in `~/.leo/tria
 leo/
   config.py          # loads config/leo.toml (+ optional leo.local.toml, + LEO_CONFIG_EXTRA)
   logging_setup.py   # console + JSON file logs (with trace ids)
-  models/            # ModelBackend interface: ollama | mock | cloud (stub); failover between them
+  models/            # ModelBackend interface: ollama | mock; failover between them
   memory/            # short-term (conversation) + long-term (vector) memory + embedders
   orchestrator/      # routing + confirmation flow + context assembly + model call
   tools/             # reminders, files, calendar, memory, app launch, commands, file ops, coding agent,
@@ -873,8 +907,6 @@ python -m pytest        # needs pip install -e ".[dev]"
   ~2.4k tokens, and a web search plus a page overflowed Ollama's default 4096).
 - `[models.heavy]` — the bigger local model for "think hard" turns and diagnosis, how long it
   stays loaded, its context size.
-- `[models.cloud] enabled = false` — opt-in cloud path, **off by default** (local-only; not
-  built yet).
 - `[memory] context_turns` — how many recent turns feed back as context.
 
 - `[tools]` — confirmation timeout, command timeout and working directory.

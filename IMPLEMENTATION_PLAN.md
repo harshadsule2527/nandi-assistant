@@ -115,9 +115,8 @@ Target: **< 800 ms to first spoken word**, via streaming at every stage.
   routing, chat, tool use, light coding.
 - **On-demand local (optional):** a 14B with CPU offload — only if the user later wants fully
   offline heavy tasks and accepts slowness. Off by default.
-- **Cloud seam (opt-in, off by default):** a single `ModelBackend` interface so a cloud model
-  (e.g. Claude) can be selected **per task** for genuinely hard reasoning. No traffic leaves
-  the machine unless the user explicitly enables it for that query.
+- **No cloud models:** Leo runs only local models; no cloud or paid model path, not even
+  opt-in (decided 2026-12-10; the unbuilt cloud stub was removed).
 
 ### 4.3 Orchestrator
 - Python. Receives transcript + context, classifies intent, selects a `ModelBackend`, routes
@@ -268,9 +267,8 @@ remembers context — fully offline.
       only when asked ("think hard", "take your time", "use the big model") and for
       diagnosis; spoken heads-up first; falls back to the 7B if not pulled or it fails to
       load; re-warms the 7B after it unloads. Ollama `:cloud` models refused for it.*
-- [ ] Opt-in cloud model (e.g. Claude) for the heavy path, per-request consent. *The cloud
-      backend is still a stub; on this hardware it's the only route that is both smarter
-      and fast.*
+- [x] ~~Opt-in cloud model for the heavy path.~~ *Dropped 2026-12-10: Leo stays fully local,
+      no paid or online models; the stub was removed.*
 - [x] Expanded permissions config + audit log coverage.
 - [x] Spoken reminders and coding-job results in the Pipecat voice path (plus a Windows
       toast, so they are seen when Leo's window is not in front).

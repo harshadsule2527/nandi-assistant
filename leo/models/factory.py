@@ -6,7 +6,6 @@ import time
 
 from ..logging_setup import get_logger
 from .base import ModelBackend
-from .cloud_backend import CloudBackend
 from .mock_backend import MockBackend
 from .ollama_backend import OllamaBackend, is_cloud_model
 
@@ -29,13 +28,6 @@ def _make(name: str, config) -> ModelBackend:
         )
     if name == "mock":
         return MockBackend()
-    if name == "cloud":
-        c = config.get("models", "cloud", default={})
-        return CloudBackend(
-            enabled=c.get("enabled", False),
-            provider=c.get("provider", "none"),
-            model=c.get("model", ""),
-        )
     raise ValueError(f"Unknown model backend: {name!r}")
 
 

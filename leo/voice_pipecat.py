@@ -10,8 +10,8 @@ streams ``orchestrator.handle_stream()`` (tools + memory + routing) into
 Pipecat's TTS. Pipecat provides the hard parts — Silero VAD/turn-taking,
 barge-in, streaming audio — following the official local voice-agent example.
 
-Pipeline: mic -> Whisper STT -> user aggregator (VAD) -> Leo orchestrator
-          -> Piper TTS -> speakers -> assistant aggregator
+Pipeline: mic -> STT -> user aggregator (VAD) -> Leo orchestrator
+          -> TTS -> speakers -> assistant aggregator
 
 All heavy imports are deferred into functions so this module still imports on
 Python 3.14 (without pipecat) without breaking the rest of Leo.
@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from pathlib import Path
 
 from . import app as leo_app
 from .config import load_config
@@ -325,6 +324,56 @@ def _build_half_duplex_gate(tail_secs: float = 0.5):
     return HalfDuplexGate()
 
 
+def _audio_io(config):
+    """The mic/speaker transport and the stages that start the pipeline: its input, then
+    (without echo cancellation) a gate that mutes the mic while Leo speaks."""
+    from pipecat.transports.local.audio import LocalAudioTransport, LocalAudioTransportParams
+
+    echo = setup_echo_cancellation(config)
+    if echo is not None:
+        # Mic and speakers driven together so Leo's voice is removed in step with playback.
+        from .voice.aec_transport import EchoCancellingAudioTransport
+        transport = EchoCancellingAudioTransport(
+            echo, fixed_delay_ms=int(config.get("voice", "echo_delay_ms", default=0)))
+    else:
+        transport = LocalAudioTransport(
+            LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True))
+    stages = [transport.input()]
+    if echo is not None:
+        print("[echo cancellation on: you can talk over Leo to interrupt it]", flush=True)
+    elif config.get("voice", "half_duplex", default=True):
+        # No echo cancellation: mute the mic while Leo speaks so it can't hear itself.
+        print("[mic muted while Leo speaks (no echo cancellation); use headphones to interrupt]",
+              flush=True)
+        stages.append(_build_half_duplex_gate(
+            float(config.get("voice", "half_duplex_tail_secs", default=0.5))))
+    return transport, stages
+
+
+def _quiet_pipecat_logs(config) -> None:
+    import sys
+
+    from loguru import logger as pipecat_logger
+
+    # Pipecat logs every frame at DEBUG; keep the terminal to Leo's own lines.
+    pipecat_logger.remove()
+    pipecat_logger.add(sys.stderr, level=str(config.get("voice", "pipecat_log_level", default="WARNING")))
+
+
+async def _run_workers(worker, announcer) -> None:
+    from pipecat.workers.runner import WorkerRunner
+
+    if announcer is not None:
+        announcer.bind(asyncio.get_running_loop(), worker)
+    try:
+        runner = WorkerRunner()
+        await runner.add_workers(worker)
+        await runner.run()
+    finally:
+        if announcer is not None:
+            announcer.unbind()
+
+
 async def _run(config, announcer: VoiceAnnouncer | None = None) -> None:
     from pipecat.audio.vad.silero import SileroVADAnalyzer
     from pipecat.pipeline.pipeline import Pipeline
@@ -334,21 +383,8 @@ async def _run(config, announcer: VoiceAnnouncer | None = None) -> None:
         LLMContextAggregatorPair,
         LLMUserAggregatorParams,
     )
-    from pipecat.services.piper.tts import PiperTTSService
-    from pipecat.transports.local.audio import LocalAudioTransport, LocalAudioTransportParams
 
-    try:
-        from pipecat.workers.runner import WorkerRunner
-    except Exception:  # pragma: no cover - fall back if runner path differs
-        WorkerRunner = None
-
-    import sys
-
-    from loguru import logger as pipecat_logger
-
-    # Pipecat logs every frame at DEBUG; keep the terminal to Leo's own lines.
-    pipecat_logger.remove()
-    pipecat_logger.add(sys.stderr, level=str(config.get("voice", "pipecat_log_level", default="WARNING")))
+    _quiet_pipecat_logs(config)
 
     session = config.get("app", "default_session", default="default")
     orchestrator = leo_app.build_orchestrator(config)
@@ -360,15 +396,7 @@ async def _run(config, announcer: VoiceAnnouncer | None = None) -> None:
     except Exception as exc:  # noqa: BLE001
         log.debug("model warmup failed: %s", exc)
 
-    echo = setup_echo_cancellation(config)
-    if echo is not None:
-        # Mic and speakers driven together so Leo's voice is removed in step with playback.
-        from .voice.aec_transport import EchoCancellingAudioTransport
-        transport = EchoCancellingAudioTransport(
-            echo, fixed_delay_ms=int(config.get("voice", "echo_delay_ms", default=0)))
-    else:
-        transport = LocalAudioTransport(
-            LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True))
+    transport, mic_stages = _audio_io(config)
 
     wake_phrases = [str(p) for p in config.get("voice", "wake_phrases", default=[]) or []]
     # Wake on your voice (any words) once you've enrolled; needs a wake gate to open.
@@ -390,14 +418,9 @@ async def _run(config, announcer: VoiceAnnouncer | None = None) -> None:
              if verifier is not None else None)
     stt = build_stt(config, owner=owner)
 
-    voice_path = config.get("voice", "tts", "voice_path", default="")
-    if voice_path:
-        p = Path(voice_path)
-        voice_id, download_dir = p.stem, str(p.parent)
-    else:
-        voice_id, download_dir = "en_US-lessac-medium", str(config.resolve_path("models/piper"))
-    tts = PiperTTSService(download_dir=Path(download_dir),
-                          settings=PiperTTSService.Settings(voice=voice_id))
+    # Text-to-speech: [voice.tts] engine (Pocket TTS by default; see voice/tts_pipecat.py).
+    from .voice.tts_pipecat import build_tts
+    tts = build_tts(config)
 
     wake_name = wake_phrases[0].title() if wake_phrases else ""
     leo_llm = _build_leo_llm_processor(
@@ -414,8 +437,8 @@ async def _run(config, announcer: VoiceAnnouncer | None = None) -> None:
 
     # Silence before voice detection calls your speech finished. Pipecat's Smart Turn model
     # (its default end-of-turn check) then decides whether the sentence is complete, and
-    # waits up to 3 s more if it isn't, so this needn't cover mid-sentence pauses. Whisper
-    # transcribes each piece of speech separately, though, so shorter means more and
+    # waits up to 3 s more if it isn't, so this needn't cover mid-sentence pauses. Parakeet and
+    # Whisper transcribe each piece of speech separately, though, so shorter means more and
     # smaller pieces, each slower and less accurate; see [voice] vad_stop_secs.
     vad = SileroVADAnalyzer(params=VADParams(
         stop_secs=float(config.get("voice", "vad_stop_secs", default=0.4)),
@@ -457,16 +480,8 @@ async def _run(config, announcer: VoiceAnnouncer | None = None) -> None:
         ),
     )
 
-    stages = [transport.input()]
-    if echo is not None:
-        print("[echo cancellation on: you can talk over Leo to interrupt it]", flush=True)
-    elif config.get("voice", "half_duplex", default=True):
-        # No echo cancellation: mute the mic while Leo speaks so it can't hear itself.
-        print("[mic muted while Leo speaks (no echo cancellation); use headphones to interrupt]",
-              flush=True)
-        stages.append(_build_half_duplex_gate(
-            float(config.get("voice", "half_duplex_tail_secs", default=0.5))))
-    stages += [stt, user_aggregator, leo_llm, tts, transport.output(), assistant_aggregator]
+    stages = [*mic_stages, stt, user_aggregator, leo_llm, tts, transport.output(),
+              assistant_aggregator]
     pipeline = Pipeline(stages)
 
     from .observability import tracing_enabled
@@ -488,18 +503,7 @@ async def _run(config, announcer: VoiceAnnouncer | None = None) -> None:
               'follow-ups. Ctrl+C to stop.')
     else:
         print('Leo (Pipecat) ready. Just start talking. Ctrl+C to stop.')
-    if announcer is not None:
-        announcer.bind(asyncio.get_running_loop(), worker)
-    try:
-        if WorkerRunner is not None:
-            runner = WorkerRunner()
-            await runner.add_workers(worker)
-            await runner.run()
-        else:  # pragma: no cover
-            await worker.run()
-    finally:
-        if announcer is not None:
-            announcer.unbind()
+    await _run_workers(worker, announcer)
 
 
 def run_pipecat_voice(config=None, announcer: VoiceAnnouncer | None = None) -> None:
