@@ -24,7 +24,7 @@ from .base import Tool, ToolResult, function_spec
 from .permissions import Permissions
 
 _MATCH_RE = re.compile(
-    r"^\s*(?P<verb>open|launch|start)\s+(?:up\s+)?(?:the\s+|my\s+)?(?P<app>.+?)"
+    r"^\s*(?P<verb>open|launch|start)\s+(?:up\s+)?(?P<det>(?:the|my)\s+)?(?P<app>.+?)"
     r"(?:\s+app(?:lication)?)?\s*[.!?]?\s*$",
     re.IGNORECASE,
 )
@@ -64,6 +64,13 @@ class AppLaunchTool(Tool):
         spoken = m.group("app").strip().strip('"\'')
         if not spoken or len(spoken) > 60:
             return None
+        if m.group("det"):
+            # "my"/"the" usually just goes ("open the calculator"), but it can be part of a
+            # name: "open my computer" is File Explorer, not Computer Management.
+            whole = f"{m.group('det').strip()} {spoken}"
+            entry = self.index.find_exact(whole)
+            if entry is not None:
+                return {"spoken": whole, "app": entry.name, "target": entry.target}
         # "start a timer" is chat, so "start" needs a confident match. Unknown
         # names aren't claimed: they may be files, or a job for the model.
         args = self._args(spoken, cutoff=90.0 if m.group("verb").lower() == "start" else 80.0)

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -55,6 +56,15 @@ _JUNK = ("uninstall", "readme", "read me", "release notes", "documentation", "we
          "license", "help", "manual", "changelog", "support")
 
 _REFRESH_AFTER = 300.0  # seconds before a lookup miss triggers a rebuild
+
+
+def spoken_name(name: str) -> str:
+    """How you'd say an app's name: no brackets, version numbers or symbols
+    ("Python 3.12 (64-bit)" -> "Python", "Notepad++" -> "Notepad")."""
+    s = re.sub(r"\(.*?\)|\[.*?\]", " ", name)
+    s = " ".join(w for w in re.split(r"[\s_]+", s) if not re.search(r"\d", w))
+    s = re.sub(r"[^A-Za-z' ]+", " ", s)
+    return " ".join(s.split())
 
 
 @dataclass
@@ -156,6 +166,16 @@ class AppIndex:
         with self._lock:
             return sorted(e.name for e in self._entries.values())
 
+    def spoken_names(self) -> list[str]:
+        """Every app name as you'd say it, plus the spoken nicknames: what speech recognition
+        listens harder for. Never waits: empty until the index has been built once (it is
+        read for every stretch of speech)."""
+        with self._lock:
+            names = [e.name for e in self._entries.values()]
+        if not names:
+            return []
+        return sorted(({spoken_name(n) for n in names} | set(NICKNAMES)) - {""})
+
     def is_denied(self, name: str) -> bool:
         key = normalize(name)
         return any(key == d or best_match(key, [d], cutoff=90, cover_query=False) for d in self.deny)
@@ -169,12 +189,24 @@ class AppIndex:
             hit = self._find(spoken, cutoff)
         return hit
 
-    def _find(self, spoken: str, cutoff: float) -> AppEntry | None:
+    def find_exact(self, spoken: str) -> AppEntry | None:
+        """The app ``spoken`` names exactly (an app, one of your aliases or a nickname such
+        as "my computer"), with no fuzzy matching; None otherwise."""
+        self._ready.wait(timeout=25)
+        key = self._key(spoken)
+        with self._lock:
+            return self._entries.get(key)
+
+    @staticmethod
+    def _key(spoken: str) -> str:
         key = normalize(spoken)
         for suffix in (" app", " application", " program"):
             if key.endswith(suffix):
                 key = key[: -len(suffix)].strip()
-        key = normalize(NICKNAMES.get(key, key))
+        return normalize(NICKNAMES.get(key, key))
+
+    def _find(self, spoken: str, cutoff: float) -> AppEntry | None:
+        key = self._key(spoken)
         with self._lock:
             entries = dict(self._entries)
         if key in entries:

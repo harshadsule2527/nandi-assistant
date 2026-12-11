@@ -135,22 +135,42 @@ def _transcript(text, user=""):
     return TranscriptionFrame(text, user, "2026-12-02T00:00:00")
 
 
+def _mark(check, text="kidhar ho"):
+    """Run ``check`` on one stretch of speech: (passed on?, user_id)."""
+    async def run():
+        frame = _transcript(text)
+        keep = await check.apply(frame, check.start(b"\x00\x00" * 16000))
+        return keep, frame.user_id
+    return asyncio.run(run())
+
+
 def test_owner_check_marks_your_voice_only_when_asked():
     from leo.voice.stt_pipecat import OwnerCheck
 
-    async def mark(check):
-        frame = _transcript("kidhar ho")
-        await check.apply(frame, check.start(b"\x00\x00" * 16000))
-        return frame.user_id
-
     wanted = {"on": True}
     check = OwnerCheck(_FakeVerifier(0.8), 0.5, wanted=lambda: wanted["on"])
-    assert asyncio.run(mark(check)) == "owner"
+    assert _mark(check) == (True, "owner")
     check.verifier = _FakeVerifier(0.3)
-    assert asyncio.run(mark(check)) == ""                            # someone else
-    wanted["on"] = False                                             # awake: no check at all
+    assert _mark(check) == (True, "")                                # someone else, passed on
+    wanted["on"] = False                                             # a guest's turn: no check
     check.verifier = quiet = _FakeVerifier(0.9)
-    assert asyncio.run(mark(check)) == "" and quiet.calls == 0
+    assert _mark(check) == (True, "") and quiet.calls == 0
+
+
+def test_owner_check_drops_other_voices_while_awake_for_you():
+    from leo.voice.stt_pipecat import OwnerCheck
+
+    only = {"on": True}
+    check = OwnerCheck(_FakeVerifier(0.55), 0.68, only_owner=lambda: only["on"])
+    assert _mark(check, "Ambassador markers may shock a ball") == (False, "")   # the TV
+    check.verifier = _FakeVerifier(0.8)
+    assert _mark(check, "open notepad") == (True, "owner")                      # you
+    unscored = OwnerCheck(_FakeVerifier(0.9), 0.68, wanted=lambda: False,
+                          only_owner=lambda: True)
+    assert _mark(unscored) == (False, "")        # can't be shown to be you: dropped too
+    only["on"] = False
+    check.verifier = _FakeVerifier(0.55)
+    assert _mark(check) == (True, "")            # asleep or a guest's turn: passed on
 
 
 def test_wake_gate_opens_for_your_voice_and_sleeps_on_request():
@@ -184,7 +204,10 @@ def test_wake_gate_opens_for_your_voice_and_sleeps_on_request():
         await gate.process_frame(_transcript("suno", user="owner"))
         await asyncio.sleep(0.05)                    # the wake event handler runs as a task
         assert not gate.listening_for_voice and len(turns) == 1 and woke == [VOICE]
-        assert await gate.process_frame(_transcript("open notepad")) == ProcessFrameResult.CONTINUE
+        assert (await gate.process_frame(_transcript("open notepad", user="owner"))
+                == ProcessFrameResult.CONTINUE)
+        # Awake for you: anything not marked as your voice is held back.
+        assert await gate.process_frame(_transcript("open notepad")) == ProcessFrameResult.STOP
 
         # "Go to sleep": asleep, and your voice alone no longer wakes it...
         gate.sleep()
@@ -199,11 +222,125 @@ def test_wake_gate_opens_for_your_voice_and_sleeps_on_request():
     asyncio.run(scenario())
 
 
+async def _gate(**kwargs):
+    from pipecat.utils.asyncio.task_manager import TaskManager
+
+    from leo.voice.voice_wake import VoiceWakeStrategy
+
+    gate = VoiceWakeStrategy(phrases=["hey leo"], **kwargs)
+    await gate.setup(types.SimpleNamespace(task_manager=TaskManager()))
+    turns, slept = [], []
+
+    @gate.event_handler("on_user_turn_started")
+    def _turn(_s, params):
+        turns.append(params)
+
+    @gate.event_handler("on_reset_aggregation")
+    def _reset(_s):
+        pass
+
+    @gate.event_handler("on_wake_phrase_timeout")
+    async def _sleep(_s):
+        slept.append(1)
+
+    return gate, turns, slept
+
+
+def test_awake_for_you_only_your_words_get_through_and_keep_it_awake():
+    """This morning's failure: the TV woke Leo once by sounding like its owner, then kept
+    it awake and answered for half an hour. Awake for you, the TV's sound, partial words
+    and (unchecked) transcripts start no turn and don't hold the window open."""
+    from pipecat.frames.frames import (
+        InterimTranscriptionFrame,
+        UserSpeakingFrame,
+        VADUserStartedSpeakingFrame,
+    )
+    from pipecat.turns.types import ProcessFrameResult
+
+    STOP, CONTINUE = ProcessFrameResult.STOP, ProcessFrameResult.CONTINUE
+
+    async def scenario():
+        gate, turns, slept = await _gate(timeout=0.3)
+        assert gate.needs_voice_check and not gate.only_owner     # asleep: score everything
+        await gate.process_frame(_transcript("suno", user="owner"))
+        assert gate.only_owner and gate.needs_voice_check and len(turns) == 1
+
+        assert await gate.process_frame(_transcript("open notepad", user="owner")) == CONTINUE
+        tv = [VADUserStartedSpeakingFrame(), UserSpeakingFrame(),
+              InterimTranscriptionFrame("ambassador markers", "", "t"),
+              _transcript("Ambassador markers may shock a ball")]
+        for _ in range(8):                                  # the TV talks on for 0.4 s...
+            for frame in tv:
+                assert await gate.process_frame(frame) == STOP
+            await asyncio.sleep(0.05)
+        assert slept == [1] and not gate.only_owner         # ...and Leo fell asleep anyway
+        assert len(turns) == 1
+        await gate.cleanup()
+
+    asyncio.run(scenario())
+
+
+def test_awake_for_you_stays_awake_while_leo_talks():
+    from pipecat.frames.frames import BotSpeakingFrame
+
+    async def scenario():
+        gate, _turns, slept = await _gate(timeout=0.3)
+        await gate.process_frame(_transcript("tell me a story", user="owner"))
+        for _ in range(8):
+            await gate.process_frame(BotSpeakingFrame())
+            await asyncio.sleep(0.05)
+        assert not slept and gate.only_owner
+        await gate.cleanup()
+
+    asyncio.run(scenario())
+
+
+def test_a_guest_wake_phrase_lets_anyone_talk_and_yours_does_not():
+    from pipecat.frames.frames import VADUserStartedSpeakingFrame
+    from pipecat.turns.types import ProcessFrameResult
+
+    async def scenario():
+        gate, turns, _slept = await _gate(timeout=30)
+        await gate.process_frame(_transcript("hey leo"))                # a guest
+        assert not gate.only_owner and not gate.needs_voice_check       # anyone; no scoring
+        assert (await gate.process_frame(VADUserStartedSpeakingFrame())
+                == ProcessFrameResult.CONTINUE)
+        gate.sleep()
+        await gate.process_frame(_transcript("hey leo", user="owner"))  # you, by name
+        assert gate.only_owner and len(turns) == 2
+        await gate.cleanup()
+
+    asyncio.run(scenario())
+
+
+def test_voice_follow_ups_anyone_is_the_old_behaviour():
+    async def scenario():
+        gate, _turns, _slept = await _gate(timeout=30, owner_follow_ups=False)
+        await gate.process_frame(_transcript("suno", user="owner"))
+        assert not gate.only_owner and not gate.needs_voice_check
+        await gate.cleanup()
+
+    asyncio.run(scenario())
+
+
+def test_voice_follow_ups_setting():
+    from leo.voice_pipecat import _owner_follow_ups
+
+    def cfg(**voice):
+        base = load_config()
+        return Config({**base.data, "voice": {**base.data.get("voice", {}), **voice}},
+                      root=base.root)
+
+    assert _owner_follow_ups(cfg()) is True
+    assert _owner_follow_ups(cfg(voice_follow_ups="anyone")) is False
+    assert _owner_follow_ups(cfg(voice_follow_ups="typo")) is True     # fail safe
+
+
 def test_voice_wake_off_is_the_plain_wake_phrase_gate():
     from leo.voice.voice_wake import VoiceWakeStrategy
 
     gate = VoiceWakeStrategy(phrases=["hey leo"], timeout=30, voice=False)
-    assert not gate.listening_for_voice
+    assert not gate.listening_for_voice and not gate.needs_voice_check and not gate.only_owner
 
 
 # ---- call and sleep phrases ----------------------------------------------------------
@@ -255,7 +392,7 @@ def test_sleep_phrase_puts_leo_to_sleep_only_with_a_wake_gate():
     assert slept == [1]
 
     class Model:
-        def handle_stream(self, text, session, extra_system=None):
+        def handle_stream(self, text, session, extra_system=None, cancelled=None):
             yield f"model got: {text}"
 
     # No wake gate to put to sleep: it's an ordinary request.

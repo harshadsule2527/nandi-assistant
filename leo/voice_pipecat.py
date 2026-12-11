@@ -72,20 +72,24 @@ class VoiceAnnouncer:
         return True
 
 
-async def relay_stream(make_stream, push) -> None:
+async def relay_stream(make_stream, push, stop: threading.Event | None = None) -> None:
     """Run a blocking generator (``orchestrator.handle_stream``, which waits on Ollama)
     in a thread and ``await push(chunk)`` for each chunk on the event loop.
 
-    If the awaiting task is cancelled (the user barged in), the generator is closed
-    as soon as it yields its next chunk. That ends the model request, so the next
-    turn doesn't queue behind the rest of an answer nobody will hear, and the
-    conversation history keeps only what was produced. Errors come back as a
-    spoken apology rather than an exception.
+    If the awaiting task is cancelled (the user barged in), ``stop`` is set and the
+    generator is closed as soon as it yields its next chunk. That ends the model
+    request, so the next turn doesn't queue behind the rest of an answer nobody will
+    hear, and the conversation history keeps only what was produced. Pass the same
+    ``stop`` to the generator (``handle_stream(cancelled=stop.is_set)``) so it also
+    stops between chunks: before an action runs, which happens with nothing yielded.
+    Errors come back as a spoken apology rather than an exception.
     """
+    from .orchestrator import TurnInterrupted
+
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
     sentinel = object()
-    stop = threading.Event()
+    stop = stop if stop is not None else threading.Event()
 
     def put(item) -> None:
         try:
@@ -101,6 +105,8 @@ async def relay_stream(make_stream, push) -> None:
                 if stop.is_set():
                     break
                 put(chunk)
+        except TurnInterrupted:
+            pass  # interrupted before an action ran: nothing more to say
         except Exception as exc:  # noqa: BLE001
             log.exception("orchestrator failed in voice turn")
             put(f"Sorry, something went wrong. {exc}")
@@ -238,13 +244,16 @@ def _build_leo_llm_processor(orchestrator, session: str, wake_phrases: list[str]
                 said.append(chunk)
                 await self.push_frame(LLMTextFrame(chunk))
 
+            stop = threading.Event()
             try:
                 await relay_stream(
-                    lambda: self._orch.handle_stream(text, self._session, extra_system=VOICE_STYLE),
-                    speak)
+                    lambda: self._orch.handle_stream(text, self._session, extra_system=VOICE_STYLE,
+                                                     cancelled=stop.is_set),
+                    speak, stop=stop)
             except asyncio.CancelledError:
                 # Barge-in: Pipecat cancels this task when you start talking over Leo.
-                # relay_stream has already told the model to stop.
+                # relay_stream has set ``stop``: the model stops, and an action it chose
+                # but hasn't run yet is skipped.
                 log.info("voice turn interrupted", extra={"session": self._session})
                 print(f"leo> {''.join(said).strip()} [interrupted]\n", flush=True)
                 raise
@@ -374,6 +383,27 @@ async def _run_workers(worker, announcer) -> None:
             announcer.unbind()
 
 
+def _app_names(orchestrator):
+    """The spoken app names of the app index Leo opens apps from (for the speech
+    recogniser's hotwords), or None when there is no app tool."""
+    registry = getattr(orchestrator, "registry", None)
+    for tool in (registry.tools if registry is not None else []):
+        index = getattr(tool, "index", None)
+        if index is not None and hasattr(index, "spoken_names"):
+            return index.spoken_names
+    return None
+
+
+def _owner_follow_ups(config) -> bool:
+    """``[voice] voice_follow_ups``: "yours" (default) = once your voice woke Leo, only your
+    voice is answered until it sleeps; "anyone" = everyone heard while it is awake."""
+    mode = str(config.get("voice", "voice_follow_ups", default="yours")).strip().lower()
+    if mode not in ("yours", "anyone"):
+        log.warning('[voice] voice_follow_ups should be "yours" or "anyone", not %r; '
+                    'using "yours"', mode)
+    return mode != "anyone"
+
+
 async def _run(config, announcer: VoiceAnnouncer | None = None) -> None:
     from pipecat.audio.vad.silero import SileroVADAnalyzer
     from pipecat.pipeline.pipeline import Pipeline
@@ -409,14 +439,17 @@ async def _run(config, announcer: VoiceAnnouncer | None = None) -> None:
             phrases=wake_phrases,
             timeout=float(config.get("voice", "wake_timeout_secs", default=30)),
             voice=verifier is not None,
+            owner_follow_ups=_owner_follow_ups(config),
         )
 
-    # Speech-to-text: [voice.stt] engine (Parakeet by default; see voice/asr.py). While Leo
-    # is asleep it also checks whether the speech is your voice, to wake on it.
+    # Speech-to-text: [voice.stt] engine (Parakeet by default; see voice/asr.py). It also
+    # checks whether the speech is your voice: to wake on it, and once you have woken Leo,
+    # to drop other voices (TV, other people) until it sleeps (voice/voice_wake.py).
     from .voice.stt_pipecat import OwnerCheck, build_stt
-    owner = (OwnerCheck(verifier, voice_threshold, wanted=lambda: wake.listening_for_voice)
+    owner = (OwnerCheck(verifier, voice_threshold, wanted=lambda: wake.needs_voice_check,
+                        only_owner=lambda: wake.only_owner)
              if verifier is not None else None)
-    stt = build_stt(config, owner=owner)
+    stt = build_stt(config, owner=owner, app_names=_app_names(orchestrator))
 
     # Text-to-speech: [voice.tts] engine (Pocket TTS by default; see voice/tts_pipecat.py).
     from .voice.tts_pipecat import build_tts
@@ -496,8 +529,11 @@ async def _run(config, announcer: VoiceAnnouncer | None = None) -> None:
     )
 
     if verifier is not None:
+        followers = ("only you, until I sleep" if _owner_follow_ups(config)
+                     else "anyone, for follow-ups")
         print(f'Leo (Pipecat) ready. Just talk to me (I know your voice), or say "{wake_name}"; '
-              'I stay awake for follow-ups. "Go to sleep" pauses that. Ctrl+C to stop.')
+              f'once you wake me I listen to {followers}. "Go to sleep" pauses that. '
+              'Ctrl+C to stop.')
     elif wake_phrases:
         print(f'Leo (Pipecat) ready. Say "{wake_name}" to start; it stays awake for '
               'follow-ups. Ctrl+C to stop.')

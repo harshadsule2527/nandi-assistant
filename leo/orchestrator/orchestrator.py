@@ -33,7 +33,7 @@ import json
 import re
 import time
 from dataclasses import dataclass
-from typing import Iterator
+from typing import Callable, Iterator
 
 from ..logging_setup import get_logger
 from ..memory import MemoryStore
@@ -228,6 +228,15 @@ class Decision:
     valid: bool = True       # False: the model called something that doesn't exist / can't be used
 
 
+class TurnInterrupted(Exception):
+    """Raised out of a turn whose caller interrupted it (you talked over Leo) before an
+    action ran: the action is skipped and the turn ends without saying anything more."""
+
+
+def _never() -> bool:
+    return False
+
+
 class Orchestrator:
     def __init__(self, config, backend: ModelBackend, memory: MemoryStore,
                  registry=None, permissions=None, ltm=None, audit=None, heavy=None):
@@ -339,20 +348,30 @@ class Orchestrator:
         return Decision("model", None, None, "".join(text))
 
     def handle_stream(self, user_text: str, session: str,
-                      extra_system: str | None = None) -> Iterator[str]:
+                      extra_system: str | None = None,
+                      cancelled: Callable[[], bool] | None = None) -> Iterator[str]:
         """Handle one turn, yielding response chunks as they are produced.
 
         ``extra_system`` appends a one-off instruction to the system prompt for
         this turn (e.g. the voice loop asking for plain spoken-style replies).
+
+        ``cancelled`` (any thread may flip it) says the caller has abandoned the turn,
+        as voice does when you talk over Leo. It is checked before each model call and
+        before any action runs or is put to you as "Should I ...?": once it is true, the
+        action is skipped (audited as cancelled) and the stream raises
+        ``TurnInterrupted``. Without it, a tool the model chose while you were
+        interrupting still ran a moment later.
         """
-        return traced_iter("leo.turn", self._turn(user_text, session, extra_system),
+        return traced_iter("leo.turn",
+                           self._turn(user_text, session, extra_system, cancelled or _never),
                            **{"leo.session": session, "leo.input_chars": len(user_text)})
 
-    def _turn(self, user_text: str, session: str, extra_system: str | None) -> Iterator[str]:
+    def _turn(self, user_text: str, session: str, extra_system: str | None,
+              cancelled: Callable[[], bool] = _never) -> Iterator[str]:
         # 0) A parked confirmation gets first claim on this turn.
         pending = self._pending.pop(session, None)
         if pending is not None:
-            msg = self._resolve_pending(pending, user_text, session)
+            msg = self._resolve_pending(pending, user_text, session, cancelled)
             if msg is not None:
                 set_attributes(**{"leo.intent": "confirm", "leo.tool": pending.tool.name})
                 yield from self._tool_reply(session, user_text, msg)
@@ -369,7 +388,8 @@ class Orchestrator:
             if hit is not None:
                 tool, args = hit
                 set_attributes(**{"leo.intent": "tool", "leo.tool": tool.name})
-                yield from self._tool_reply(session, user_text, self._run_tool(tool, args, session))
+                yield from self._tool_reply(session, user_text,
+                                             self._run_tool(tool, args, session, cancelled))
                 return
 
         model_opts = None
@@ -386,12 +406,12 @@ class Orchestrator:
                             self.heavy.model, self.heavy.model)
                 yield HEAVY_MISSING
         if model_opts is None:
-            yield from self._model_turn(user_text, session, extra_system, None)
+            yield from self._model_turn(user_text, session, extra_system, None, cancelled)
             return
 
         answered = False
         try:
-            for chunk in self._model_turn(user_text, session, extra_system, model_opts):
+            for chunk in self._model_turn(user_text, session, extra_system, model_opts, cancelled):
                 answered = True
                 yield chunk
         except (RuntimeError, OSError) as exc:
@@ -404,18 +424,19 @@ class Orchestrator:
             mark_error(f"heavy model failed: {exc}")
             set_attributes(**{"leo.heavy_fallback": True})
             yield HEAVY_FAILED
-            yield from self._model_turn(user_text, session, extra_system, None)
+            yield from self._model_turn(user_text, session, extra_system, None, cancelled)
             return
         # Bring the resident model back once the heavy one has been unloaded.
         self.heavy.schedule_rewarm(lambda: self.warmup(extra_system))
 
     def _model_turn(self, user_text: str, session: str, extra_system: str | None,
-                    model_opts: dict | None) -> Iterator[str]:
+                    model_opts: dict | None,
+                    cancelled: Callable[[], bool] = _never) -> Iterator[str]:
         # 2) Let the model decide: answer, or call tools.
         if self._agent_available():
             try:
                 set_attributes(**{"leo.intent": "agent"})
-                yield from self._agent_turn(user_text, session, extra_system, model_opts)
+                yield from self._agent_turn(user_text, session, extra_system, model_opts, cancelled)
                 return
             except _AgentUnavailable:
                 pass  # fall through to plain chat
@@ -430,6 +451,7 @@ class Orchestrator:
         messages = [Message("system", system_text), *history, Message("user", user_text)]
 
         chunks: list[str] = []
+        self._stop_if(cancelled, session)
         try:
             stream = self.backend.generate(messages, **(model_opts or {}))
             for chunk in traced_iter("leo.model", stream, **self._model_attrs(model_opts)):
@@ -497,7 +519,8 @@ class Orchestrator:
             yield call if call is not None else buf
 
     def _agent_turn(self, user_text: str, session: str, extra_system: str | None,
-                    model_opts: dict | None = None) -> Iterator[str]:
+                    model_opts: dict | None = None,
+                    cancelled: Callable[[], bool] = _never) -> Iterator[str]:
         log.info("turn", extra={"session": session, "intent": "agent"})
         specs = self.registry.function_specs()
         history = self.memory.recent(session, self.context_turns)
@@ -515,7 +538,7 @@ class Orchestrator:
             # Looked up before the model answers (e.g. a web search for "latest" questions), as
             # if it had called the tool itself: it answers from the result, not from memory.
             call = ToolCall(*first)
-            msg, _ = self._call_tool(call, session)
+            msg, _ = self._call_tool(call, session, cancelled)
             messages += [{"role": "assistant", "content": "", "tool_calls": [call.as_dict()]},
                          {"role": "tool", "content": msg, "tool_name": call.name}]
             tools_ran = True
@@ -524,6 +547,7 @@ class Orchestrator:
         steps = 0
         try:
             for _step in range(self.agent_max_steps):
+                self._stop_if(cancelled, session)
                 steps += 1
                 text, calls = [], []
                 # Until a tool has run, the start of the reply is checked for claiming an
@@ -593,7 +617,7 @@ class Orchestrator:
                                  "tool_calls": [c.as_dict() for c in calls]})
                 results = []
                 for call in calls:
-                    msg, parked = self._call_tool(call, session)
+                    msg, parked = self._call_tool(call, session, cancelled)
                     if parked:  # needs the user's yes/no first: ask, and end the turn here
                         question = (" " if said else "") + msg
                         said.append(question)
@@ -618,7 +642,8 @@ class Orchestrator:
                 if reply:
                     self.memory.add(session, "assistant", reply)
 
-    def _call_tool(self, call: ToolCall, session: str) -> tuple[str, bool]:
+    def _call_tool(self, call: ToolCall, session: str,
+                   cancelled: Callable[[], bool] = _never) -> tuple[str, bool]:
         """Run one model-requested call. Returns (message, parked_for_confirmation)."""
         resolved = self.registry.resolve_call(call.name, call.arguments)
         if resolved is None:
@@ -626,7 +651,7 @@ class Orchestrator:
             return (f"Error: {call.name} can't be used with {json.dumps(call.arguments)[:200]}. "
                     "Check the tool name and required arguments."), False
         tool, args = resolved
-        msg = self._run_tool(tool, args, session)
+        msg = self._run_tool(tool, args, session, cancelled)
         return msg, session in self._pending
 
     # -- tools ---------------------------------------------------------------
@@ -651,12 +676,27 @@ class Orchestrator:
         # No permission gate wired => fail safe and confirm anything classed.
         return self.permissions is None or self.permissions.requires_confirmation(action)
 
-    def _run_tool(self, tool: Tool, args: dict, session: str) -> str:
+    def _stop_if(self, cancelled: Callable[[], bool], session: str, tool: Tool | None = None,
+                 action: str | None = None, args: dict | None = None) -> None:
+        """End the turn if its caller has interrupted it, recording the skipped action."""
+        if not cancelled():
+            return
+        log.info("turn interrupted; stopping", extra={
+            "session": session, "skipped": tool.name if tool is not None else None})
+        set_attributes(**{"leo.interrupted": True})
+        if tool is not None:
+            self._audit(session, tool, action, args or {}, "cancelled",
+                        message="interrupted before it ran")
+        raise TurnInterrupted()
+
+    def _run_tool(self, tool: Tool, args: dict, session: str,
+                  cancelled: Callable[[], bool] = _never) -> str:
         action = tool.confirm_action_for(args)
         invalid = tool.validate(args)
         if invalid is not None:
             self._audit(session, tool, action, args, "invalid", invalid.ok, invalid.message)
             return invalid.message
+        self._stop_if(cancelled, session, tool, action, args)
         if self._needs_confirmation(action):
             self._pending[session] = _Pending(tool, args, action,
                                               time.monotonic() + self.confirm_timeout)
@@ -679,7 +719,8 @@ class Orchestrator:
         self._audit(session, tool, action, args, "ran", result.ok, result.message)
         return result.message
 
-    def _resolve_pending(self, pending: _Pending, user_text: str, session: str) -> str | None:
+    def _resolve_pending(self, pending: _Pending, user_text: str, session: str,
+                         cancelled: Callable[[], bool] = _never) -> str | None:
         """Reply for a yes/no answer to a parked action, or None if the user
         moved on (the action is dropped and the turn is handled normally)."""
         answer = _yes_no(user_text)
@@ -698,6 +739,8 @@ class Orchestrator:
         if invalid is not None:
             self._audit(session, tool, action, args, "invalid", invalid.ok, invalid.message)
             return invalid.message
+        # An interrupted "yes" is not a yes (it may have been the TV): the action is dropped.
+        self._stop_if(cancelled, session, tool, action, args)
         return self._execute(tool, args, action, session)
 
     def handle(self, user_text: str, session: str, extra_system: str | None = None) -> str:

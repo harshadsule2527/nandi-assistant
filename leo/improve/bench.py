@@ -344,6 +344,18 @@ def _normalize_text(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _app_names(config, cfg):
+    """Leo's app names, for the recogniser's hotwords as in voice (``hotwords_apps``)."""
+    if not cfg.hotwords_apps or cfg.engine == "whisper":
+        return None
+    from ..tools.app_index import AppIndex
+    from ..tools.permissions import load_permissions
+
+    perms = load_permissions(config)
+    return AppIndex(aliases=perms.allowed_apps(), deny=perms.denied_apps(),
+                    background=False).spoken_names
+
+
 def run_stt(config, result: BenchResult) -> None:
     """Word errors and speed of the speech recogniser ``[voice.stt]`` configures (the same
     code the voice pipeline runs, see ``voice/asr.py``), on your recorded clips."""
@@ -356,7 +368,7 @@ def run_stt(config, result: BenchResult) -> None:
 
         from ..voice.asr import ASRConfig, make_recognizer
         cfg = ASRConfig.from_config(config)
-        recognizer = make_recognizer(cfg)
+        recognizer = make_recognizer(cfg, extra_hotwords=_app_names(config, cfg))
     except ImportError as exc:
         result.skipped["stt"] = f"missing package: {exc.name}"
         return

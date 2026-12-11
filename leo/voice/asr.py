@@ -14,15 +14,25 @@
 A sherpa ``model`` is a folder holding ``encoder*.onnx``, ``decoder*.onnx``,
 ``joiner*.onnx`` and ``tokens.txt`` (the layout of the sherpa-onnx model releases).
 Everything runs on the CPU, leaving the GPU to the language model. No Pipecat here.
+
+Hotwords (sherpa only): ``[voice.stt] hotwords`` ("Leo"), plus, with ``hotwords_apps``, the
+names of the apps Leo can open, are listened for harder (``HotwordSource``). They are handed
+to sherpa-onnx with each stretch of speech, so a newly installed app is listened for from
+the next sentence on, without reloading the model.
 """
 
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+
+from ..logging_setup import get_logger
+
+log = get_logger("leo.voice.asr")
 
 RATE = 16000
 ENGINES = ("whisper", "sherpa-offline", "sherpa-streaming")
@@ -38,7 +48,8 @@ class ASRConfig:
     threads: int = 4
     language: str = "en"
     hotwords: str = ""              # comma separated words to listen harder for ("Leo")
-    hotwords_score: float = 2.0     # sherpa: how much harder (too high inserts them wrongly)
+    hotwords_score: float = 1.5     # sherpa: how much harder (too high inserts them wrongly)
+    hotwords_apps: bool = False     # sherpa: also the names of the apps Leo can open
     compute_type: str = "int8"
     tail_secs: float = 0.8          # streaming: silence fed after speech to flush the last words
 
@@ -54,7 +65,8 @@ class ASRConfig:
             model = str(config.resolve_path(model))
         return cls(engine=engine, model=model, threads=int(get("threads", 4)),
                    language=str(get("language", "en") or ""), hotwords=str(get("hotwords", "") or ""),
-                   hotwords_score=float(get("hotwords_score", 2.0)),
+                   hotwords_score=float(get("hotwords_score", 1.5)),
+                   hotwords_apps=bool(get("hotwords_apps", True)),
                    compute_type=str(get("compute_type", "int8")),
                    tail_secs=float(get("tail_secs", 0.8)))
 
@@ -115,19 +127,22 @@ def ensure_model(folder: str | Path, progress=print) -> Path:
     return folder
 
 
-def hotword_lines(hotwords: str, tokens_file: str | Path) -> list[str]:
-    """``hotwords`` ("Leo, Notepad") spelled in the model's own tokens, one per line, as
-    sherpa-onnx's hotwords file wants them when the model ships no BPE vocabulary: each word
-    split by longest match against ``tokens.txt`` ("Leo" -> "\u2581L e o"). A word the
-    tokens can't spell is left out."""
+def _vocab(tokens_file: str | Path) -> set[str]:
     vocab = set()
     for line in Path(tokens_file).read_text(encoding="utf-8").splitlines():
         token = line.rsplit(" ", 1)[0] if " " in line else line
         if token:
             vocab.add(token)
+    return vocab
+
+
+def spell_hotwords(phrases: Iterable[str], vocab: set[str]) -> list[str]:
+    """Each phrase spelled in the model's own tokens, as sherpa-onnx wants hotwords when the
+    model ships no BPE vocabulary: every word split by longest match against the tokens
+    ("Leo" -> "\u2581L e o"). A phrase the tokens can't spell is left out."""
     longest = max((len(t) for t in vocab), default=1)
     lines = []
-    for phrase in (h.strip() for h in hotwords.split(",")):
+    for phrase in phrases:
         pieces: list[str] = []
         for word in phrase.split():
             rest = "\u2581" + word
@@ -147,23 +162,65 @@ def hotword_lines(hotwords: str, tokens_file: str | Path) -> list[str]:
     return lines
 
 
-def _with_hotwords(cfg: "ASRConfig", files: dict[str, str], build):
-    """Build a sherpa recogniser, listening harder for ``cfg.hotwords`` when set. sherpa-onnx
-    reads hotwords from a file while it builds the recogniser, so a temporary one is used."""
-    lines = hotword_lines(cfg.hotwords, files["tokens"]) if cfg.hotwords else []
-    if not lines:
-        return build({})
-    import os
-    import tempfile
+def hotword_lines(hotwords: str, tokens_file: str | Path) -> list[str]:
+    """``hotwords`` ("Leo, Notepad"), comma separated, spelled in ``tokens.txt``'s tokens."""
+    return spell_hotwords((h.strip() for h in hotwords.split(",")), _vocab(tokens_file))
 
-    fd, path = tempfile.mkstemp(prefix="leo-hotwords-", suffix=".txt")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
-        return build({"decoding_method": "modified_beam_search", "hotwords_file": path,
-                      "hotwords_score": cfg.hotwords_score})
-    finally:
-        os.unlink(path)
+
+class HotwordSource:
+    """What a sherpa recogniser listens harder for, in the form sherpa-onnx takes with each
+    stream: phrases spelled in the model's tokens, joined with "/" ("\u2581L e o/\u2581No te p ad").
+
+    ``fixed`` is ``[voice.stt] hotwords``; ``extra()`` returns more phrases each time it is
+    called (the app names, which change when apps are installed). It must not block: it is
+    called for every stretch of speech. The spelling is redone only when the list changes."""
+
+    def __init__(self, fixed: str, tokens_file: str | Path,
+                 extra: Callable[[], Iterable[str]] | None = None):
+        self._vocab = _vocab(tokens_file)
+        self._fixed = [p.strip() for p in fixed.split(",") if p.strip()]
+        self._extra = extra
+        self._names: tuple[str, ...] | None = None
+        self._joined = "/".join(spell_hotwords(self._fixed, self._vocab))
+        self._lock = threading.Lock()
+
+    @property
+    def active(self) -> bool:
+        """Whether there is (or may later be) anything to listen for: then the recogniser
+        decodes with beam search, which hotwords need."""
+        return bool(self._joined) or self._extra is not None
+
+    def current(self) -> str:
+        if self._extra is None:
+            return self._joined
+        try:
+            names = tuple(sorted({n.strip() for n in self._extra() if n and n.strip()}))
+        except Exception:  # noqa: BLE001 - a broken app list must not stop recognition
+            log.exception("could not read the extra hotwords; using the fixed ones")
+            names = ()
+        with self._lock:
+            if names != self._names:
+                fixed = {f.lower() for f in self._fixed}
+                phrases = self._fixed + [n for n in names if n.lower() not in fixed]
+                self._joined = "/".join(spell_hotwords(phrases, self._vocab))
+                self._names = names
+                log.info("hotwords updated", extra={"phrases": len(phrases)})
+            return self._joined
+
+
+def _hotwords(cfg: "ASRConfig", tokens: str,
+              extra: Callable[[], Iterable[str]] | None) -> tuple[HotwordSource, dict]:
+    """The recogniser's hotword source, and the options to build it with (beam search and
+    the boost when there are hotwords, sherpa's faster greedy search when there are none)."""
+    source = HotwordSource(cfg.hotwords, tokens, extra if cfg.hotwords_apps else None)
+    options = ({"decoding_method": "modified_beam_search", "hotwords_score": cfg.hotwords_score}
+               if source.active else {})
+    return source, options
+
+
+def _create_stream(rec, hotwords: HotwordSource):
+    current = hotwords.current() if hotwords.active else ""
+    return rec.create_stream(current) if current else rec.create_stream()
 
 
 def to_float(pcm: bytes | np.ndarray) -> np.ndarray:
@@ -202,17 +259,18 @@ class WhisperRecognizer:
 class SherpaOfflineRecognizer:
     streaming = False
 
-    def __init__(self, cfg: ASRConfig):
+    def __init__(self, cfg: ASRConfig, extra_hotwords: Callable[[], Iterable[str]] | None = None):
         import sherpa_onnx
 
         self.cfg = cfg
         files = model_files(cfg.model)
-        self._rec = _with_hotwords(cfg, files, lambda extra: sherpa_onnx.OfflineRecognizer.from_transducer(
+        self.hotwords, options = _hotwords(cfg, files["tokens"], extra_hotwords)
+        self._rec = sherpa_onnx.OfflineRecognizer.from_transducer(
             **files, num_threads=cfg.threads, sample_rate=RATE, model_type="nemo_transducer",
-            **extra))
+            **options)
 
     def transcribe(self, audio) -> str:
-        stream = self._rec.create_stream()
+        stream = _create_stream(self._rec, self.hotwords)
         stream.accept_waveform(RATE, to_float(audio))
         self._rec.decode_stream(stream)
         return stream.result.text.strip()
@@ -226,17 +284,18 @@ class SherpaStreamingRecognizer:
 
     streaming = True
 
-    def __init__(self, cfg: ASRConfig):
+    def __init__(self, cfg: ASRConfig, extra_hotwords: Callable[[], Iterable[str]] | None = None):
         import sherpa_onnx
 
         self.cfg = cfg
         files = model_files(cfg.model)
-        self._rec = _with_hotwords(cfg, files, lambda extra: sherpa_onnx.OnlineRecognizer.from_transducer(
-            **files, num_threads=cfg.threads, sample_rate=RATE, **extra))
+        self.hotwords, options = _hotwords(cfg, files["tokens"], extra_hotwords)
+        self._rec = sherpa_onnx.OnlineRecognizer.from_transducer(
+            **files, num_threads=cfg.threads, sample_rate=RATE, **options)
         self._lock = threading.Lock()   # one decode at a time (sessions may share threads)
 
     def session(self) -> "StreamingSession":
-        stream = self._rec.create_stream()
+        stream = _create_stream(self._rec, self.hotwords)
         lang = self.cfg.language
         if lang and lang.lower() not in ("en",) and hasattr(stream, "set_option"):
             # Multilingual models take a locale ("hi-IN") or "auto"; English-only ones ignore it.
@@ -285,10 +344,13 @@ class StreamingSession:
         return self.text
 
 
-def make_recognizer(cfg: ASRConfig):
+def make_recognizer(cfg: ASRConfig, extra_hotwords: Callable[[], Iterable[str]] | None = None):
+    """The recogniser ``cfg`` asks for. ``extra_hotwords`` returns more phrases to listen
+    for (Leo's app names), read for every stretch of speech; used when ``cfg.hotwords_apps``
+    is on, by the sherpa engines (Whisper takes only ``cfg.hotwords``)."""
     if cfg.engine == "whisper":
         return WhisperRecognizer(cfg)
     ensure_model(cfg.model)
     if cfg.engine == "sherpa-offline":
-        return SherpaOfflineRecognizer(cfg)
-    return SherpaStreamingRecognizer(cfg)
+        return SherpaOfflineRecognizer(cfg, extra_hotwords)
+    return SherpaStreamingRecognizer(cfg, extra_hotwords)

@@ -61,7 +61,8 @@ with any Python 3.11+. `--help` after any command lists its options.
 | `.venv\Scripts\python -m leo voice --check` | Which engines the old voice loop can use. |
 
 In voice: start talking to wake Leo (once enrolled) or say "Hey Leo". Say "go to sleep" to
-pause it until the next "Hey Leo", and talk over Leo to interrupt it. Start with "think hard"
+pause it until the next "Hey Leo", and talk over Leo to interrupt it (an action it was about
+to take is then skipped, and a "yes" that gets talked over doesn't count). Start with "think hard"
 or "take your time" to use the bigger model.
 
 **Health and recovery**
@@ -251,8 +252,15 @@ scored against what was actually said:
 - **Hotwords**: `hotwords = "Leo"` makes the recogniser listen harder for Leo's name, which
   the wake phrases depend on. Without it Parakeet heard "Leo" 5 times in 10 ("Halio",
   "Hi Leho"), with it 10 in 10, and never added it where it wasn't said. Add other names it
-  mishears, comma separated; `hotwords_score` (default 2.0) sets how hard (too high inserts
+  mishears, comma separated; `hotwords_score` (default 1.5) sets how hard (too high inserts
   them where they weren't said).
+- **App names**: `hotwords_apps = true` (the default) also listens harder for the name of
+  every app Leo can open (its app index and nicknames such as "vs code"), so "open Claude"
+  isn't heard as "open clawed". The list is read afresh for each sentence, so an app you
+  install is covered from the next sentence on. On "open <app>" for all 143 apps on this PC
+  it opened 131 right, against 128 with "Leo" alone, with your recorded clips unchanged
+  (1.7%). Names unlike any English word (Ollama, PyCharm) still slip; give those a nickname
+  in `[apps.allow]` in `config/permissions.toml`.
 - **Hindi and Hinglish**: these English models write Hindi words as the nearest English.
   NVIDIA's multilingual Nemotron 3.5 streaming model (`language = "auto"`) does understand
   Hindi, but in a test it also wrote Indian-accented *English* in Devanagari, which Leo's
@@ -363,6 +371,14 @@ and works in any language. Other voices (the TV, other people, Leo's own voice) 
 a wake phrase. Said on their own, the `call_phrases` ("are you there", "suno", "kidhar ho",
 ...) get an instant "I'm here." Anything else you say is answered as usual.
 
+**Once you've woken Leo, it listens only to you** until it falls asleep again. Each thing
+the mic hears is checked against your voice, and other voices (the TV, a video, other
+people) are dropped: they get no reply, can't answer a "Should I ...?", can't interrupt
+Leo, and don't keep it awake. Leo goes back to sleep `wake_timeout_secs` after you, or Leo
+itself, last spoke, however much the TV goes on talking. (The TV now and then scores like
+you; this keeps that to a single reply, where it used to keep Leo talking to the TV.) A
+wake phrase in someone else's voice ("Hey Leo" from a guest) lets anyone talk, as before.
+
 Leo answers you whenever you speak, which you won't want while you're talking to someone else
 or on a call. Say **"go to sleep"** (or "stop listening", "so jao"): Leo goes back to sleep,
 and only a wake phrase ("Hey Leo") wakes it again, which also turns voice wake back on.
@@ -380,6 +396,8 @@ Settings in `[voice]`:
   In real use the TV and other background speech scored 0.50-0.65 against an enrolled voice,
   and its owner 0.71-0.88 when heard clearly. Check yours with `--check`, or with `leo bench`
   (the wake suite) once other people's clips are in `data/bench/others`.
+- `voice_follow_ups` (default `"yours"`): who Leo listens to once your voice has woken it.
+  `"yours"` = only you, `"anyone"` = everyone heard while it is awake.
 - `voice_profile`: where the profile is saved.
 - `call_phrases` and `sleep_phrases`: the phrase lists above.
 

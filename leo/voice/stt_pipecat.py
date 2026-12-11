@@ -10,8 +10,9 @@ recognisers themselves are in ``asr.py``).
   the final text a moment after you stop.
 
 All three drop a transcript that is only a stock subtitle line or one phrase looped
-(``transcript_filter``), logged as ``dropped transcript``. All three can also check, while
-Leo is asleep, whether the speech is your voice (``OwnerCheck``), for waking on it.
+(``transcript_filter``), logged as ``dropped transcript``. All three can also check whether
+the speech is your voice (``OwnerCheck``): to wake on it, and, once you have woken Leo, to
+drop speech in other voices (the TV, other people) so that only you are answered.
 
 Importing this module needs pipecat (the Python 3.12 venv).
 """
@@ -50,28 +51,42 @@ log = get_logger("leo.voice.stt")
 
 class OwnerCheck:
     """Scores a stretch of speech against your voice profile (in a thread, alongside the
-    transcription) and marks its transcript ``user_id = "owner"`` when it is you. Only
-    runs while ``wanted()`` (Leo asleep and listening for your voice)."""
+    transcription) and marks its transcript ``user_id = "owner"`` when it is you.
 
-    def __init__(self, verifier, threshold: float, wanted: Callable[[], bool] = lambda: True):
+    ``wanted()``: whether to score at all (Leo asleep, or awake for you; not while a guest
+    has woken it). ``only_owner()``: whether a transcript that isn't you is dropped (Leo
+    awake for you); ``apply`` then says not to pass it on."""
+
+    def __init__(self, verifier, threshold: float, wanted: Callable[[], bool] = lambda: True,
+                 only_owner: Callable[[], bool] = lambda: False):
         self.verifier = verifier
         self.threshold = threshold
         self.wanted = wanted
+        self.only_owner = only_owner
 
     def start(self, audio: bytes) -> asyncio.Future | None:
         if not self.wanted():
             return None
         return asyncio.ensure_future(asyncio.to_thread(self.verifier.score, audio))
 
-    async def apply(self, frame: TranscriptionFrame, check: asyncio.Future | None) -> None:
-        if check is None:
-            return
-        score = await check
-        mine = score >= self.threshold
+    async def apply(self, frame: TranscriptionFrame, check: asyncio.Future | None) -> bool:
+        """Mark ``frame`` as yours if it is; False when it must be dropped instead."""
+        mine = False
+        if check is not None:
+            score = await check
+            mine = score >= self.threshold
+            log.info("voice check", extra={"score": round(score, 3), "yours": mine,
+                                           "heard": frame.text.strip()[:80]})
         if mine:
             frame.user_id = OWNER
-        log.info("voice check", extra={"score": round(score, 3), "yours": mine,
-                                       "heard": frame.text.strip()[:80]})
+            return True
+        if self.only_owner():
+            # Unscored speech (it began while a guest had Leo awake) can't be shown to be
+            # yours either, so it is dropped too.
+            log.info("ignored speech that isn't your voice",
+                     extra={"heard": frame.text.strip()[:80]})
+            return False
+        return True
 
 
 def _drop(text: str) -> bool:
@@ -127,9 +142,10 @@ class LeoWhisperSTT(WhisperSTTService):
             if not text or _drop(text):
                 return
             frame = TranscriptionFrame(text, self._user_id, time_now_iso8601(), language)
-            if self._owner:
-                await self._owner.apply(frame, check)
+            keep = await self._owner.apply(frame, check) if self._owner else True
             check = None
+            if not keep:
+                return
             await self._handle_transcription(text, True, language)
             yield frame
         finally:
@@ -167,9 +183,10 @@ class SherpaSegmentedSTT(SegmentedSTTService):
             if not text or _drop(text):
                 return
             frame = TranscriptionFrame(text, self._user_id, time_now_iso8601())
-            if self._owner:
-                await self._owner.apply(frame, check)
+            keep = await self._owner.apply(frame, check) if self._owner else True
             check = None
+            if not keep:
+                return
             await self._handle_transcription(text, True)
             yield frame
         finally:
@@ -261,9 +278,10 @@ class SherpaStreamingSTT(STTService):
             if not text or _drop(text):
                 return
             out = TranscriptionFrame(text, self._user_id, time_now_iso8601(), finalized=True)
-            if self._owner:
-                await self._owner.apply(out, check)
+            keep = await self._owner.apply(out, check) if self._owner else True
             check = None
+            if not keep:
+                return
             await self._handle_transcription(text, True)
             await self.push_frame(out)
         except Exception as exc:  # noqa: BLE001 - one bad stretch mustn't stop the pipeline
@@ -276,8 +294,10 @@ class SherpaStreamingSTT(STTService):
 
 # -- choosing one ----------------------------------------------------------------------------
 
-def build_stt(config, owner: OwnerCheck | None = None):
-    """The speech-to-text service ``[voice.stt]`` asks for."""
+def build_stt(config, owner: OwnerCheck | None = None,
+              app_names: Callable[[], list[str]] | None = None):
+    """The speech-to-text service ``[voice.stt]`` asks for. ``app_names`` (Leo's app index)
+    is listened for harder when ``[voice.stt] hotwords_apps`` is on."""
     cfg = ASRConfig.from_config(config)
     if cfg.engine == "whisper":
         return LeoWhisperSTT(
@@ -286,7 +306,7 @@ def build_stt(config, owner: OwnerCheck | None = None):
     from .asr import make_recognizer
 
     log.info("loading speech recogniser", extra={"engine": cfg.engine, "model": cfg.model})
-    recognizer = make_recognizer(cfg)
+    recognizer = make_recognizer(cfg, extra_hotwords=app_names)
     if cfg.streaming:
         return SherpaStreamingSTT(recognizer=recognizer, owner=owner)
     return SherpaSegmentedSTT(recognizer=recognizer, owner=owner)

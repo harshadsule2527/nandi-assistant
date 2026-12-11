@@ -11,7 +11,14 @@ import numpy as np
 import pytest
 
 from leo.config import Config, load_config
-from leo.voice.asr import ASRConfig, ensure_model, hotword_lines, model_files, to_float
+from leo.voice.asr import (
+    ASRConfig,
+    HotwordSource,
+    ensure_model,
+    hotword_lines,
+    model_files,
+    to_float,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 PARAKEET = ROOT / "models" / "asr" / "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
@@ -44,6 +51,9 @@ def test_config_reads_the_engine_and_resolves_sherpa_models():
     assert cfg.engine == "sherpa-offline" and not cfg.streaming
     assert Path(cfg.model).is_absolute() and Path(cfg.model).name == "x"
     assert cfg.hotwords == "Leo" and cfg.hotwords_score == 1.5
+    assert cfg.hotwords_apps                          # on unless turned off
+    assert not ASRConfig.from_config(_config(engine="sherpa-offline", model="m",
+                                             hotwords_apps=False)).hotwords_apps
     whisper = ASRConfig.from_config(_config(engine="whisper", model="base.en"))
     assert whisper.model == "base.en"                # a size, not a path
     assert ASRConfig.from_config(_config(engine="sherpa-streaming", model="m")).streaming
@@ -67,6 +77,69 @@ def test_hotwords_are_spelled_in_the_models_tokens(tmp_path):
     tokens = _model_folder(tmp_path / "m") / "tokens.txt"
     assert hotword_lines("Leo, Notepad", tokens) == ["▁L e o", "▁No te p ad"]
     assert hotword_lines("Zebra", tokens) == []      # can't be spelled: left out
+
+
+def test_hotword_source_adds_the_app_names_and_follows_changes(tmp_path):
+    tokens = _model_folder(tmp_path / "m") / "tokens.txt"
+    apps = ["Notepad"]
+    source = HotwordSource("Leo", tokens, extra=lambda: apps)
+    assert source.active and source.current() == "▁L e o/▁No te p ad"
+    apps = ["Notepad", "notepad ", "Leo", "Zebra"]        # dupes, the fixed one, unspellable
+    assert source.current() == "▁L e o/▁No te p ad"
+    apps = []                                            # an app uninstalled
+    assert source.current() == "▁L e o"
+
+
+def test_hotword_source_without_hotwords_or_with_a_broken_app_list(tmp_path):
+    tokens = _model_folder(tmp_path / "m") / "tokens.txt"
+    assert not HotwordSource("", tokens).active          # greedy search, as before
+    assert not HotwordSource("Zebra", tokens).active     # nothing it can spell
+    later = HotwordSource("", tokens, extra=lambda: [])  # app index not built yet...
+    assert later.active and later.current() == ""        # ...beam search, nothing yet
+
+    def broken():
+        raise OSError("index gone")
+
+    assert HotwordSource("Leo", tokens, extra=broken).current() == "▁L e o"
+
+
+def test_spoken_app_names_come_without_waiting_for_the_index():
+    import threading
+
+    from leo.tools.app_index import NICKNAMES, AppEntry, AppIndex, spoken_name
+
+    assert spoken_name("Python 3.12 (64-bit)") == "Python"
+    assert spoken_name("Notepad++") == "Notepad"
+    assert spoken_name("Git FAQs (Frequently Asked Questions)") == "Git FAQs"
+    gate = threading.Event()
+
+    def slow_scan():
+        gate.wait(5)
+        return {"claude": AppEntry("Claude", "claude.lnk", "startapps")}
+
+    index = AppIndex(scanners=[slow_scan], background=True)
+    assert index.spoken_names() == []                    # still scanning: no wait, nothing yet
+    gate.set()
+    index._ready.wait(5)
+    names = index.spoken_names()
+    assert "Claude" in names and "Notepad" in names and set(NICKNAMES) <= set(names)
+
+
+def test_voice_finds_the_app_names_in_leos_tool_registry():
+    from leo.tools import ToolRegistry
+    from leo.tools.app_index import AppEntry, AppIndex
+    from leo.tools.app_launch import AppLaunchTool
+    from leo.tools.permissions import Permissions
+    from leo.voice_pipecat import _app_names
+
+    perms = Permissions({}, Path("."))
+    index = AppIndex(scanners=[lambda: {"claude": AppEntry("Claude", "c.lnk", "startapps")}],
+                     background=False)
+    registry = ToolRegistry([AppLaunchTool(perms, launcher=lambda t: None, index=index)])
+    names = _app_names(types.SimpleNamespace(registry=registry))
+    assert "Claude" in names()
+    assert _app_names(types.SimpleNamespace(registry=ToolRegistry([]))) is None
+    assert _app_names(types.SimpleNamespace(registry=None)) is None
 
 
 def test_to_float_handles_bytes_int16_and_float():
@@ -242,7 +315,7 @@ def test_build_stt_follows_the_engine(monkeypatch):
     from leo.voice import asr, stt_pipecat
 
     monkeypatch.setattr(asr, "make_recognizer",
-                        lambda cfg: _StreamingRec([]) if cfg.streaming else _OfflineRec(""))
+                        lambda cfg, **kw: _StreamingRec([]) if cfg.streaming else _OfflineRec(""))
     assert isinstance(stt_pipecat.build_stt(_config(engine="sherpa-offline", model="m")),
                       stt_pipecat.SherpaSegmentedSTT)
     assert isinstance(stt_pipecat.build_stt(_config(engine="sherpa-streaming", model="m")),
@@ -269,3 +342,28 @@ def test_parakeet_hears_leo_with_the_hotword():
     rec = make_recognizer(ASRConfig("sherpa-offline", str(PARAKEET), hotwords="Leo"))
     heard = rec.transcribe(audio).lower()
     assert "leo" in heard and "notepad" in heard
+
+
+@pytest.mark.skipif(not (PARAKEET.is_dir() and PIPER_VOICE.exists()),
+                    reason="Parakeet or the Piper voice isn't downloaded")
+def test_parakeet_hears_an_app_name_passed_as_a_hotword():
+    """Live, 2026-12-11: "Open Claude." came out as "Open clawed." until the app names were
+    hotwords. They reach sherpa with each stream, so a changed app list applies at once."""
+    import soxr
+    from piper import PiperVoice, SynthesisConfig
+
+    from leo.voice.asr import make_recognizer
+
+    voice = PiperVoice.load(str(PIPER_VOICE))
+    pcm = np.concatenate([np.frombuffer(c.audio_int16_bytes, dtype=np.int16)
+                          for c in voice.synthesize("Open Claude.", syn_config=SynthesisConfig(
+                              noise_scale=0.0, noise_w_scale=0.0))])
+    audio = soxr.resample(pcm.astype(np.float32) / 32768, voice.config.sample_rate, 16000)
+    audio = np.concatenate([np.zeros(4000, np.float32), audio.astype(np.float32),
+                            np.zeros(4000, np.float32)])
+    apps: list[str] = []
+    rec = make_recognizer(ASRConfig("sherpa-offline", str(PARAKEET), hotwords="Leo",
+                                    hotwords_apps=True), extra_hotwords=lambda: apps)
+    assert "claude" not in rec.transcribe(audio).lower()      # "Open clawed."
+    apps = ["Claude", "Notepad"]                              # the index finished building
+    assert "claude" in rec.transcribe(audio).lower()

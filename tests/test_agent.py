@@ -103,6 +103,124 @@ def test_model_call_needing_confirmation_is_parked_until_yes():
             _close(orch)
 
 
+# -- an interrupted turn runs no action --------------------------------------------------
+
+class _InterruptedWhileThinking(ScriptedBackend):
+    """You talk over Leo while the model is choosing a tool: the flag flips mid-call."""
+
+    def __init__(self, steps, stop):
+        super().__init__(steps)
+        self.stop = stop
+
+    def generate_with_tools(self, messages, tools, **opts):
+        self.stop.set()
+        yield from super().generate_with_tools(messages, tools, **opts)
+
+
+def _audit_rows(orch):
+    return [(r["tool"], r["status"], r["message"]) for r in orch.audit.recent()]
+
+
+def test_an_interrupted_turn_does_not_run_the_tool_the_model_chose():
+    # Live log, 2026-12-11: "I would give him back." (the TV) was interrupted at 55.85 s and
+    # write_document still ran at 56.42 s, opening a note in Notepad.
+    import threading
+
+    import pytest
+
+    from leo.orchestrator import TurnInterrupted
+
+    with tempfile.TemporaryDirectory() as d:
+        tmp, opened, stop = Path(d), [], threading.Event()
+        writer = WriteDocumentTool(_perms(tmp), opener=lambda app, p: opened.append(p))
+        backend = _InterruptedWhileThinking(
+            [[ToolCall("write_document", {"filename": "note.txt", "content": "hi"})]], stop)
+        orch = _orch(tmp, _perms(tmp), [writer], backend)
+        try:
+            with pytest.raises(TurnInterrupted):
+                list(orch.handle_stream("I would give him back.", "s", cancelled=stop.is_set))
+            assert not opened and not (tmp / "docs" / "note.txt").exists()
+            assert _audit_rows(orch) == [("write_document", "cancelled",
+                                          "interrupted before it ran")]
+            assert len(backend.calls) == 1          # no further model step either
+            assert orch.memory.recent("s", 10) == []  # nothing was said, nothing saved
+        finally:
+            _close(orch)
+
+
+def test_an_interrupted_turn_does_not_ask_should_i():
+    import threading
+
+    import pytest
+
+    from leo.orchestrator import TurnInterrupted
+
+    with tempfile.TemporaryDirectory() as d:
+        tmp, stop = Path(d), threading.Event()
+        root = tmp / "work"
+        root.mkdir()
+        (root / "old.txt").write_text("x")
+        perms = _perms(tmp, allow_write=[str(root)])
+        backend = _InterruptedWhileThinking([[ToolCall(
+            "file_operation", {"operation": "delete", "path": "old.txt"})]], stop)
+        orch = _orch(tmp, perms, [FileOpsTool(perms)], backend)
+        try:
+            with pytest.raises(TurnInterrupted):
+                list(orch.handle_stream("get rid of that old text file", "s",
+                                        cancelled=stop.is_set))
+            assert "s" not in orch._pending             # no question left waiting for a "yeah"
+            assert (root / "old.txt").exists()
+            assert _audit_rows(orch) == [("file_ops", "cancelled", "interrupted before it ran")]
+        finally:
+            _close(orch)
+
+
+def test_an_interrupted_yes_does_not_confirm():
+    import threading
+
+    import pytest
+
+    from leo.orchestrator import TurnInterrupted
+
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        root = tmp / "work"
+        root.mkdir()
+        (root / "old.txt").write_text("x")
+        perms = _perms(tmp, allow_write=[str(root)])
+        backend = ScriptedBackend([[ToolCall(
+            "file_operation", {"operation": "rename", "path": "old.txt", "destination": "new.txt"})]])
+        orch = _orch(tmp, perms, [FileOpsTool(perms)], backend)
+        try:
+            assert orch.handle("rename old.txt to new.txt", "s").startswith("Should I move")
+            stop = threading.Event()
+            stop.set()                                  # the "yeah" was talked over
+            with pytest.raises(TurnInterrupted):
+                list(orch.handle_stream("yeah", "s", cancelled=stop.is_set))
+            assert (root / "old.txt").exists() and not (root / "new.txt").exists()
+            assert "s" not in orch._pending
+            assert _audit_rows(orch)[0] == ("file_ops", "cancelled", "interrupted before it ran")
+        finally:
+            _close(orch)
+
+
+def test_a_turn_nobody_interrupts_runs_as_before():
+    import threading
+
+    with tempfile.TemporaryDirectory() as d:
+        tmp, opened = Path(d), []
+        writer = WriteDocumentTool(_perms(tmp), opener=lambda app, p: opened.append(p))
+        backend = ScriptedBackend([
+            [ToolCall("write_document", {"filename": "n.txt", "content": "hi"})], ["Done."]])
+        orch = _orch(tmp, _perms(tmp), [writer], backend)
+        try:
+            stop = threading.Event()
+            assert "".join(orch.handle_stream("note hi", "s", cancelled=stop.is_set)) == "Done."
+            assert len(opened) == 1
+        finally:
+            _close(orch)
+
+
 def test_tool_call_written_as_text_is_recovered():
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)

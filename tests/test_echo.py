@@ -343,6 +343,60 @@ def test_barge_in_stops_the_model_and_closes_the_turn():
     assert len(produced) == stopped_at < 100   # it stopped, instead of finishing all 1000
 
 
+def test_barge_in_while_the_model_picks_a_tool_skips_the_tool():
+    """The tool runs with nothing yielded, so closing the generator at its next chunk
+    is too late: the shared stop flag must reach the orchestrator before the action."""
+    pytest.importorskip("pipecat")
+    from leo.orchestrator import TurnInterrupted
+    from leo.voice_pipecat import relay_stream
+
+    stop, ran, thinking = threading.Event(), [], threading.Event()
+
+    def turn():                                 # stands in for orchestrator.handle_stream
+        thinking.set()
+        time.sleep(0.2)                         # the model is choosing a tool...
+        if stop.is_set():                       # ...what Orchestrator._stop_if checks
+            raise TurnInterrupted()
+        ran.append("write_document")
+        yield "I wrote it."
+
+    async def main():
+        got = []
+
+        async def push(chunk):
+            got.append(chunk)
+
+        task = asyncio.create_task(relay_stream(turn, push, stop=stop))
+        while not thinking.is_set():
+            await asyncio.sleep(0.01)
+        task.cancel()                           # you talk over Leo
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0.3)
+        return got
+
+    got = asyncio.run(main())
+    assert stop.is_set() and not ran and not got
+
+
+def test_an_interrupted_turn_is_not_reported_as_an_error():
+    pytest.importorskip("pipecat")
+    from leo.orchestrator import TurnInterrupted
+    from leo.voice_pipecat import relay_stream
+
+    def interrupted():
+        yield "Sure, "
+        raise TurnInterrupted()
+
+    got = []
+
+    async def push(chunk):
+        got.append(chunk)
+
+    asyncio.run(relay_stream(interrupted, push))
+    assert got == ["Sure, "]                     # no "Sorry, something went wrong"
+
+
 def test_an_orchestrator_error_is_spoken_not_raised():
     pytest.importorskip("pipecat")
     from leo.voice_pipecat import relay_stream

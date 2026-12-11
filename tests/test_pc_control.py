@@ -74,6 +74,23 @@ def test_app_launch_opens_installed_apps_and_respects_deny():
     assert tool.args_for("open_app", {"name": "Spotify"})["app"] == "Spotify"
 
 
+def test_my_or_the_can_be_part_of_an_app_name():
+    # Live, 2026-12-11: "open my computer" dropped the "my", fuzzy-matched "computer" and
+    # opened Computer Management, though "my computer" is Leo's nickname for File Explorer.
+    perms = _perms(Path("."), apps={"allow": {"the hub": "hub.exe"}})
+    index = _fake_index(perms, {"Computer Management": "compmgmt.msc",
+                                "Calculator": "calc.exe", "Spotify": "spotify.lnk"})
+    tool = AppLaunchTool(perms, launcher=lambda target: None, index=index)
+    assert tool.match("open my computer")["app"] == "File Explorer"
+    assert tool.match("Open my computer.")["target"] == "explorer.exe"
+    assert tool.match("open the hub")["target"] == "hub.exe"          # your alias, "the" and all
+    assert tool.match("open the calculator")["app"] == "Calculator"   # "the" still just goes
+    assert tool.match("launch my spotify app")["app"] == "Spotify"
+    assert tool.match("open computer management")["app"] == "Computer Management"
+    assert index.find_exact("my computer").name == "File Explorer"
+    assert index.find_exact("computer") is None                       # exact means exact
+
+
 # -- command runner ------------------------------------------------------------
 
 def test_command_runner_requires_confirmation_then_runs():

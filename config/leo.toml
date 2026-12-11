@@ -123,6 +123,14 @@ voice_wake_threshold = 0.68              # how closely it must sound like you (0
                                          # and other background speech got through at 0.50-0.65 under 0.5.
                                          # Check yours: python -m leo voice-enroll --check (or leo bench, wake)
 voice_profile = "data/voice_profile.json"
+# Once YOUR voice has woken Leo (with or without a wake phrase), who it listens to until it
+# sleeps: "yours" = only you. Other voices (TV, videos, other people) get no reply, can't
+# answer a "Should I ...?", can't interrupt it and don't keep it awake, so it falls asleep
+# wake_timeout_secs after you (or it) last spoke. Needed because the TV can score like you
+# now and then (0.81 once): that used to wake Leo and keep it answering the TV for half an
+# hour. "anyone" = everyone heard while awake (the old behaviour). A wake phrase said in
+# someone else's voice always lets anyone talk until Leo sleeps.
+voice_follow_ups = "yours"
 # Said on their own, these get an instant "I'm here." instead of a model reply.
 call_phrases = ["are you there", "you there", "listen", "hello", "wake up", "suno", "suniye",
                 "kidhar ho", "kahan ho", "uth jao", "utho"]
@@ -155,7 +163,15 @@ threads = 4                              # CPU threads (8 measured slower on thi
 # Words to listen harder for, comma separated (names it otherwise mishears). With "Leo" the
 # recogniser heard it 10/10 times instead of 5/10, and added it nowhere it wasn't said.
 hotwords = "Leo"
-hotwords_score = 2.0                     # sherpa: higher = harder; too high inserts the words
+# sherpa: also listen harder for the name of every app Leo can open (its app index plus the
+# spoken nicknames, ~150 names), kept up to date as apps are installed. Measured 2026-12-11 on
+# "open <app>" for all 143 apps here (synthetic voice): 131 opened right vs 128 with "Leo" alone
+# ("clawed" -> Claude, "Explore" -> Explorer); word errors on your recorded clips unchanged.
+hotwords_apps = true
+# sherpa: how much harder (higher = harder; too high inserts the words where they weren't
+# said). 1.5: with the app names, 2.0 added a wrong word on your clips (2.8% vs 1.7%), and
+# 1.5 heard "Leo" just as often as 2.0.
+hotwords_score = 1.5
 compute_type = "int8"                    # whisper only
 language = "en"                          # whisper: language code. A multilingual sherpa
                                          # model takes "auto" or a language ("en", "hi")
