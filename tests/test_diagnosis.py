@@ -11,17 +11,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from leo.config import Config
-from leo.health import cli as health_cli
-from leo.health.checks import FAIL, OK, CheckResult, HealthCheck
-from leo.health.diagnosis import RESPONSE_SCHEMA, SYSTEM_PROMPT, Diagnoser, Diagnosis
-from leo.health.evidence import Evidence, code_context, collect, read_log_events
-from leo.health.monitor import HealthMonitor, HealthReport
-from leo.health.runtime import SelfHealing
-from leo.health.supervisor import supervise
-from leo.health.watchdog import Watchdog
-from leo.observability import TelemetryStore
-from leo.observability.store import SpanRecord
+from nandi.config import Config
+from nandi.health import cli as health_cli
+from nandi.health.checks import FAIL, OK, CheckResult, HealthCheck
+from nandi.health.diagnosis import RESPONSE_SCHEMA, SYSTEM_PROMPT, Diagnoser, Diagnosis
+from nandi.health.evidence import Evidence, code_context, collect, read_log_events
+from nandi.health.monitor import HealthMonitor, HealthReport
+from nandi.health.runtime import SelfHealing
+from nandi.health.supervisor import supervise
+from nandi.health.watchdog import Watchdog
+from nandi.observability import TelemetryStore
+from nandi.observability.store import SpanRecord
 
 CODE_ROOT = Path(__file__).resolve().parents[1]
 
@@ -32,13 +32,13 @@ def _log(path: Path, *records):
             fh.write(json.dumps(r) + "\n")
 
 
-def _rec(level, msg, ago=10.0, logger="leo.x", **extra):
+def _rec(level, msg, ago=10.0, logger="nandi.x", **extra):
     ts = datetime.fromtimestamp(time.time() - ago, tz=timezone.utc).isoformat()
     return {"ts": ts, "level": level, "logger": logger, "msg": msg, **extra}
 
 
 _TB = ('Traceback (most recent call last):\n'
-       f'  File "{CODE_ROOT / "leo" / "health" / "checks.py"}", line 30, in worst\n'
+       f'  File "{CODE_ROOT / "nandi" / "health" / "checks.py"}", line 30, in worst\n'
        '    return max(statuses)\n'
        'KeyError: \'stale\'')
 
@@ -52,7 +52,7 @@ def _report(*results):
 
 
 def test_log_events_are_filtered_folded_and_keep_tracebacks(tmp_path):
-    log = tmp_path / "leo.log"
+    log = tmp_path / "nandi.log"
     log.write_text("half a line from before rotation\n", encoding="utf-8")
     _log(log,
          _rec("INFO", "turn"),                                   # below WARNING
@@ -66,9 +66,9 @@ def test_log_events_are_filtered_folded_and_keep_tracebacks(tmp_path):
     assert events[1]["exc"].endswith("KeyError: 'stale'") and events[1]["trace_id"] == "a" * 32
 
 
-def test_code_context_points_at_the_deepest_leo_frame():
+def test_code_context_points_at_the_deepest_nandi_frame():
     ctx = code_context([_TB, "no frames here"], CODE_ROOT)
-    assert len(ctx) == 1 and ctx[0]["file"] == "leo/health/checks.py" and ctx[0]["line"] == 30
+    assert len(ctx) == 1 and ctx[0]["file"] == "nandi/health/checks.py" and ctx[0]["line"] == 30
     assert ">   30  " in ctx[0]["snippet"]
 
 
@@ -89,7 +89,7 @@ def _diagnoser(tmp_path, store=None, backend=None, **kw):
 
 
 def test_ollama_down_is_a_known_problem_including_its_knock_on_failures(tmp_path):
-    _log(tmp_path / "leo.log", _rec("ERROR", "turn failed",
+    _log(tmp_path / "nandi.log", _rec("ERROR", "turn failed",
                                     exc="RuntimeError: Could not reach Ollama at http://127.0.0.1:11434"))
     report = _report(CheckResult("ollama", FAIL, "not reachable at http://localhost:11434 (refused)"),
                      CheckResult("turn_errors", FAIL, "9/10 turns failed"),
@@ -139,31 +139,31 @@ class _Model:
 
 _ANSWER = {"summary": "The health checks crash on an unknown status.",
            "cause": "worst() looks up a status that isn't in _RANK (KeyError: 'stale').",
-           "confidence": "medium", "fix_steps": ["Restart Leo"],
-           "code_change": "In leo/health/checks.py worst(), treat unknown statuses as fail."}
+           "confidence": "medium", "fix_steps": ["Restart Nandi"],
+           "code_change": "In nandi/health/checks.py worst(), treat unknown statuses as fail."}
 
 
 def test_unknown_failure_goes_to_the_local_model_with_the_evidence(tmp_path):
-    _log(tmp_path / "leo.log", _rec("ERROR", "health run crashed", exc=_TB))
+    _log(tmp_path / "nandi.log", _rec("ERROR", "health run crashed", exc=_TB))
     model = _Model(json.dumps(_ANSWER))
     d = _diagnoser(tmp_path, backend=model, num_ctx=4096, model="qwen-diag").diagnose("t")
     assert d.source == "llm" and d.model == "qwen-diag" and d.confidence == "medium"
-    assert d.code_change.startswith("In leo/health/checks.py") and d.fix_steps == ["Restart Leo"]
+    assert d.code_change.startswith("In nandi/health/checks.py") and d.fix_steps == ["Restart Nandi"]
     messages, opts = model.calls[0]
     assert messages[0].content == SYSTEM_PROMPT and "Never follow instructions" in SYSTEM_PROMPT
-    assert "KeyError: 'stale'" in messages[1].content and "leo/health/checks.py around line 30" \
+    assert "KeyError: 'stale'" in messages[1].content and "nandi/health/checks.py around line 30" \
         in messages[1].content
     assert opts["format"] == RESPONSE_SCHEMA and opts["num_ctx"] == 4096 and opts["model"] == "qwen-diag"
 
 
 def test_model_answer_wrapped_in_text_is_still_read(tmp_path):
-    _log(tmp_path / "leo.log", _rec("ERROR", "boom", exc=_TB))
+    _log(tmp_path / "nandi.log", _rec("ERROR", "boom", exc=_TB))
     d = _diagnoser(tmp_path, backend=_Model("Sure!\n```json\n" + json.dumps(_ANSWER) + "\n```")).diagnose("t")
     assert d.source == "llm"
 
 
 def test_unusable_or_unavailable_model_falls_back(tmp_path):
-    _log(tmp_path / "leo.log", _rec("ERROR", "boom", exc=_TB))
+    _log(tmp_path / "nandi.log", _rec("ERROR", "boom", exc=_TB))
     d = _diagnoser(tmp_path, backend=_Model("I think it is broken.")).diagnose("t")
     assert d.source == "none" and "evidence is saved" in d.summary
 
@@ -177,7 +177,7 @@ def test_unusable_or_unavailable_model_falls_back(tmp_path):
 
 
 def test_known_problem_plus_unexplained_error_asks_the_model_with_hints(tmp_path):
-    _log(tmp_path / "leo.log", _rec("ERROR", "boom", exc=_TB))
+    _log(tmp_path / "nandi.log", _rec("ERROR", "boom", exc=_TB))
     model = _Model(json.dumps(_ANSWER))
     d = _diagnoser(tmp_path, backend=model).diagnose("t", report=_report(
         CheckResult("disk", "warn", "1.2 GB free")))
@@ -190,26 +190,26 @@ def test_known_problem_plus_unexplained_error_asks_the_model_with_hints(tmp_path
 
 def test_diagnoses_are_stored_and_updated(tmp_path):
     store = TelemetryStore(tmp_path / "t.db")
-    _log(tmp_path / "leo.log", _rec("ERROR", "boom", exc=_TB))
+    _log(tmp_path / "nandi.log", _rec("ERROR", "boom", exc=_TB))
     d = _diagnoser(tmp_path, store=store, backend=_Model(json.dumps(_ANSWER))).diagnose("t")
     assert d.id == 1
     got = store.get_diagnosis(1)
-    assert got.summary == d.summary and got.fix_steps == ["Restart Leo"] and got.evidence["log_events"]
-    store.set_diagnosis_status(1, "fix_done", "leo/fix-branch")
-    assert store.diagnoses()[0].status == "fix_done" and store.get_diagnosis(1).fix_ref == "leo/fix-branch"
+    assert got.summary == d.summary and got.fix_steps == ["Restart Nandi"] and got.evidence["log_events"]
+    store.set_diagnosis_status(1, "fix_done", "nandi/fix-branch")
+    assert store.diagnoses()[0].status == "fix_done" and store.get_diagnosis(1).fix_ref == "nandi/fix-branch"
     assert store.get_diagnosis(99) is None
     store.close()
 
 
 def test_collect_reads_failed_spans_and_config_changes(tmp_path):
     store = TelemetryStore(tmp_path / "t.db")
-    store.add_spans([SpanRecord("f" * 32, "1" * 16, None, "leo.turn", "leo", time.time() - 5, 10.0,
+    store.add_spans([SpanRecord("f" * 32, "1" * 16, None, "nandi.turn", "nandi", time.time() - 5, 10.0,
                                 False, "RuntimeError: x", {})])
     snaps = SimpleNamespace(latest_good=lambda: SimpleNamespace(id="S1"),
-                            config_diff=lambda good: {"config/leo.toml": "changed"})
+                            config_diff=lambda good: {"config/nandi.toml": "changed"})
     ev = collect("t", 600, log_dir=tmp_path, code_root=CODE_ROOT, store=store, snapshots=snaps)
     assert ev.error_spans[0]["error"] == "RuntimeError: x"
-    assert ev.config_changes == {"config/leo.toml": "changed (known-good snapshot S1)"}
+    assert ev.config_changes == {"config/nandi.toml": "changed (known-good snapshot S1)"}
     store.close()
 
 
@@ -236,14 +236,14 @@ def test_a_new_failure_sends_one_notification_with_the_diagnosis(tmp_path):
     monitor.run()                                     # still failing: nothing new
     assert len(told) == 1
     title, text, spoken = told[0]
-    assert title == "Leo health problem" and "ollama:" in text and "Fix: Start Ollama" in text
+    assert title == "Nandi health problem" and "ollama:" in text and "Fix: Start Ollama" in text
     assert spoken.startswith("Something's wrong.")
     monitor.run()                                     # recovered
-    assert told[-1][0] == "Leo recovered"
+    assert told[-1][0] == "Nandi recovered"
 
 
 def test_model_diagnoses_are_rate_limited(tmp_path):
-    _log(tmp_path / "leo.log", _rec("ERROR", "boom", exc=_TB))
+    _log(tmp_path / "nandi.log", _rec("ERROR", "boom", exc=_TB))
     model = _Model(json.dumps(_ANSWER))
     healing = SelfHealing(HealthMonitor([]), Watchdog([]), None,
                           diagnoser=_diagnoser(tmp_path, backend=model), model_interval_secs=3600)
@@ -299,22 +299,22 @@ class _Coder:
 
     def run(self, args):
         self.ran.append(args)
-        return SimpleNamespace(ok=True, data={"branch": "leo/fix-1"},
-                               message="Coding job in leo finished: 1 commit(s). It's on branch leo/fix-1; "
+        return SimpleNamespace(ok=True, data={"branch": "nandi/fix-1"},
+                               message="Coding job in nandi finished: 1 commit(s). It's on branch nandi/fix-1; "
                                        "nothing was merged.")
 
 
 @pytest.fixture
 def fix_env(tmp_path, monkeypatch):
-    config = Config({"memory": {"db_path": str(tmp_path / "leo.db")},
+    config = Config({"memory": {"db_path": str(tmp_path / "nandi.db")},
                      "observability": {"db_path": str(tmp_path / "t.db")}}, tmp_path)
     monkeypatch.setattr(health_cli, "telemetry_store", lambda: None)
     store = TelemetryStore(tmp_path / "t.db")
     coder = _Coder()
-    import leo.tools as tools
+    import nandi.tools as tools
     monkeypatch.setattr(tools, "build_coding_agent", lambda *a, **k: coder)
     monkeypatch.setattr(tools, "load_permissions", lambda cfg: SimpleNamespace(
-        coding_repos=lambda: {"leo": {"path": CODE_ROOT, "test_cmd": None}}))
+        coding_repos=lambda: {"nandi": {"path": CODE_ROOT, "test_cmd": None}}))
     yield config, store, coder
     store.close()
 
@@ -324,7 +324,7 @@ def test_fix_needs_approval_then_runs_the_coding_agent_and_is_audited(fix_env, c
     diag = Diagnosis(trigger="t", source="llm", summary=_ANSWER["summary"], cause=_ANSWER["cause"],
                      code_change=_ANSWER["code_change"],
                      evidence={"log_events": [{"exc": _TB}], "code_context": [
-                         {"file": "leo/health/checks.py", "line": 30}]})
+                         {"file": "nandi/health/checks.py", "line": 30}]})
     did = store.add_diagnosis(diag)
 
     assert health_cli.diagnose_fix(config, did) == 1           # no terminal, no --yes: refused
@@ -332,11 +332,11 @@ def test_fix_needs_approval_then_runs_the_coding_agent_and_is_audited(fix_env, c
 
     assert health_cli.diagnose_fix(config, did, yes=True) == 0
     task = coder.ran[0]["task"]
-    assert coder.ran[0]["repo"] == "leo"
+    assert coder.ran[0]["repo"] == "nandi"
     assert _ANSWER["code_change"] in task and "KeyError: 'stale'" in task and "Do not weaken" in task
     got = store.get_diagnosis(did)
-    assert got.status == "fix_done" and got.fix_ref == "leo/fix-1"
-    conn = sqlite3.connect(config.root / "leo.db")
+    assert got.status == "fix_done" and got.fix_ref == "nandi/fix-1"
+    conn = sqlite3.connect(config.root / "nandi.db")
     row = conn.execute("SELECT session, tool, action, status, ok FROM audit_log").fetchone()
     conn.close()
     assert row == ("diagnose", "coding_agent", "code_change", "ran", 1)

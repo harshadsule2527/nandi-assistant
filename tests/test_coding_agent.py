@@ -7,14 +7,14 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from leo.audit import AuditLog
-from leo.config import load_config
-from leo.memory import MemoryStore
-from leo.models.mock_backend import MockBackend
-from leo.orchestrator import Orchestrator
-from leo.tools import ToolRegistry
-from leo.tools.coding_agent import CodingAgentTool
-from leo.tools.permissions import Permissions
+from nandi.audit import AuditLog
+from nandi.config import load_config
+from nandi.memory import MemoryStore
+from nandi.models.mock_backend import MockBackend
+from nandi.orchestrator import Orchestrator
+from nandi.tools import ToolRegistry
+from nandi.tools.coding_agent import CodingAgentTool
+from nandi.tools.permissions import Permissions
 
 _GIT_ID = ["-c", "user.name=Test", "-c", "user.email=test@example.com"]
 
@@ -75,11 +75,11 @@ def test_job_runs_on_branch_in_worktree_and_leaves_checkout_alone():
             cmd, cwd = calls[0]
             assert "--auto-test" in cmd and "make the greeting friendlier" in cmd
             assert cwd != repo and cwd.parent == tmp / "wt"    # ran in its own worktree
-            # The user's checkout is untouched; the change lives on the leo/ branch only.
+            # The user's checkout is untouched; the change lives on the nandi/ branch only.
             assert (repo / "app.py").read_text(encoding="utf-8") == "print('hi')\n"
             assert _git(repo, "branch", "--show-current").strip() == "main"
             branch = tool.last.branch
-            assert branch.startswith("leo/make-the-greeting-friendlier")
+            assert branch.startswith("nandi/make-the-greeting-friendlier")
             assert "hello" in _git(repo, "show", f"{branch}:app.py")
         finally:
             orch.memory.close()
@@ -93,7 +93,7 @@ def test_job_with_no_changes_cleans_up_branch():
         _, tool = _tool(tmp, repo, lambda cmd, cwd, env, t: (0, "No changes made."))
         res = tool.run(tool.match("coding task for proj to do nothing"))
         assert "made no changes" in res.message
-        assert "leo/" not in _git(repo, "branch", "--list")
+        assert "nandi/" not in _git(repo, "branch", "--list")
 
 
 def test_rejects_unknown_repo_and_non_git_dir():

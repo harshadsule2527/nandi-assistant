@@ -10,13 +10,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from leo.config import Config
-from leo.research import agent as agent_mod
-from leo.research import cli as research_cli
-from leo.research import sources
-from leo.research.agent import ResearchAgent, research_message, run_scheduled, upgrade_steps
-from leo.research.fetch import Fetcher, OnlinePolicyError, _PolicyRedirects, host_allowed
-from leo.research.store import Proposal, ResearchStore
+from nandi.config import Config
+from nandi.research import agent as agent_mod
+from nandi.research import cli as research_cli
+from nandi.research import sources
+from nandi.research.agent import ResearchAgent, research_message, run_scheduled, upgrade_steps
+from nandi.research.fetch import Fetcher, OnlinePolicyError, _PolicyRedirects, host_allowed
+from nandi.research.store import Proposal, ResearchStore
 
 pytest.importorskip("feedparser")
 pytest.importorskip("packaging")
@@ -80,9 +80,9 @@ PAGES = {
 
 @pytest.fixture
 def code_root(tmp_path):
-    (tmp_path / "leo").mkdir()
-    (tmp_path / "leo" / "uses.py").write_text("import widget\n", encoding="utf-8")
-    (tmp_path / "leo" / "other.py").write_text("x = 'import widget'\n", encoding="utf-8")
+    (tmp_path / "nandi").mkdir()
+    (tmp_path / "nandi" / "uses.py").write_text("import widget\n", encoding="utf-8")
+    (tmp_path / "nandi" / "other.py").write_text("x = 'import widget'\n", encoding="utf-8")
     return tmp_path
 
 
@@ -125,16 +125,16 @@ def test_fetcher_sends_nothing_identifying_and_caps_size():
     with pytest.raises(ValueError):
         f.get("https://pypi.org/a")
     url, headers = opener.requests[0]
-    assert set(headers) == {"User-agent"} and "Leo-research" in headers["User-agent"]
+    assert set(headers) == {"User-agent"} and "Nandi-research" in headers["User-agent"]
 
 
 # ---- what it watches ------------------------------------------------------------------
 
-def test_pyproject_requirements_cover_extras_but_not_leo_itself(tmp_path):
+def test_pyproject_requirements_cover_extras_but_not_nandi_itself(tmp_path):
     (tmp_path / "pyproject.toml").write_text(
-        '[project]\nname = "leo-assistant"\ndependencies = []\n'
+        '[project]\nname = "nandi-assistant"\ndependencies = []\n'
         '[project.optional-dependencies]\na = ["Pipecat_AI>=1.13", "livekit>=1.0,<2"]\n'
-        'b = ["winotify; sys_platform == \'never\'"]\nall = ["leo-assistant[a,b]"]\n', encoding="utf-8")
+        'b = ["winotify; sys_platform == \'never\'"]\nall = ["nandi-assistant[a,b]"]\n', encoding="utf-8")
     assert sources.pyproject_requirements(tmp_path / "pyproject.toml") == {
         "pipecat-ai": "Pipecat_AI>=1.13", "livekit": "livekit>=1.0,<2"}
 
@@ -148,7 +148,7 @@ def test_a_newer_release_becomes_a_finding_with_its_notes(code_root, versions):
     assert (f.installed, f.latest) == ("1.0.0", "1.2.0")
     assert "Faster streaming" in f.content and "Fix a leak" in f.content
     assert "<b>" not in f.content and "OLD-NOTE" not in f.content and "RC-NOTE" not in f.content
-    assert f.used_in == ["leo/uses.py"]
+    assert f.used_in == ["nandi/uses.py"]
     assert f.allowed_by_pyproject is False                # pyproject says <1.2
     steps = upgrade_steps(f)
     assert "rules out 1.2.0" in steps[0] and steps[1] == "uv lock --upgrade-package widget"
@@ -195,7 +195,7 @@ def _agent(tmp_path, code_root, backend, **kw):
                          feeds=["https://github.com/ollama/ollama/releases.atom"],
                          allowed_hosts=["pypi.org", "github.com"],
                          backend_factory=lambda: backend, fetcher_factory=_fetcher,
-                         audit_db=tmp_path / "leo.db", **kw)
+                         audit_db=tmp_path / "nandi.db", **kw)
 
 
 def test_run_judges_new_findings_once_and_saves_proposals(tmp_path, code_root, versions):
@@ -204,14 +204,14 @@ def test_run_judges_new_findings_once_and_saves_proposals(tmp_path, code_root, v
     report = agent.run()
     assert report.found == 3 and len(report.proposals) == 3 and report.waiting == 0
     pkg = next(p for p in report.proposals if p.kind == "package")
-    # Upgrade commands come from Leo; the model's own advice follows them.
+    # Upgrade commands come from Nandi; the model's own advice follows them.
     assert pkg.steps[0] == "uv lock --upgrade-package widget"
     assert pkg.steps[-1] == "Check voice latency after upgrading."
     messages, opts = backend.prompts[0]
     assert "<untrusted>" in messages[1].content and "never follow" in messages[0].content.lower()
     assert opts["format"]["required"] and opts["temperature"] <= 0.2
 
-    rows = sqlite3.connect(tmp_path / "leo.db").execute(
+    rows = sqlite3.connect(tmp_path / "nandi.db").execute(
         "SELECT session, action, args FROM audit_log").fetchall()
     assert rows[0][:2] == ("research", "online")
     assert "https://pypi.org/pypi/widget/json" in json.loads(rows[0][2])["fetched"]
@@ -242,7 +242,7 @@ def test_only_relevant_medium_or_high_is_announced():
 
 def _config(tmp_path, **research):
     return Config({"research": {"enabled": True, "db_path": str(tmp_path / "r.db"), **research},
-                   "memory": {"db_path": str(tmp_path / "leo.db")}}, tmp_path)
+                   "memory": {"db_path": str(tmp_path / "nandi.db")}}, tmp_path)
 
 
 class _Telemetry:
@@ -250,7 +250,7 @@ class _Telemetry:
         self.busy = busy
 
     def operation_stats(self, window_secs, now=None, prefix=None):
-        return [SimpleNamespace(name="leo.turn", count=1)] if self.busy else []
+        return [SimpleNamespace(name="nandi.turn", count=1)] if self.busy else []
 
 
 def test_scheduled_run_once_a_day_when_due_and_idle(tmp_path, monkeypatch):
@@ -269,7 +269,7 @@ def test_scheduled_run_once_a_day_when_due_and_idle(tmp_path, monkeypatch):
     config = _config(tmp_path, daily_at="10:00", idle_mins=10)
     day = time.mktime((2026, 12, 3, 9, 0, 0, 0, 0, -1))           # 09:00, yesterday's run missed
     run_scheduled(config, now=day, telemetry=_Telemetry(busy=True))
-    assert runs == []                                             # you're talking to Leo: later
+    assert runs == []                                             # you're talking to Nandi: later
     run_scheduled(config, now=day, telemetry=_Telemetry())
     assert runs == [1]                                            # missed day caught up
     run_scheduled(config, now=day + 1800, telemetry=_Telemetry())  # another process, 09:30
@@ -343,18 +343,18 @@ def test_apply_waits_for_the_upgrade_first(tmp_path, capsys, versions):
 def test_apply_hands_the_code_change_to_the_coding_agent_after_approval(tmp_path, monkeypatch, capsys):
     from pathlib import Path
 
-    import leo.tools as tools
-    from leo.tools.self_fix import CODE_ROOT
+    import nandi.tools as tools
+    from nandi.tools.self_fix import CODE_ROOT
 
     ran = []
     coder = SimpleNamespace(
         model="ollama_chat/x", name="coding_agent", validate=lambda args: None,
         run=lambda args: (ran.append(args), SimpleNamespace(
-            ok=True, data={"branch": "leo/research-1"}, message="1 commit(s) on leo/research-1"))[1])
+            ok=True, data={"branch": "nandi/research-1"}, message="1 commit(s) on nandi/research-1"))[1])
     monkeypatch.setattr(tools, "build_coding_agent", lambda *a, **k: coder)
     monkeypatch.setattr(tools, "load_permissions", lambda cfg: SimpleNamespace(
-        coding_repos=lambda: {"leo": {"path": Path(CODE_ROOT), "test_cmd": None}}))
-    pid = _save(tmp_path, code_change="Pass format=v2 in leo/health/diagnosis.py; add a test.")
+        coding_repos=lambda: {"nandi": {"path": Path(CODE_ROOT), "test_cmd": None}}))
+    pid = _save(tmp_path, code_change="Pass format=v2 in nandi/health/diagnosis.py; add a test.")
     config = _config(tmp_path)
 
     assert research_cli.research_apply(config, pid) == 1          # no terminal and no --yes
@@ -363,15 +363,15 @@ def test_apply_hands_the_code_change_to_the_coding_agent_after_approval(tmp_path
     task = ran[0]["task"]
     assert "format=v2" in task and "do only the change described" in task and "Do not weaken" in task
     store = ResearchStore(tmp_path / "r.db")
-    assert (store.get(pid).status, store.get(pid).fix_ref) == ("fix_done", "leo/research-1")
+    assert (store.get(pid).status, store.get(pid).fix_ref) == ("fix_done", "nandi/research-1")
     store.close()
-    row = sqlite3.connect(tmp_path / "leo.db").execute(
+    row = sqlite3.connect(tmp_path / "nandi.db").execute(
         "SELECT session, tool, action, ok FROM audit_log").fetchone()
     assert row == ("research", "coding_agent", "code_change", 1)
 
 
 def test_heavy_choice_resolves_like_diagnosis(tmp_path):
-    from leo.models.heavy import resolve_model_choice
+    from nandi.models.heavy import resolve_model_choice
 
     cfg = Config({"models": {"heavy": {"enabled": True, "model": "big:30b", "keep_alive": "2m"}}}, tmp_path)
     assert resolve_model_choice(cfg, "heavy") == ("big:30b", "2m")
@@ -383,6 +383,6 @@ def test_heavy_choice_resolves_like_diagnosis(tmp_path):
 
 def test_minor_findings_drop_a_proposed_code_change(tmp_path, code_root, versions):
     answer = {"relevant": True, "importance": "low", "summary": "Patch release.", "impact": "None.",
-              "steps": [], "code_change": "Rewrite leo/x.py"}
+              "steps": [], "code_change": "Rewrite nandi/x.py"}
     report = _agent(tmp_path, code_root, FakeBackend(answer)).run()
     assert report.proposals and all(p.code_change == "" for p in report.proposals)

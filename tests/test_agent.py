@@ -3,16 +3,16 @@
 import tempfile
 from pathlib import Path
 
-from leo.audit import AuditLog
-from leo.config import load_config
-from leo.memory import MemoryStore
-from leo.models.base import ModelBackend, ToolCall
-from leo.orchestrator import Orchestrator
-from leo.tools import ToolRegistry
-from leo.tools.file_ops import FileOpsTool
-from leo.tools.open_file import OpenFileTool, parse_query
-from leo.tools.permissions import Permissions
-from leo.tools.write_document import WriteDocumentTool
+from nandi.audit import AuditLog
+from nandi.config import load_config
+from nandi.memory import MemoryStore
+from nandi.models.base import ModelBackend, ToolCall
+from nandi.orchestrator import Orchestrator
+from nandi.tools import ToolRegistry
+from nandi.tools.file_ops import FileOpsTool
+from nandi.tools.open_file import OpenFileTool, parse_query
+from nandi.tools.permissions import Permissions
+from nandi.tools.write_document import WriteDocumentTool
 
 
 class ScriptedBackend(ModelBackend):
@@ -106,7 +106,7 @@ def test_model_call_needing_confirmation_is_parked_until_yes():
 # -- an interrupted turn runs no action --------------------------------------------------
 
 class _InterruptedWhileThinking(ScriptedBackend):
-    """You talk over Leo while the model is choosing a tool: the flag flips mid-call."""
+    """You talk over Nandi while the model is choosing a tool: the flag flips mid-call."""
 
     def __init__(self, steps, stop):
         super().__init__(steps)
@@ -128,7 +128,7 @@ def test_an_interrupted_turn_does_not_run_the_tool_the_model_chose():
 
     import pytest
 
-    from leo.orchestrator import TurnInterrupted
+    from nandi.orchestrator import TurnInterrupted
 
     with tempfile.TemporaryDirectory() as d:
         tmp, opened, stop = Path(d), [], threading.Event()
@@ -153,7 +153,7 @@ def test_an_interrupted_turn_does_not_ask_should_i():
 
     import pytest
 
-    from leo.orchestrator import TurnInterrupted
+    from nandi.orchestrator import TurnInterrupted
 
     with tempfile.TemporaryDirectory() as d:
         tmp, stop = Path(d), threading.Event()
@@ -180,7 +180,7 @@ def test_an_interrupted_yes_does_not_confirm():
 
     import pytest
 
-    from leo.orchestrator import TurnInterrupted
+    from nandi.orchestrator import TurnInterrupted
 
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
@@ -296,12 +296,12 @@ def test_open_file_finds_best_match_and_never_opens_programs():
 
 
 def test_strip_wake_phrase():
-    from leo.voice_pipecat import strip_wake_phrase
-    phrases = ["hey leo", "leo"]
-    assert strip_wake_phrase("Hey Leo, open notepad.", phrases) == "open notepad."
-    assert strip_wake_phrase("hey, Leo! What time is it?", phrases) == "What time is it?"
-    assert strip_wake_phrase("Leo open spotify", phrases) == "open spotify"
-    assert strip_wake_phrase("Hey Leo.", phrases) == ""
+    from nandi.voice_pipecat import strip_wake_phrase
+    phrases = ["hey nandi", "nandi"]
+    assert strip_wake_phrase("Hey Nandi, open notepad.", phrases) == "open notepad."
+    assert strip_wake_phrase("hey, Nandi! What time is it?", phrases) == "What time is it?"
+    assert strip_wake_phrase("Nandi open spotify", phrases) == "open spotify"
+    assert strip_wake_phrase("Hey Nandi.", phrases) == ""
     assert strip_wake_phrase("open chrome", phrases) == "open chrome"
 
 
@@ -373,7 +373,7 @@ def test_repeated_false_claim_becomes_an_honest_failure():
 
 
 def test_ordinary_answers_are_not_treated_as_claims():
-    from leo.orchestrator.orchestrator import _claims_action
+    from nandi.orchestrator.orchestrator import _claims_action
 
     for claim in ["Notepad is opening now.", "Sure, let's open Notepad.", "Opening Notepad.",
                   "Your reminder to drink water in two minutes has been set.",
@@ -401,7 +401,7 @@ def test_ordinary_answers_are_not_treated_as_claims():
 
 def test_each_checked_sentence_is_spoken_without_waiting_for_more():
     # The start of a reply used to be held until 80 characters had arrived, so "Sure." waited
-    # for most of the next sentence before Leo said anything.
+    # for most of the next sentence before Nandi said anything.
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
         produced = []
@@ -439,7 +439,7 @@ def test_a_claim_in_a_later_sentence_is_still_caught():
 
 
 def test_split_sentences():
-    from leo.orchestrator.orchestrator import _split_sentences
+    from nandi.orchestrator.orchestrator import _split_sentences
 
     assert _split_sentences("Sure. Tok") == ("Sure. ", "Tok")
     assert _split_sentences("Sure.") == ("", "Sure.")            # might be "3.5": wait for more

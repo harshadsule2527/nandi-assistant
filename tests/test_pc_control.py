@@ -7,16 +7,16 @@ from pathlib import Path
 
 import pytest
 
-from leo.audit import AuditLog
-from leo.config import load_config
-from leo.memory import MemoryStore
-from leo.models.mock_backend import MockBackend
-from leo.orchestrator import Orchestrator
-from leo.tools import ToolRegistry
-from leo.tools.app_launch import AppLaunchTool
-from leo.tools.command_runner import CommandRunnerTool
-from leo.tools.file_ops import FileOpsTool
-from leo.tools.permissions import Permissions
+from nandi.audit import AuditLog
+from nandi.config import load_config
+from nandi.memory import MemoryStore
+from nandi.models.mock_backend import MockBackend
+from nandi.orchestrator import Orchestrator
+from nandi.tools import ToolRegistry
+from nandi.tools.app_launch import AppLaunchTool
+from nandi.tools.command_runner import CommandRunnerTool
+from nandi.tools.file_ops import FileOpsTool
+from nandi.tools.permissions import Permissions
 
 
 def _perms(root: Path, **sections) -> Permissions:
@@ -51,7 +51,7 @@ def test_command_allow_list_matches_whole_tokens():
 # -- app launch ----------------------------------------------------------------
 
 def _fake_index(perms, apps):
-    from leo.tools.app_index import AppEntry, AppIndex
+    from nandi.tools.app_index import AppEntry, AppIndex
     scan = lambda: {k.lower(): AppEntry(k, v, "startapps") for k, v in apps.items()}  # noqa: E731
     return AppIndex(aliases=perms.allowed_apps(), deny=perms.denied_apps(),
                     scanners=[scan], background=False)
@@ -76,7 +76,7 @@ def test_app_launch_opens_installed_apps_and_respects_deny():
 
 def test_my_or_the_can_be_part_of_an_app_name():
     # Live, 2026-12-11: "open my computer" dropped the "my", fuzzy-matched "computer" and
-    # opened Computer Management, though "my computer" is Leo's nickname for File Explorer.
+    # opened Computer Management, though "my computer" is Nandi's nickname for File Explorer.
     perms = _perms(Path("."), apps={"allow": {"the hub": "hub.exe"}})
     index = _fake_index(perms, {"Computer Management": "compmgmt.msc",
                                 "Calculator": "calc.exe", "Spotify": "spotify.lnk"})
@@ -197,7 +197,7 @@ def test_file_ops_move_and_rename_confirmed():
 
 def test_file_ops_delete_goes_to_trash(monkeypatch):
     pytest.importorskip("send2trash")
-    import leo.tools.file_ops as file_ops
+    import nandi.tools.file_ops as file_ops
     trashed = []
     monkeypatch.setattr(file_ops, "_trash", lambda p: trashed.append(p))
     with tempfile.TemporaryDirectory() as d:

@@ -4,9 +4,9 @@ import math
 import os
 import tempfile
 
-from leo.memory.embeddings import HashingEmbedder
-from leo.memory.vector_store import LongTermMemory
-from leo.tools.memory_tools import RecallTool, RememberTool
+from nandi.memory.embeddings import HashingEmbedder
+from nandi.memory.vector_store import LongTermMemory
+from nandi.tools.memory_tools import RecallTool, RememberTool
 
 
 def test_hashing_embedder_deterministic_and_normalized():

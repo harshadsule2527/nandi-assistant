@@ -1,4 +1,4 @@
-"""Waking Leo on your voice: the voice profile, the speaker check, the Pipecat wake gate,
+"""Waking Nandi on your voice: the voice profile, the speaker check, the Pipecat wake gate,
 and the instant replies to call and sleep phrases."""
 
 import asyncio
@@ -8,8 +8,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from leo.config import Config, load_config
-from leo.voice.speaker import (
+from nandi.config import Config, load_config
+from nandi.voice.speaker import (
     MODEL_FILE,
     VoiceProfile,
     setup_voice_wake,
@@ -67,7 +67,7 @@ def test_setup_voice_wake_needs_a_profile_unless_off(tmp_path):
 
 needs_model = pytest.mark.skipif(
     not (voice_id_available() and SPEAKER_MODEL.exists() and PIPER_VOICE.exists()),
-    reason="needs sherpa-onnx, models/speaker (leo voice-enroll downloads it) and the Piper voice")
+    reason="needs sherpa-onnx, models/speaker (nandi voice-enroll downloads it) and the Piper voice")
 
 
 def _say(text: str) -> np.ndarray:
@@ -83,11 +83,11 @@ def _say(text: str) -> np.ndarray:
 
 @needs_model
 def test_verifier_knows_the_enrolled_voice_and_rejects_noise(tmp_path):
-    from leo.voice.speaker import SpeakerVerifier
+    from nandi.voice.speaker import SpeakerVerifier
 
     verifier = SpeakerVerifier(SPEAKER_MODEL)
     assert verifier.score(_say("are you there")) == 0.0          # nothing enrolled yet
-    lines = ["Leo, are you there? I need a hand with something.",
+    lines = ["Nandi, are you there? I need a hand with something.",
              "Open my project folder and tell me what changed since yesterday.",
              "Listen, remind me to call my mother this evening at seven."]
     profile = VoiceProfile([verifier.embed(_say(t)).tolist() for t in lines], verifier.model)
@@ -106,10 +106,10 @@ def test_verifier_knows_the_enrolled_voice_and_rejects_noise(tmp_path):
 
 @needs_model
 def test_setup_voice_wake_loads_the_saved_profile(tmp_path):
-    from leo.voice.speaker import SpeakerVerifier
+    from nandi.voice.speaker import SpeakerVerifier
 
     v = SpeakerVerifier(SPEAKER_MODEL)
-    VoiceProfile([v.embed(_say("Leo, are you there?")).tolist()], v.model).save(
+    VoiceProfile([v.embed(_say("Nandi, are you there?")).tolist()], v.model).save(
         tmp_path / "profile.json")
     verifier, threshold = setup_voice_wake(_config(tmp_path, voice_wake="auto",
                                                    voice_wake_threshold=0.6))
@@ -145,7 +145,7 @@ def _mark(check, text="kidhar ho"):
 
 
 def test_owner_check_marks_your_voice_only_when_asked():
-    from leo.voice.stt_pipecat import OwnerCheck
+    from nandi.voice.stt_pipecat import OwnerCheck
 
     wanted = {"on": True}
     check = OwnerCheck(_FakeVerifier(0.8), 0.5, wanted=lambda: wanted["on"])
@@ -158,7 +158,7 @@ def test_owner_check_marks_your_voice_only_when_asked():
 
 
 def test_owner_check_drops_other_voices_while_awake_for_you():
-    from leo.voice.stt_pipecat import OwnerCheck
+    from nandi.voice.stt_pipecat import OwnerCheck
 
     only = {"on": True}
     check = OwnerCheck(_FakeVerifier(0.55), 0.68, only_owner=lambda: only["on"])
@@ -177,11 +177,11 @@ def test_wake_gate_opens_for_your_voice_and_sleeps_on_request():
     from pipecat.turns.types import ProcessFrameResult
     from pipecat.utils.asyncio.task_manager import TaskManager
 
-    from leo.voice.voice_wake import VOICE, VoiceWakeStrategy
+    from nandi.voice.voice_wake import VOICE, VoiceWakeStrategy
 
     async def scenario():
         tm = TaskManager()
-        gate = VoiceWakeStrategy(phrases=["hey leo"], timeout=30)
+        gate = VoiceWakeStrategy(phrases=["hey nandi"], timeout=30)
         await gate.setup(types.SimpleNamespace(task_manager=tm))
         woke, turns = [], []
 
@@ -215,7 +215,7 @@ def test_wake_gate_opens_for_your_voice_and_sleeps_on_request():
         await gate.process_frame(_transcript("are you there", user="owner"))
         assert len(turns) == 1
         # ...until a wake phrase, which also turns waking on your voice back on.
-        await gate.process_frame(_transcript("hey leo"))
+        await gate.process_frame(_transcript("hey nandi"))
         assert len(turns) == 2 and not gate.voice_paused
         await gate.cleanup()
 
@@ -225,9 +225,9 @@ def test_wake_gate_opens_for_your_voice_and_sleeps_on_request():
 async def _gate(**kwargs):
     from pipecat.utils.asyncio.task_manager import TaskManager
 
-    from leo.voice.voice_wake import VoiceWakeStrategy
+    from nandi.voice.voice_wake import VoiceWakeStrategy
 
-    gate = VoiceWakeStrategy(phrases=["hey leo"], **kwargs)
+    gate = VoiceWakeStrategy(phrases=["hey nandi"], **kwargs)
     await gate.setup(types.SimpleNamespace(task_manager=TaskManager()))
     turns, slept = [], []
 
@@ -247,7 +247,7 @@ async def _gate(**kwargs):
 
 
 def test_awake_for_you_only_your_words_get_through_and_keep_it_awake():
-    """This morning's failure: the TV woke Leo once by sounding like its owner, then kept
+    """This morning's failure: the TV woke Nandi once by sounding like its owner, then kept
     it awake and answered for half an hour. Awake for you, the TV's sound, partial words
     and (unchecked) transcripts start no turn and don't hold the window open."""
     from pipecat.frames.frames import (
@@ -273,14 +273,14 @@ def test_awake_for_you_only_your_words_get_through_and_keep_it_awake():
             for frame in tv:
                 assert await gate.process_frame(frame) == STOP
             await asyncio.sleep(0.05)
-        assert slept == [1] and not gate.only_owner         # ...and Leo fell asleep anyway
+        assert slept == [1] and not gate.only_owner         # ...and Nandi fell asleep anyway
         assert len(turns) == 1
         await gate.cleanup()
 
     asyncio.run(scenario())
 
 
-def test_awake_for_you_stays_awake_while_leo_talks():
+def test_awake_for_you_stays_awake_while_nandi_talks():
     from pipecat.frames.frames import BotSpeakingFrame
 
     async def scenario():
@@ -301,12 +301,12 @@ def test_a_guest_wake_phrase_lets_anyone_talk_and_yours_does_not():
 
     async def scenario():
         gate, turns, _slept = await _gate(timeout=30)
-        await gate.process_frame(_transcript("hey leo"))                # a guest
+        await gate.process_frame(_transcript("hey nandi"))                # a guest
         assert not gate.only_owner and not gate.needs_voice_check       # anyone; no scoring
         assert (await gate.process_frame(VADUserStartedSpeakingFrame())
                 == ProcessFrameResult.CONTINUE)
         gate.sleep()
-        await gate.process_frame(_transcript("hey leo", user="owner"))  # you, by name
+        await gate.process_frame(_transcript("hey nandi", user="owner"))  # you, by name
         assert gate.only_owner and len(turns) == 2
         await gate.cleanup()
 
@@ -324,7 +324,7 @@ def test_voice_follow_ups_anyone_is_the_old_behaviour():
 
 
 def test_voice_follow_ups_setting():
-    from leo.voice_pipecat import _owner_follow_ups
+    from nandi.voice_pipecat import _owner_follow_ups
 
     def cfg(**voice):
         base = load_config()
@@ -337,9 +337,9 @@ def test_voice_follow_ups_setting():
 
 
 def test_voice_wake_off_is_the_plain_wake_phrase_gate():
-    from leo.voice.voice_wake import VoiceWakeStrategy
+    from nandi.voice.voice_wake import VoiceWakeStrategy
 
-    gate = VoiceWakeStrategy(phrases=["hey leo"], timeout=30, voice=False)
+    gate = VoiceWakeStrategy(phrases=["hey nandi"], timeout=30, voice=False)
     assert not gate.listening_for_voice and not gate.needs_voice_check and not gate.only_owner
 
 
@@ -361,10 +361,10 @@ class _NoModel:
 def _reply(text, *, on_sleep=None, orchestrator=None):
     from pipecat.frames.frames import LLMContextFrame, LLMTextFrame
 
-    from leo.voice_pipecat import _build_leo_llm_processor
+    from nandi.voice_pipecat import _build_nandi_llm_processor
 
-    proc = _build_leo_llm_processor(
-        orchestrator or _NoModel(), "s", ["hey leo", "leo"],
+    proc = _build_nandi_llm_processor(
+        orchestrator or _NoModel(), "s", ["hey nandi", "nandi"],
         call_phrases=["are you there", "suno", "kidhar ho"],
         sleep_phrases=["go to sleep", "so jao"], on_sleep=on_sleep, sleep_reply="Okay.")
     pushed = []
@@ -378,15 +378,15 @@ def _reply(text, *, on_sleep=None, orchestrator=None):
 
 
 def test_call_phrases_get_an_instant_reply():
-    from leo.voice_pipecat import CALL_REPLY
+    from nandi.voice_pipecat import CALL_REPLY
 
     assert _reply("Suno!") == CALL_REPLY
-    assert _reply("Hey Leo, are you there?") == CALL_REPLY
+    assert _reply("Hey Nandi, are you there?") == CALL_REPLY
     assert _reply("Kidhar ho?") == CALL_REPLY
-    assert _reply("Hey Leo.") == "Yes?"
+    assert _reply("Hey Nandi.") == "Yes?"
 
 
-def test_sleep_phrase_puts_leo_to_sleep_only_with_a_wake_gate():
+def test_sleep_phrase_puts_nandi_to_sleep_only_with_a_wake_gate():
     slept = []
     assert _reply("Go to sleep.", on_sleep=lambda: slept.append(1)) == "Okay."
     assert slept == [1]

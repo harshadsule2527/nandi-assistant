@@ -1,4 +1,4 @@
-# Leo — Voice-First Personal AI Assistant
+# Nandi — Voice-First Personal AI Assistant
 
 > A Jarvis-style, voice-first personal assistant with an orchestrator + specialist-agent
 > architecture. Local-first by design, with an opt-in cloud seam for heavy reasoning.
@@ -11,7 +11,7 @@ Last updated: 2026-12-04
 
 ## 1. Vision & guiding principles
 
-Leo is a voice-first assistant that helps with day-to-day tasks and can control the user's
+Nandi is a voice-first assistant that helps with day-to-day tasks and can control the user's
 PC (apps, files, commands) within scoped permissions. Chat is a fallback; **voice is the
 primary interface**.
 
@@ -25,7 +25,7 @@ primary interface**.
 3. **Safety is built in, not bolted on.** Destructive or outward-facing actions require
    confirmation. Permissions are deny-by-default. Everything the assistant does is logged.
 4. **Deterministic recovery; proven, reversible self-modification.** Auto-recover from
-   *known* failures automatically. Leo may change itself only when tests and benchmarks prove
+   *known* failures automatically. Nandi may change itself only when tests and benchmarks prove
    the change, it is within the autonomy level the owner chose, and it can be rolled back
    (Phase 6). Framework switches, major versions and code written from web content always
    need human approval.
@@ -63,7 +63,7 @@ primary interface**.
 └───────────────┬────────────────────────────────────────────────┘
                 │ (local socket / HTTP to the service)
 ┌───────────────▼────────────────────────────────────────────────┐
-│  LEO CORE SERVICE                                                │
+│  NANDI CORE SERVICE                                                │
 │                                                                  │
 │  ┌────────────────────────────────────────────────────────┐    │
 │  │ ORCHESTRATOR (router)                                    │    │
@@ -103,10 +103,10 @@ primary interface**.
 ### 4.1 Voice I/O
 | Stage      | Choice                          | Runs on | Notes                                  |
 |------------|---------------------------------|---------|----------------------------------------|
-| Wake word  | openWakeWord (or Porcupine)     | CPU     | "Hey Leo". Low CPU.                     |
+| Wake word  | openWakeWord (or Porcupine)     | CPU     | "Hey Nandi". Low CPU.                     |
 | STT        | faster-whisper (`base`/`small`) | **CPU** | int8; keeps GPU free for the LLM.       |
 | TTS        | Piper                           | **CPU** | Fast, offline, good quality.            |
-| Barge-in   | Custom VAD + playback interrupt | CPU     | User can cut Leo off mid-sentence.      |
+| Barge-in   | Custom VAD + playback interrupt | CPU     | User can cut Nandi off mid-sentence.      |
 
 Target: **< 800 ms to first spoken word**, via streaming at every stage.
 
@@ -115,7 +115,7 @@ Target: **< 800 ms to first spoken word**, via streaming at every stage.
   routing, chat, tool use, light coding.
 - **On-demand local (optional):** a 14B with CPU offload — only if the user later wants fully
   offline heavy tasks and accepts slowness. Off by default.
-- **No cloud models:** Leo runs only local models; no cloud or paid model path, not even
+- **No cloud models:** Nandi runs only local models; no cloud or paid model path, not even
   opt-in (decided 2026-12-10; the unbuilt cloud stub was removed).
 
 ### 4.3 Orchestrator
@@ -173,7 +173,7 @@ Architecture — the LLM is the decision-maker, but it is **caged** by a determi
   flips to live AND the audit log shows acceptable behavior.
 - **Live mode is a manual, explicit toggle** — never defaulted, never enabled by the assistant.
 - Risk limits live in `config/trading.toml` and are enforced in code, not prompts.
-- Leo's standard rule holds: the assistant will not place real trades on the user's behalf
+- Nandi's standard rule holds: the assistant will not place real trades on the user's behalf
   without the user's explicit go-live decision; this module is the user's own software acting
   under limits the user set.
 
@@ -181,11 +181,11 @@ Architecture — the LLM is the decision-maker, but it is **caged** by a determi
 
 ## 5. Security model (full PC control)
 
-- **Deny-by-default permissions.** Leo operates only inside allow-listed directories and an
+- **Deny-by-default permissions.** Nandi operates only inside allow-listed directories and an
   allow-listed set of apps/commands. Everything else is refused.
 - **Confirmation gates.** Delete, overwrite, mass file ops, running arbitrary commands, and
   anything outward-facing require a spoken/typed "yes".
-- **Prompt-injection defense.** Content Leo *reads* (files, future emails/web) is data, never
+- **Prompt-injection defense.** Content Nandi *reads* (files, future emails/web) is data, never
   commands. Instructions embedded in read content are surfaced to the user, not executed.
 - **Full audit log.** Every command/action recorded with timestamp and outcome.
 - **Rollback.** Known-good snapshots so self-healing can restore rather than improvise.
@@ -195,14 +195,14 @@ Architecture — the LLM is the decision-maker, but it is **caged** by a determi
 ## 6. Suggested repository layout
 
 ```
-Leo_Assistant/
+Nandi_Assistant/
 ├─ IMPLEMENTATION_PLAN.md        # this file
 ├─ README.md
 ├─ pyproject.toml / requirements.txt
 ├─ config/
-│  ├─ leo.toml                   # models, permissions, schedules, paths
+│  ├─ nandi.toml                   # models, permissions, schedules, paths
 │  └─ permissions.toml           # allow-listed dirs/apps/commands
-├─ leo/
+├─ nandi/
 │  ├─ core/                      # service entrypoint, state, config
 │  ├─ orchestrator/              # router, intent, permission gate
 │  ├─ models/                    # ModelBackend interface + local/cloud impls
@@ -230,20 +230,20 @@ Leo_Assistant/
       WebRTC echo cancellation (livekit's prebuilt module), replacing the half-duplex mute
       (kept as fallback); an interrupted answer stops the model. First version ran the
       canceller in Pipecat's audio filters: a standalone test on the laptop speakers removed
-      24–29 dB of echo, but in the first live session (2026-12-02) Leo heard its own first
-      words about 1 s into 4 replies and answered them. Now Leo drives the mic and speakers
+      24–29 dB of echo, but in the first live session (2026-12-02) Nandi heard its own first
+      words about 1 s into 4 replies and answered them. Now Nandi drives the mic and speakers
       itself (sounddevice callbacks feed the canceller in step with the sound card,
-      `leo/voice/aec_transport.py`); verified in simulation and on the real devices (no gaps,
-      no errors). Still to do: `leo echo-check` (after `--no-aec` shows the mic hears the
+      `nandi/voice/aec_transport.py`); verified in simulation and on the real devices (no gaps,
+      no errors). Still to do: `nandi echo-check` (after `--no-aec` shows the mic hears the
       speakers) and a live session on speakers, then tick.*
-- [ ] Wake word. *Works by matching "hey leo" in the transcript; a trained wake-word model
+- [ ] Wake word. *Works by matching "hey nandi" in the transcript; a trained wake-word model
       (so Whisper doesn't run on all speech) is still to do.*
 - [ ] Wake on the owner's voice, in any words ("are you there", "suno", "kidhar ho").
-      *Built: speaker recognition (CAM++ via sherpa-onnx, `leo/voice/speaker.py`), one-time
-      `leo voice-enroll`, checked against each segment while asleep
-      (`leo/voice/voice_wake.py`); instant reply to call phrases; "go to sleep" pauses it
+      *Built: speaker recognition (CAM++ via sherpa-onnx, `nandi/voice/speaker.py`), one-time
+      `nandi voice-enroll`, checked against each segment while asleep
+      (`nandi/voice/voice_wake.py`); instant reply to call phrases; "go to sleep" pauses it
       until a wake phrase. Verified end to end with synthetic voices through the real
-      pipeline: the enrolled voice scored 0.74 and woke Leo, another voice scored 0.32 and was
+      pipeline: the enrolled voice scored 0.74 and woke Nandi, another voice scored 0.32 and was
       ignored. Still to do: enroll the real voice, check `voice-enroll --check` scores
       (own voice vs. TV or another person), a live session, then tick.*
 - [x] Orchestrator with basic intent routing (phrase patterns, then model function calling).
@@ -254,7 +254,7 @@ Leo_Assistant/
       remember / recall / forget.
 - [x] Permission + confirmation layer.
 - [x] Text-chat fallback.
-- [x] Tool-calling eval set (`python -m leo eval`) to choose models and catch regressions.
+- [x] Tool-calling eval set (`python -m nandi eval`) to choose models and catch regressions.
 **Done when:** you can hold a spoken conversation, get answers, set reminders, and it
 remembers context — fully offline.
 
@@ -267,40 +267,40 @@ remembers context — fully offline.
       only when asked ("think hard", "take your time", "use the big model") and for
       diagnosis; spoken heads-up first; falls back to the 7B if not pulled or it fails to
       load; re-warms the 7B after it unloads. Ollama `:cloud` models refused for it.*
-- [x] ~~Opt-in cloud model for the heavy path.~~ *Dropped 2026-12-10: Leo stays fully local,
+- [x] ~~Opt-in cloud model for the heavy path.~~ *Dropped 2026-12-10: Nandi stays fully local,
       no paid or online models; the stub was removed.*
 - [x] Expanded permissions config + audit log coverage.
 - [x] Spoken reminders and coding-job results in the Pipecat voice path (plus a Windows
-      toast, so they are seen when Leo's window is not in front).
+      toast, so they are seen when Nandi's window is not in front).
 - [x] MCP client, so new tools come from existing servers behind the same permission gate.
       *Official `mcp` SDK on a background event loop; stdio and streamable-HTTP servers from
       `[mcp.servers.*]` in permissions.toml. Deny-by-default (`allow` lists), every call
       confirmed unless `no_confirm` (destructive tools always), audited as
-      `mcp:<server>:<tool>`, results labelled as data. `leo mcp` lists tools; health check +
+      `mcp:<server>:<tool>`, results labelled as data. `nandi mcp` lists tools; health check +
       watchdog reconnect; tool list follows reconnects.*
 
 ### Phase 3 — Self-healing
 - [x] Full observability (traces/metrics). *OpenTelemetry spans for turns, model calls
       (time to first token), tools and memory recall, plus Pipecat's voice spans, stored in a
       local SQLite file (`data/telemetry.db`, no collector, nothing sent out). Metrics are
-      computed from the spans; JSON logs carry trace ids. `leo status`, `GET /status`.*
+      computed from the spans; JSON logs carry trace ids. `nandi status`, `GET /status`.*
 - [x] Health checks + watchdog (auto-restart dead components). *Checks: Ollama + model,
       DB integrity, disk, failed-turn rate, latency. Watchdog restarts the reminder notifier
       (dead or hung) and a local Ollama, with backoff and a crash-loop limit.
-      `leo supervise <command>` restarts a crashed Leo process.*
-- [x] Known-good snapshots + rollback. *Config files + a consistent SQLite backup of Leo's
+      `nandi supervise <command>` restarts a crashed Nandi process.*
+- [x] Known-good snapshots + rollback. *Config files + a consistent SQLite backup of Nandi's
       DB + the git commit, taken after healthy checks (daily, or when config changed).
-      `leo supervise` rolls config back to known-good on a crash loop after a config edit
+      `nandi supervise` rolls config back to known-good on a crash loop after a config edit
       (never permissions.toml or data). Data restore is manual and confirmed
-      (`leo snapshot restore`); every restore is itself snapshotted, so it can be undone.
+      (`nandi snapshot restore`); every restore is itself snapshotted, so it can be undone.
       Code is never rolled back automatically (approval-gated).*
 - [x] LLM failure-diagnosis from logs → proposes fix; code changes approval-gated. *Runs on
       a newly failing check and on a supervisor crash loop (one notification with cause and
-      fix), or `leo diagnose`. Known failures answered by a deterministic playbook (works with
+      fix), or `nandi diagnose`. Known failures answered by a deterministic playbook (works with
       Ollama down); the rest by the local model with structured output over an evidence
       bundle (log errors + tracebacks, failed spans, source at the failing lines, config
       changes, crash stderr). Local backend only; log text treated as data. Code fixes run only
-      via `leo diagnose fix <id>` after approval, as a coding-agent job on its own branch.*
+      via `nandi diagnose fix <id>` after approval, as a coding-agent job on its own branch.*
 - [x] Scheduler runs health checks at configured times. *APScheduler: interval plus
       crontab-style `[health] cron` times; notifies on failure and recovery.*
 
@@ -308,28 +308,28 @@ remembers context — fully offline.
 - [x] Decide online policy (this component needs internet — explicit, manual enable).
       *Off until `[research] enabled = true`; the only component that goes online. HTTPS GET
       to `allowed_hosts` only (pypi.org, github.com), redirects elsewhere refused, generic
-      User-Agent, no cookies or personal data, size cap and timeout (`leo/research/fetch.py`).
+      User-Agent, no cookies or personal data, size cap and timeout (`nandi/research/fetch.py`).
       Every request logged; every run in the audit log with the URLs fetched. Judging is local
       (Ollama `:cloud` refused).*
 - [x] Research agent monitors sources → summarizes relevant improvements. *Every pyproject
       dependency on PyPI (yanked and pre-releases skipped) with GitHub release notes since the
       installed version, plus RSS/Atom feeds (Ollama, Aider). Each new finding is judged once by
-      the local model with structured output (relevant, importance, summary, impact for Leo's
+      the local model with structured output (relevant, importance, summary, impact for Nandi's
       files, steps, code change), fetched text treated as untrusted. Daily from `daily_at`,
-      only when nobody has talked to Leo for `idle_mins`; catches up a missed day; one run
+      only when nobody has talked to Nandi for `idle_mins`; catches up a missed day; one run
       across processes (file lock + last run). Live test 2026-12-03: 34 pages, 21 findings;
       top ones mcp 2.3.0 (major, outside pyproject's range) and pipecat-ai 1.17.0. The 30B
       judged far better than the 7B (which invented files), so `model = "heavy"` is the default.*
 - [x] Produces reviewable proposals/PRs. **Never** silent self-edits. *Proposals in
-      `data/research.db`; `leo research list | show | apply | done | dismiss`. Upgrade
-      commands are written by Leo, never taken from the model or the page. `apply` shows the
+      `data/research.db`; `nandi research list | show | apply | done | dismiss`. Upgrade
+      commands are written by Nandi, never taken from the model or the page. `apply` shows the
       exact task, needs your yes, and runs the coding agent on its own branch (never merged or
       pushed, audited). Package upgrades must be installed first. Code changes are kept only for
       relevant medium or high findings.*
 
 ### Phase 5 — Trading agent (crypto, autonomous within limits)
-*Deferred (2026-12-03): the owner is building a separate trading application. Later, Leo
-will use that application (e.g. as an MCP server behind Leo's permission gate) rather than
+*Deferred (2026-12-03): the owner is building a separate trading application. Later, Nandi
+will use that application (e.g. as an MCP server behind Nandi's permission gate) rather than
 trade by itself; the items below then apply to that integration.*
 - [ ] Pick exchange; wire adapter in **testnet/paper mode only**.
 - [ ] Market-data feed + feature/signal layer.
@@ -340,15 +340,15 @@ trade by itself; the items below then apply to that integration.*
 - [ ] Live mode behind an explicit, manual user toggle (not before paper results are reviewed).
 
 ### Phase 6 — Self-improvement (closed loop)
-*Added 2026-12-03. Goal: once built, Leo improves its own speed and quality by itself:
+*Added 2026-12-03. Goal: once built, Nandi improves its own speed and quality by itself:
 Phase 4 learns what is new, Phase 3's safety net protects, and this phase closes the loop:
 **try → prove → adopt → watch → roll back if worse**. A change is adopted only when
 measurements show it is no worse anywhere and better somewhere, and only within the
 autonomy level the owner chose. Order: after Phase 2's cloud item, before the §10 fixes.*
 
-- [x] **Benchmark suite** (`leo bench`), the measure of "better". *`leo/improve/bench.py`:
+- [x] **Benchmark suite** (`nandi bench`), the measure of "better". *`nandi/improve/bench.py`:
       tools (the eval plus the owner's reviewed cases: pass rate, decision time), reply (five
-      prompts: first words and full reply), stt (the owner's clips from `leo stt record`
+      prompts: first words and full reply), stt (the owner's clips from `nandi stt record`
       through Whisper as configured: word error rate with `jiwer`, time per audio second), wake
       (owner clips and `data/bench/others/` against the voice profile: lowest owner score, gap
       to other voices), memory (ten facts and questions: recall). The model is asked at
@@ -359,10 +359,10 @@ autonomy level the owner chose. Order: after Phase 2's cloud item, before the §
       again in a later run before it is rejected. Reply speed is measured through the
       orchestrator, not the full voice pipeline. Live check 2026-12-03: 81 s per run; tools
       95.7% on qwen2.5:7b in both runs of a trial (repeatable).*
-- [x] **Trial runner.** *`leo/improve/trial.py`. Package: `uv lock --upgrade-package
+- [x] **Trial runner.** *`nandi/improve/trial.py`. Package: `uv lock --upgrade-package
       name==version` on a scratch copy of pyproject/uv.lock, then a new venv identical to
-      Leo's (`uv pip sync` of its exact versions), benchmarked, upgraded, tested, benchmarked.
-      Setting: Leo's own venv with a config overlay (`LEO_CONFIG_EXTRA`); the owner's files are
+      Nandi's (`uv pip sync` of its exact versions), benchmarked, upgraded, tested, benchmarked.
+      Setting: Nandi's own venv with a config overlay (`NANDI_CONFIG_EXTRA`); the owner's files are
       never touched. Code: a copy of the tree as it is (uncommitted changes included), patched
       with the coding agent's branch diff. Trials write no telemetry (it would skew probation),
       log every command to `trial.log`, and stop when the owner starts talking. Live check
@@ -370,7 +370,7 @@ autonomy level the owner chose. Order: after Phase 2's cloud item, before the §
       benchmarks): adopt; qwen2.5:3b as the everyday model in 181 s: first words 1384 -> 850 ms
       but tools no better, so proposed, not adopted. A real switchover and undo on a throwaway
       venv put dateparser and uv.lock forward and back exactly.*
-- [x] **Autonomy levels** (`[improve] level`, default 1). *`leo/improve/policy.py`. Level 1
+- [x] **Autonomy levels** (`[improve] level`, default 1). *`nandi/improve/policy.py`. Level 1
       adopts package updates in range when tests pass and nothing got worse (no gain needed:
       their value is fixes the benchmark can't see), and settings only with a quality gain; a
       setting that is only faster is proposed, because the benchmark can't yet judge a
@@ -381,15 +381,15 @@ autonomy level the owner chose. Order: after Phase 2's cloud item, before the §
       `min_release_age_days` (from the lock's upload times), checked before the trial, since a
       trial already runs the package's code. Simpler and more exact than `exclude-newer`,
       which would also force downgrades of current packages. Every adoption and undo is audited.*
-- [x] **Adopt safely.** *`leo/improve/adopt.py`. A switch happens only while no Leo process
+- [x] **Adopt safely.** *`nandi/improve/adopt.py`. A switch happens only while no Nandi process
       runs (each holds a lock file in `data/run/`): Windows locks a running program's files.
-      Under `leo supervise`, an idle Leo exits with code 75 and the supervisor switches before
-      restarting it; otherwise at the next start or `leo improve switchover`. The live state
+      Under `nandi supervise`, an idle Nandi exits with code 75 and the supervisor switches before
+      restarting it; otherwise at the next start or `nandi improve switchover`. The live state
       must still match the trial, then a snapshot, then every replaced file and package version
-      is recorded; a failed step undoes everything. Leo never commits: changes show as
+      is recorded; a failed step undoes everything. Nandi never commits: changes show as
       uncommitted. The owner is told what changed, with the numbers.*
-- [x] **Watch and auto-rollback.** *`leo/improve/watch.py`: for `probation_hours` real
-      conversations (telemetry `leo.turn`) are compared with `baseline_days` before; errors up
+- [x] **Watch and auto-rollback.** *`nandi/improve/watch.py`: for `probation_hours` real
+      conversations (telemetry `nandi.turn`) are compared with `baseline_days` before; errors up
       10 points or first words 30% slower undoes the change at the next switch, and it is
       never tried again. A crash loop under the supervisor undoes the change in probation
       first. Wake and STT failures in live use aren't tracked yet (no telemetry for them).*
@@ -398,8 +398,8 @@ autonomy level the owner chose. Order: after Phase 2's cloud item, before the §
       setting values listed in `[improve.explore]` (a Whisper size, a persona, a memory model)
       are tried. Still to do: searching online (Ollama library, Hugging Face) for new speech,
       voice and speaker models.*
-- [x] **Learn from its own use.** *`leo/improve/cases.py`: a request followed by a correction
-      ("no, I meant...") is saved for review; `leo improve review` asks what Leo should have
+- [x] **Learn from its own use.** *`nandi/improve/cases.py`: a request followed by a correction
+      ("no, I meant...") is saved for review; `nandi improve review` asks what Nandi should have
       done, and the answer joins `data/evals/own_cases.jsonl`, which every benchmark (so every
       trial) includes as its own measure. Prompt variants are tried by listing `app.persona`
       values in `[improve.explore]`. Failed turns alone aren't mined: the span doesn't keep the
@@ -408,23 +408,23 @@ autonomy level the owner chose. Order: after Phase 2's cloud item, before the §
       tolerances, decision rules, trials through a fake shell (package, too-new release,
       failing tests, regression, no baseline, setting overlay, patch that no longer applies,
       owner talking), switchover and undo (comments kept, failure undone, stale state, another
-      Leo running), probation (regression undone, good change kept), corrections to cases, the
+      Nandi running), probation (regression undone, good change kept), corrections to cases, the
       cycle and its back-off, the supervised restart.*
-- [x] **One start for everything.** *`leo start` runs supervised Pipecat voice (`--no-voice`:
-      the service) and `leo autostart on` puts it in the Windows Startup folder
-      (`leo/health/autostart.py`, no admin rights). Chat starts the same background features
-      as voice. Several Leo processes can run at once; one owns the shared jobs (health,
+- [x] **One start for everything.** *`nandi start` runs supervised Pipecat voice (`--no-voice`:
+      the service) and `nandi autostart on` puts it in the Windows Startup folder
+      (`nandi/health/autostart.py`, no admin rights). Chat starts the same background features
+      as voice. Several Nandi processes can run at once; one owns the shared jobs (health,
       diagnosis, research, self-improvement, probation) through `data/run/background.lock`
-      and another takes over when it exits (`leo/health/owner.py`); a second voice or
-      `leo start` exits cleanly instead of answering twice.*
-- [x] **Mistakes worked on at the next quiet moment.** *`leo/health/idle.py`: what failed
+      and another takes over when it exits (`nandi/health/owner.py`); a second voice or
+      `nandi start` exits cleanly instead of answering twice.*
+- [x] **Mistakes worked on at the next quiet moment.** *`nandi/health/idle.py`: what failed
       while you talked (failed spans, ERROR log lines since the last diagnosis) gets one
-      diagnosis once nobody has talked to Leo for `[diagnosis] idle_mins`; then the cycle's
+      diagnosis once nobody has talked to Nandi for `[diagnosis] idle_mins`; then the cycle's
       `mistakes` run mines corrections and, at level 2, writes and tries the proposed fix
       (`[improve] mistake_gap_mins`; daily sources wait for the daily run). Trial steps and
-      coding jobs run through `leo/improve/proc.py`: stopped with their process tree within a
-      second of you talking or Leo exiting, recorded as "wait", and a trial left "trialing"
-      by a Leo that stopped is tried again. Tests: `tests/test_background.py` (13) and 4 more
+      coding jobs run through `nandi/improve/proc.py`: stopped with their process tree within a
+      second of you talking or Nandi exiting, recorded as "wait", and a trial left "trialing"
+      by a Nandi that stopped is tried again. Tests: `tests/test_background.py` (13) and 4 more
       in `tests/test_improve.py`.*
 
 ### Later — "server" evolution
@@ -438,7 +438,7 @@ autonomy level the owner chose. Order: after Phase 2's cloud item, before the §
   multi-file reasoning needs the opt-in cloud route or a GPU upgrade.
 - **Latency vs quality trade-off** in voice — streaming everywhere is essential.
 - **Full PC control is a real attack surface** — the security model in §5 is non-negotiable.
-- **"Self-learning" is the most over-hyped feature.** Leo adopts only what it can prove by
+- **"Self-learning" is the most over-hyped feature.** Nandi adopts only what it can prove by
   measurement, within the owner's chosen level, with automatic rollback; big changes stay
   proposals. A change is only as good as the benchmark that judged it, so the benchmark must
   cover what matters (speed, understanding, wake, tools) and grow from real failures.
@@ -470,12 +470,12 @@ Decided 2026-12-03: finish every phase first, then come back to these.
 - [ ] **Fully multilingual voice: understand and speak any language** (the goal is any
       language, not only Hindi). Whisper `base.en` is English-only. In the 2026-12-03 session,
       Hindi came out as made-up English ("How do you feel about your children's children?"),
-      so Leo answered nonsense. Needs a multilingual Whisper with language detection, replies
+      so Nandi answered nonsense. Needs a multilingual Whisper with language detection, replies
       in the language spoken, a TTS voice for each language (Piper has many, e.g. `hi_IN`), and
       a check of how well the local model writes each language.
-- [x] **Internet access for news and current affairs.** Leo had no web access, so it
+- [x] **Internet access for news and current affairs.** Nandi had no web access, so it
       answered "I can't fetch real-time news" (2026-12-03: "global news", "US markets"; again
-      2026-12-04: "give me some current affairs"). *Built 2026-12-04 (`leo/tools/web.py`,
+      2026-12-04: "give me some current affairs"). *Built 2026-12-04 (`nandi/tools/web.py`,
       `[web]`, off until you turn it on): news headlines from Google News RSS (`feedparser`)
       straight from phrases like "what's the news"; web search for the model (`ddgs`, no key);
       reading a page's main text (`trafilatura`) through a fetcher that allows only public
@@ -488,11 +488,11 @@ Decided 2026-12-03: finish every phase first, then come back to these.
       "who won the latest Test" and "gold price today" from memory with invented sources, so
       questions about recent things are now searched before it answers (with dated news), and
       the resident model runs at an 8192 context (a search plus a page overflowed 4096).*
-- [x] **Stuck on the offline fallback after Ollama came back.** 2026-12-04: Leo started right
+- [x] **Stuck on the offline fallback after Ollama came back.** 2026-12-04: Nandi started right
       after boot, before Ollama; the watchdog started Ollama (answering 28 s later), but the
-      backend was chosen once at start, so every reply stayed "[mock] …". *Fixed: Leo starts a
+      backend was chosen once at start, so every reply stayed "[mock] …". *Fixed: Nandi starts a
       local Ollama that isn't running and waits for it (`start_if_down`, `start_wait_secs`);
-      `leo.models.failover` answers from the fallback only while Ollama is down, checks every
+      `nandi.models.failover` answers from the fallback only while Ollama is down, checks every
       `retry_secs` (10 s), switches back and re-warms the model. Live: switched 9.5 s after
       Ollama answered, next reply 0.4 s.*
 - [x] **Slow writing: part of the 7B on the CPU.** Ollama's free-memory estimate (5.0 of 6 GB,
@@ -503,9 +503,9 @@ Decided 2026-12-03: finish every phase first, then come back to these.
       thin: headlines say gold "fell", not the price. Next: read the top fresh article (or a
       keyless data source for weather/prices) before answering, within the voice time budget.
 - [ ] **A sentence cut in two by a pause.** "I want you to give me some global news" [pause]
-      "various countries": Leo replied after the pause, the rest of the sentence interrupted
+      "various countries": Nandi replied after the pause, the rest of the sentence interrupted
       it, and the two halves were answered as separate requests. The interrupted reply was
       also saved to history although it was never heard. Fix: join a fragment that interrupts
       a reply not yet spoken to the request before it, and save only what was said.
-- [ ] Still to verify on the laptop speakers: `leo echo-check` (barge-in, Phase 1), and the
-      voice-wake scores against the TV or another person (`leo voice-enroll --check`).
+- [ ] Still to verify on the laptop speakers: `nandi echo-check` (barge-in, Phase 1), and the
+      voice-wake scores against the TV or another person (`nandi voice-enroll --check`).

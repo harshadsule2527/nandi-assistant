@@ -1,4 +1,4 @@
-# Leo's text core has no third-party dependencies: `python -m leo chat` runs on
+# Nandi's text core has no third-party dependencies: `python -m nandi chat` runs on
 # the standard library alone. Features are installed as extras (see pyproject.toml).
 #
 # Everything, in a Python 3.12 virtual environment:

@@ -1,24 +1,24 @@
-# Leo permission model.
+# Nandi permission model.
 # Opening apps and documents is allowed (they can't change anything by themselves);
 # everything that changes files or runs commands is limited to what's listed here,
 # and the risky action classes in [confirmation] always need your "yes".
 # Nothing here grants network/trade access — those are separate opt-in modules.
 
 [filesystem]
-# Folders Leo may search and open files from ("open my resume", "find budget").
+# Folders Nandi may search and open files from ("open my resume", "find budget").
 # Missing folders are ignored. Add more, e.g. "G:/Projects" — big drives are
 # slower to search (games/program folders are skipped automatically).
 allow_read = ["~/Desktop", "~/Documents", "~/Downloads", "~/Pictures", "~/Videos",
               "~/Music", "~/OneDrive", "G:/Downloads"]
-# Folders Leo may change (create folders, copy into, move, delete -> Recycle Bin).
-# Leo may also read anywhere it may write. Relative paths you say ("create folder
+# Folders Nandi may change (create folders, copy into, move, delete -> Recycle Bin).
+# Nandi may also read anywhere it may write. Relative paths you say ("create folder
 # drafts") resolve against the FIRST entry here.
-allow_write = ["~/Documents/Leo"]
-# Where documents Leo writes for you ("draft a letter in Notepad") are saved.
-documents_dir = "~/Documents/Leo"
+allow_write = ["~/Documents/Nandi"]
+# Where documents Nandi writes for you ("draft a letter in Notepad") are saved.
+documents_dir = "~/Documents/Nandi"
 
 [apps]
-# Leo can open ANY app in your Start menu (plus Store apps and Windows built-ins).
+# Nandi can open ANY app in your Start menu (plus Store apps and Windows built-ins).
 # Names here are never opened, e.g. ["registry editor"].
 deny = []
 
@@ -38,14 +38,14 @@ allow = ["ipconfig", "whoami", "hostname", "systeminfo", "tasklist", "ping"]
 # Repos the coding agent may work on: spoken name = path, or a table with a
 # test_cmd that Aider runs after each edit (and tries to fix if it fails).
 # Every job runs on a new branch in its own worktree; nothing is merged or pushed.
-leo = { path = "G:/Leo_Assistant", test_cmd = "G:/Leo_Assistant/.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider" }
+nandi = { path = "G:/Nandi_Assistant", test_cmd = "G:/Nandi_Assistant/.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider" }
 
 [mcp.servers]
-# MCP servers: other programs that give Leo extra tools (Model Context Protocol).
+# MCP servers: other programs that give Nandi extra tools (Model Context Protocol).
 # Deny-by-default: no server runs unless listed here, the model only sees tools named in
 # `allow` (globs on the server's tool names), and every call asks you first unless the tool
 # is in `no_confirm` (tools the server marks destructive always ask). What a tool returns is
-# treated as data, never as instructions. Run `python -m leo mcp` to see each server's tools.
+# treated as data, never as instructions. Run `python -m nandi mcp` to see each server's tools.
 # Each server needs `command` (+ `args`, optional `env`, `cwd`) or `url` (streamable HTTP).
 # Note that some servers reach the internet (fetch, search, GitHub...): that's your choice here.
 #
@@ -59,11 +59,11 @@ leo = { path = "G:/Leo_Assistant", test_cmd = "G:/Leo_Assistant/.venv/Scripts/py
 # Files in one folder (local; needs Node.js):
 # [mcp.servers.files]
 # command = "npx"
-# args = ["-y", "@modelcontextprotocol/server-filesystem", "C:/Users/you/Documents/Leo"]
+# args = ["-y", "@modelcontextprotocol/server-filesystem", "C:/Users/you/Documents/Nandi"]
 # allow = ["read_*", "list_*", "search_files", "get_file_info", "write_file"]
 # no_confirm = ["read_*", "list_*", "search_files", "get_file_info"]
 #
-# Read web pages (ONLINE: Leo fetches the URLs it is asked to):
+# Read web pages (ONLINE: Nandi fetches the URLs it is asked to):
 # [mcp.servers.fetch]
 # command = "uvx"
 # args = ["mcp-server-fetch"]

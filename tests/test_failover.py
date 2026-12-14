@@ -1,4 +1,4 @@
-"""Leo uses Ollama whenever it answers: it starts a local Ollama that isn't running, and when
+"""Nandi uses Ollama whenever it answers: it starts a local Ollama that isn't running, and when
 it had to start on the offline fallback it switches back as soon as Ollama is up."""
 
 from __future__ import annotations
@@ -8,11 +8,11 @@ import urllib.error
 
 import pytest
 
-from leo.config import load_config
-from leo.models.base import Message, ModelBackend, ToolCall
-from leo.models.factory import build_live_backend, start_local_ollama
-from leo.models.failover import FailoverBackend, unreachable
-from leo.models.mock_backend import MockBackend
+from nandi.config import load_config
+from nandi.models.base import Message, ModelBackend, ToolCall
+from nandi.models.factory import build_live_backend, start_local_ollama
+from nandi.models.failover import FailoverBackend, unreachable
+from nandi.models.mock_backend import MockBackend
 
 
 def gone() -> RuntimeError:
@@ -161,7 +161,7 @@ def overlay(tmp_path, text):
 
 @pytest.fixture
 def config(monkeypatch, tmp_path):
-    monkeypatch.setenv("LEO_CONFIG_EXTRA", str(overlay(tmp_path, "")))
+    monkeypatch.setenv("NANDI_CONFIG_EXTRA", str(overlay(tmp_path, "")))
     return load_config()
 
 
@@ -201,15 +201,15 @@ def test_not_installed_or_remote_or_turned_off(config, monkeypatch, tmp_path):
     remote.host = "http://192.168.1.20:11434"
     started = []
     assert not start_local_ollama(config, remote, starter=lambda: started.append(1))
-    monkeypatch.setenv("LEO_CONFIG_EXTRA", str(overlay(tmp_path, "[models.ollama]\nstart_if_down = false\n")))
+    monkeypatch.setenv("NANDI_CONFIG_EXTRA", str(overlay(tmp_path, "[models.ollama]\nstart_if_down = false\n")))
     assert not start_local_ollama(load_config(), FakeOllama(up=False), starter=lambda: started.append(1))
     assert started == []
 
 
 def test_live_backend_wraps_ollama_and_plain_mock_stays_plain(monkeypatch, tmp_path):
-    monkeypatch.setenv("LEO_CONFIG_EXTRA", str(overlay(tmp_path, '[models]\ndefault = "mock"\n')))
+    monkeypatch.setenv("NANDI_CONFIG_EXTRA", str(overlay(tmp_path, '[models]\ndefault = "mock"\n')))
     assert isinstance(build_live_backend(load_config()), MockBackend)
-    monkeypatch.setenv("LEO_CONFIG_EXTRA", str(overlay(
+    monkeypatch.setenv("NANDI_CONFIG_EXTRA", str(overlay(
         tmp_path, '[models.ollama]\nhost = "http://127.0.0.1:9"\nstart_if_down = false\nretry_secs = 60\n')))
     b = build_live_backend(load_config())
     try:
@@ -220,9 +220,9 @@ def test_live_backend_wraps_ollama_and_plain_mock_stays_plain(monkeypatch, tmp_p
 
 def test_a_conversation_moves_to_ollama_when_it_comes_back(tmp_path):
     """End to end through the orchestrator: mock while down, real answers (and tools) after."""
-    from leo.memory import MemoryStore
-    from leo.orchestrator import Orchestrator
-    from leo.tools import ToolRegistry
+    from nandi.memory import MemoryStore
+    from nandi.orchestrator import Orchestrator
+    from nandi.tools import ToolRegistry
 
     ollama = FakeOllama(up=False)
     b = FailoverBackend(ollama, MockBackend())

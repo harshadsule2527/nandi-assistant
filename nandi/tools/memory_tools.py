@@ -1,0 +1,144 @@
+"""Memory tools: save a fact, recall what Nandi knows, or forget a fact.
+
+All are safe (they only touch Nandi's own long-term store). Automatic retrieval
+also happens on every chat turn; these give the user direct control:
+    "remember that my sister's birthday is June 3"
+    "what do you know about my sister"
+    "forget that my car is a blue Honda"  /  "forget about my car"
+"""
+
+from __future__ import annotations
+
+import re
+
+from .base import Tool, ToolResult, function_spec
+
+_REMEMBER_RE = re.compile(
+    # A bare "note ..." is not claimed: speech-to-text writes "Notepad" as
+    # "Note pad", and "Note pad is not open yet" is not a fact to save.
+    r"^\s*(?:(?:remember|keep\s+in\s+mind)\s+(?:that\s+)?"
+    r"|(?:note|note\s+down|make\s+a\s+note)\s+that\s+"
+    r"|(?:note\s+down|make\s+a\s+note\s+of)\s+)(?P<fact>.+)$",
+    re.IGNORECASE,
+)
+_RECALL_RE = re.compile(
+    r"^\s*(?:what\s+do\s+you\s+(?:know|remember)\s+about|recall|what\s+did\s+i\s+tell\s+you\s+about)"
+    r"\s+(?P<topic>.+?)\s*\??\s*$",
+    re.IGNORECASE,
+)
+# "forget it" / "forget that" on their own are conversation, not a request.
+_FORGET_RE = re.compile(
+    r"^\s*(?:please\s+)?forget\s+(?:what\s+i\s+(?:said|told\s+you)\s+about\s+|about\s+|that\s+)"
+    r"(?P<topic>(?!(?:it|that|this)\s*[.!]?\s*$).+?)\s*[.!]?\s*$",
+    re.IGNORECASE,
+)
+
+
+class RememberTool(Tool):
+    name = "remember"
+    description = "Save a fact to long-term memory."
+    confirm_action = None  # safe: writes only to Nandi's own memory
+
+    def __init__(self, ltm):
+        self.ltm = ltm
+
+    def match(self, text: str) -> dict | None:
+        m = _REMEMBER_RE.match(text)
+        if not m:
+            return None
+        fact = m.group("fact").strip().strip('"\'')
+        return {"fact": fact} if fact else None
+
+    def functions(self) -> list[dict]:
+        return [function_spec(
+            "remember",
+            "Save a fact or preference about the user to long-term memory, when they ask you to "
+            "remember something.",
+            {"fact": {"type": "string", "description": "The fact, as a full sentence."}},
+            ["fact"],
+        )]
+
+    def args_for(self, function: str, arguments: dict) -> dict | None:
+        fact = str(arguments.get("fact", "")).strip()
+        return {"fact": fact} if fact else None
+
+    def run(self, args: dict) -> ToolResult:
+        rid = self.ltm.add(args["fact"], meta={"source": "user"})
+        return ToolResult(True, "Got it - I'll remember that.", {"id": rid})
+
+
+class RecallTool(Tool):
+    name = "recall"
+    description = "Recall facts from long-term memory."
+    confirm_action = None  # read-only
+
+    def __init__(self, ltm, top_k: int = 4, min_score: float | None = None):
+        self.ltm = ltm
+        self.top_k = top_k
+        self.min_score = min_score  # None = the embedder's own threshold
+
+    def match(self, text: str) -> dict | None:
+        m = _RECALL_RE.match(text)
+        if not m:
+            return None
+        topic = m.group("topic").strip().strip('"\'')
+        return {"topic": topic} if topic else None
+
+    def run(self, args: dict) -> ToolResult:
+        hits = self.ltm.search(args["topic"], k=self.top_k, min_score=self.min_score)
+        if not hits:
+            return ToolResult(True, f"I don't have anything saved about \"{args['topic']}\".")
+        lines = ["Here's what I remember:"]
+        lines.extend(f"  - {h.text}" for h in hits)
+        return ToolResult(True, "\n".join(lines), {"count": len(hits)})
+
+
+class ForgetTool(Tool):
+    name = "forget"
+    description = "Delete a fact from long-term memory."
+    # Only touches Nandi's own memory and says exactly what it removed. Add
+    # "forget_memory" to [confirmation] require_for to be asked first.
+    confirm_action = "forget_memory"
+
+    def __init__(self, ltm):
+        self.ltm = ltm
+
+    def match(self, text: str) -> dict | None:
+        m = _FORGET_RE.match(text)
+        if not m:
+            return None
+        topic = m.group("topic").strip().strip('"\'')
+        return {"topic": topic} if topic else None
+
+    def functions(self) -> list[dict]:
+        return [function_spec(
+            "forget",
+            "Delete a saved fact from long-term memory, when the user asks you to forget something "
+            "they told you earlier.",
+            {"topic": {"type": "string", "description": "The fact to forget, or what it is about."}},
+            ["topic"],
+        )]
+
+    def args_for(self, function: str, arguments: dict) -> dict | None:
+        topic = str(arguments.get("topic", "")).strip()
+        return {"topic": topic} if topic else None
+
+    def _find(self, topic: str):
+        hits = self.ltm.search(topic, k=1)
+        return hits[0] if hits else None
+
+    def validate(self, args: dict) -> ToolResult | None:
+        if self._find(args["topic"]) is None:
+            return ToolResult(False, f"I don't have anything saved about \"{args['topic']}\".")
+        return None
+
+    def describe(self, args: dict) -> str:
+        hit = self._find(args["topic"])
+        return f"forget \"{hit.text}\"" if hit else f"forget \"{args['topic']}\""
+
+    def run(self, args: dict) -> ToolResult:
+        hit = self._find(args["topic"])
+        if hit is None:
+            return ToolResult(False, f"I don't have anything saved about \"{args['topic']}\".")
+        self.ltm.delete(hit.id)
+        return ToolResult(True, f"Okay, I've forgotten: \"{hit.text}\".", {"id": hit.id})

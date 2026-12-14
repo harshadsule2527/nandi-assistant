@@ -10,8 +10,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from leo.config import Config, load_config
-from leo.voice.asr import (
+from nandi.config import Config, load_config
+from nandi.voice.asr import (
     ASRConfig,
     HotwordSource,
     ensure_model,
@@ -38,7 +38,7 @@ def _model_folder(path: Path, int8: bool = True) -> Path:
         (path / f"{part}.onnx").write_bytes(b"x")
         if int8:
             (path / f"{part}.int8.onnx").write_bytes(b"x")
-    (path / "tokens.txt").write_text("<blk> 0\n▁L 1\ne 2\no 3\n▁No 4\nte 5\np 6\nad 7\n",
+    (path / "tokens.txt").write_text("<blk> 0\n▁N 1\nand 2\ni 3\n▁No 4\nte 5\np 6\nad 7\n",
                                      encoding="utf-8")
     return path
 
@@ -47,10 +47,10 @@ def _model_folder(path: Path, int8: bool = True) -> Path:
 
 def test_config_reads_the_engine_and_resolves_sherpa_models():
     cfg = ASRConfig.from_config(_config(engine="sherpa-offline", model="models/asr/x",
-                                        hotwords="Leo", hotwords_score=1.5))
+                                        hotwords="Nandi", hotwords_score=1.5))
     assert cfg.engine == "sherpa-offline" and not cfg.streaming
     assert Path(cfg.model).is_absolute() and Path(cfg.model).name == "x"
-    assert cfg.hotwords == "Leo" and cfg.hotwords_score == 1.5
+    assert cfg.hotwords == "Nandi" and cfg.hotwords_score == 1.5
     assert cfg.hotwords_apps                          # on unless turned off
     assert not ASRConfig.from_config(_config(engine="sherpa-offline", model="m",
                                              hotwords_apps=False)).hotwords_apps
@@ -75,19 +75,19 @@ def test_model_files_prefer_int8_and_name_what_is_missing(tmp_path):
 
 def test_hotwords_are_spelled_in_the_models_tokens(tmp_path):
     tokens = _model_folder(tmp_path / "m") / "tokens.txt"
-    assert hotword_lines("Leo, Notepad", tokens) == ["▁L e o", "▁No te p ad"]
+    assert hotword_lines("Nandi, Notepad", tokens) == ["▁N and i", "▁No te p ad"]
     assert hotword_lines("Zebra", tokens) == []      # can't be spelled: left out
 
 
 def test_hotword_source_adds_the_app_names_and_follows_changes(tmp_path):
     tokens = _model_folder(tmp_path / "m") / "tokens.txt"
     apps = ["Notepad"]
-    source = HotwordSource("Leo", tokens, extra=lambda: apps)
-    assert source.active and source.current() == "▁L e o/▁No te p ad"
-    apps = ["Notepad", "notepad ", "Leo", "Zebra"]        # dupes, the fixed one, unspellable
-    assert source.current() == "▁L e o/▁No te p ad"
+    source = HotwordSource("Nandi", tokens, extra=lambda: apps)
+    assert source.active and source.current() == "▁N and i/▁No te p ad"
+    apps = ["Notepad", "notepad ", "Nandi", "Zebra"]        # dupes, the fixed one, unspellable
+    assert source.current() == "▁N and i/▁No te p ad"
     apps = []                                            # an app uninstalled
-    assert source.current() == "▁L e o"
+    assert source.current() == "▁N and i"
 
 
 def test_hotword_source_without_hotwords_or_with_a_broken_app_list(tmp_path):
@@ -100,13 +100,13 @@ def test_hotword_source_without_hotwords_or_with_a_broken_app_list(tmp_path):
     def broken():
         raise OSError("index gone")
 
-    assert HotwordSource("Leo", tokens, extra=broken).current() == "▁L e o"
+    assert HotwordSource("Nandi", tokens, extra=broken).current() == "▁N and i"
 
 
 def test_spoken_app_names_come_without_waiting_for_the_index():
     import threading
 
-    from leo.tools.app_index import NICKNAMES, AppEntry, AppIndex, spoken_name
+    from nandi.tools.app_index import NICKNAMES, AppEntry, AppIndex, spoken_name
 
     assert spoken_name("Python 3.12 (64-bit)") == "Python"
     assert spoken_name("Notepad++") == "Notepad"
@@ -125,12 +125,12 @@ def test_spoken_app_names_come_without_waiting_for_the_index():
     assert "Claude" in names and "Notepad" in names and set(NICKNAMES) <= set(names)
 
 
-def test_voice_finds_the_app_names_in_leos_tool_registry():
-    from leo.tools import ToolRegistry
-    from leo.tools.app_index import AppEntry, AppIndex
-    from leo.tools.app_launch import AppLaunchTool
-    from leo.tools.permissions import Permissions
-    from leo.voice_pipecat import _app_names
+def test_voice_finds_the_app_names_in_nandis_tool_registry():
+    from nandi.tools import ToolRegistry
+    from nandi.tools.app_index import AppEntry, AppIndex
+    from nandi.tools.app_launch import AppLaunchTool
+    from nandi.tools.permissions import Permissions
+    from nandi.voice_pipecat import _app_names
 
     perms = Permissions({}, Path("."))
     index = AppIndex(scanners=[lambda: {"claude": AppEntry("Claude", "c.lnk", "startapps")}],
@@ -223,13 +223,13 @@ def _collect(gen_fn):
 
 
 def test_offline_service_transcribes_marks_you_and_drops_phantoms():
-    from leo.voice.stt_pipecat import OwnerCheck, SherpaSegmentedSTT
+    from nandi.voice.stt_pipecat import OwnerCheck, SherpaSegmentedSTT
 
-    stt = SherpaSegmentedSTT(recognizer=_OfflineRec("Hey Leo, open Notepad."),
+    stt = SherpaSegmentedSTT(recognizer=_OfflineRec("Hey Nandi, open Notepad."),
                              owner=OwnerCheck(_Verifier(0.9), 0.68))
     stt._user_id = ""
     frames = _collect(lambda: stt.run_stt(b"\x00\x00" * 16000))
-    assert [f.text for f in frames] == ["Hey Leo, open Notepad."] and frames[0].user_id == "owner"
+    assert [f.text for f in frames] == ["Hey Nandi, open Notepad."] and frames[0].user_id == "owner"
     assert not stt.wants_wav_segments
     stt._rec = _OfflineRec("Thanks for watching!")
     assert _collect(lambda: stt.run_stt(b"\x00\x00" * 16000)) == []
@@ -273,7 +273,7 @@ def test_streaming_service_gives_partial_then_final_text(monkeypatch):
     )
     from pipecat.services.stt_service import STTService
 
-    from leo.voice.stt_pipecat import SherpaStreamingSTT
+    from nandi.voice.stt_pipecat import SherpaStreamingSTT
 
     async def nothing(self, frame):
         pass
@@ -312,7 +312,7 @@ def test_streaming_service_gives_partial_then_final_text(monkeypatch):
 
 
 def test_build_stt_follows_the_engine(monkeypatch):
-    from leo.voice import asr, stt_pipecat
+    from nandi.voice import asr, stt_pipecat
 
     monkeypatch.setattr(asr, "make_recognizer",
                         lambda cfg, **kw: _StreamingRec([]) if cfg.streaming else _OfflineRec(""))
@@ -326,22 +326,22 @@ def test_build_stt_follows_the_engine(monkeypatch):
 
 @pytest.mark.skipif(not (PARAKEET.is_dir() and PIPER_VOICE.exists()),
                     reason="Parakeet or the Piper voice isn't downloaded")
-def test_parakeet_hears_leo_with_the_hotword():
+def test_parakeet_hears_nandi_with_the_hotword():
     import soxr
     from piper import PiperVoice, SynthesisConfig
 
-    from leo.voice.asr import make_recognizer
+    from nandi.voice.asr import make_recognizer
 
     voice = PiperVoice.load(str(PIPER_VOICE))
     pcm = np.concatenate([np.frombuffer(c.audio_int16_bytes, dtype=np.int16)
                           # No random variation: the same speech every run.
-                          for c in voice.synthesize("Hey Leo, open notepad.", syn_config=SynthesisConfig(
+                          for c in voice.synthesize("Hey Nandi, open notepad.", syn_config=SynthesisConfig(
                               noise_scale=0.0, noise_w_scale=0.0))])
     audio = soxr.resample(pcm.astype(np.float32) / 32768, voice.config.sample_rate, 16000)
     audio = np.concatenate([np.zeros(8000, np.float32), audio.astype(np.float32)])
-    rec = make_recognizer(ASRConfig("sherpa-offline", str(PARAKEET), hotwords="Leo"))
+    rec = make_recognizer(ASRConfig("sherpa-offline", str(PARAKEET), hotwords="Nandi"))
     heard = rec.transcribe(audio).lower()
-    assert "leo" in heard and "notepad" in heard
+    assert "nandi" in heard and "notepad" in heard
 
 
 @pytest.mark.skipif(not (PARAKEET.is_dir() and PIPER_VOICE.exists()),
@@ -352,7 +352,7 @@ def test_parakeet_hears_an_app_name_passed_as_a_hotword():
     import soxr
     from piper import PiperVoice, SynthesisConfig
 
-    from leo.voice.asr import make_recognizer
+    from nandi.voice.asr import make_recognizer
 
     voice = PiperVoice.load(str(PIPER_VOICE))
     pcm = np.concatenate([np.frombuffer(c.audio_int16_bytes, dtype=np.int16)
@@ -362,7 +362,7 @@ def test_parakeet_hears_an_app_name_passed_as_a_hotword():
     audio = np.concatenate([np.zeros(4000, np.float32), audio.astype(np.float32),
                             np.zeros(4000, np.float32)])
     apps: list[str] = []
-    rec = make_recognizer(ASRConfig("sherpa-offline", str(PARAKEET), hotwords="Leo",
+    rec = make_recognizer(ASRConfig("sherpa-offline", str(PARAKEET), hotwords="Nandi",
                                     hotwords_apps=True), extra_hotwords=lambda: apps)
     assert "claude" not in rec.transcribe(audio).lower()      # "Open clawed."
     apps = ["Claude", "Notepad"]                              # the index finished building

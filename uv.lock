@@ -1310,7 +1310,7 @@ wheels = [
 ]
 
 [[package]]
-name = "leo-assistant"
+name = "nandi-assistant"
 version = "0.1.0"
 source = { editable = "." }
 
@@ -1416,7 +1416,7 @@ requires-dist = [
     { name = "filelock", marker = "extra == 'improve'", specifier = ">=3.12" },
     { name = "filelock", marker = "extra == 'ops'", specifier = ">=3.12" },
     { name = "jiwer", marker = "extra == 'improve'", specifier = ">=3" },
-    { name = "leo-assistant", extras = ["pipecat", "memory", "reminders", "control", "ops", "mcp", "research", "web", "improve", "dev"], marker = "extra == 'all'" },
+    { name = "nandi-assistant", extras = ["pipecat", "memory", "reminders", "control", "ops", "mcp", "research", "web", "improve", "dev"], marker = "extra == 'all'" },
     { name = "livekit", marker = "extra == 'pipecat'", specifier = ">=1.0,<2" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.10,<2" },
     { name = "opentelemetry-api", marker = "extra == 'ops'", specifier = ">=1.33,<2" },

@@ -1,9 +1,9 @@
-# Tool-calling eval cases. One JSON object per line; run with: python -m leo eval
-# "tool" is the tool Leo should pick (null = just answer; a list = any of these is fine).
+# Tool-calling eval cases. One JSON object per line; run with: python -m nandi eval
+# "tool" is the tool Nandi should pick (null = just answer; a list = any of these is fine).
 # "args" values are matched loosely: a string must appear in the actual value.
 # The sandbox has these apps: Spotify, Google Chrome, Visual Studio Code, Word, Excel, Discord,
 # Steam, VLC media player, WhatsApp, Microsoft Edge (+ Windows built-ins), these allowed commands:
-# ipconfig, whoami, hostname, systeminfo, tasklist, ping, git status, coding repos: leo, website,
+# ipconfig, whoami, hostname, systeminfo, tasklist, ping, git status, coding repos: nandi, website,
 # and internet access on (web search, news, page reading; previews only, nothing is fetched).
 
 {"id": "rem-1", "category": "reminders", "say": "remind me to call mom in 10 minutes", "tool": "reminders", "args": {"op": "create", "body": "call mom"}}
@@ -64,7 +64,7 @@
 {"id": "mem-5", "category": "memory", "say": "for future reference, I'm vegetarian", "tool": "remember", "args": {"fact": "vegetarian"}}
 {"id": "mem-6", "category": "memory", "say": "I moved, so you can erase my old address from your memory", "tool": "forget", "args": {"topic": "address"}}
 
-{"id": "code-1", "category": "coding", "say": "code in leo: add a test for the reminder time parser", "tool": "coding_agent", "args": {"op": "run", "repo": "leo", "task": "test"}}
+{"id": "code-1", "category": "coding", "say": "code in nandi: add a test for the reminder time parser", "tool": "coding_agent", "args": {"op": "run", "repo": "nandi", "task": "test"}}
 {"id": "code-2", "category": "coding", "say": "how's the coding job", "tool": "coding_agent", "args": {"op": "status"}}
 {"id": "code-3", "category": "coding", "say": "ask the coder to fix the typo in the readme of the website repo", "tool": "coding_agent", "args": {"op": "run", "repo": "website", "task": "typo"}}
 

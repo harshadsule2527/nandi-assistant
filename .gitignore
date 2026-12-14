@@ -9,7 +9,7 @@ dist/
 venv/
 env/
 
-# Leo runtime data
+# Nandi runtime data
 data/
 logs/
 /models/

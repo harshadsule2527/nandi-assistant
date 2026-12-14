@@ -6,18 +6,18 @@ import socket
 import tempfile
 from pathlib import Path
 
-from leo.audit import AuditLog
-from leo.config import load_config
-from leo.memory import MemoryStore
-from leo.models.base import ModelBackend
-from leo.models.hosts import LocalEndpoint, prefer_ipv4_loopback
-from leo.orchestrator import Orchestrator
-from leo.orchestrator.orchestrator import AGENT_GUIDE
-from leo.scheduler import notify
-from leo.tools import ToolRegistry
-from leo.tools.coding_agent import CodingAgentTool, CodingJob
-from leo.tools.permissions import Permissions
-from leo.tools.write_document import WriteDocumentTool
+from nandi.audit import AuditLog
+from nandi.config import load_config
+from nandi.memory import MemoryStore
+from nandi.models.base import ModelBackend
+from nandi.models.hosts import LocalEndpoint, prefer_ipv4_loopback
+from nandi.orchestrator import Orchestrator
+from nandi.orchestrator.orchestrator import AGENT_GUIDE
+from nandi.scheduler import notify
+from nandi.tools import ToolRegistry
+from nandi.tools.coding_agent import CodingAgentTool, CodingJob
+from nandi.tools.permissions import Permissions
+from nandi.tools.write_document import WriteDocumentTool
 
 
 def _listening_port() -> tuple[socket.socket, int]:
@@ -77,7 +77,7 @@ def test_deliver_speaks_through_the_registered_speaker(monkeypatch, capsys):
     notify.set_speaker(said.append)
     try:
         notify.deliver("Reminder", "drink water")
-        notify.deliver("Coding job", "branch leo/x, worktree C:\\w", spoken="The coding job is finished.")
+        notify.deliver("Coding job", "branch nandi/x, worktree C:\\w", spoken="The coding job is finished.")
     finally:
         notify.set_speaker(None)
     assert said == ["Reminder: drink water", "The coding job is finished."]
@@ -131,17 +131,17 @@ def test_deliver_still_speaks_when_the_console_cannot_show_the_bell(monkeypatch)
 
 
 def test_coding_job_spoken_summary_has_no_paths_or_git_commands():
-    job = CodingJob(repo="leo", task="t", branch="leo/fix-x", worktree=Path("C:/w/leo-fix-x"),
+    job = CodingJob(repo="nandi", task="t", branch="nandi/fix-x", worktree=Path("C:/w/nandi-fix-x"),
                     base="abc123", started=0.0)
-    job.result = ("Coding job in leo finished in 3 min: 2 commit(s), 1 file changed. It's on branch "
-                  "leo/fix-x (worktree C:/w/leo-fix-x); nothing was merged. To keep it: git merge leo/fix-x")
+    job.result = ("Coding job in nandi finished in 3 min: 2 commit(s), 1 file changed. It's on branch "
+                  "nandi/fix-x (worktree C:/w/nandi-fix-x); nothing was merged. To keep it: git merge nandi/fix-x")
     spoken = CodingAgentTool._spoken(job)
     assert "finished" in spoken and "nothing was merged" in spoken
-    assert "leo/fix-x" not in spoken and "git merge" not in spoken and "C:/" not in spoken
+    assert "nandi/fix-x" not in spoken and "git merge" not in spoken and "C:/" not in spoken
 
-    job.result = "The coding job in leo made no changes after 2 min."
+    job.result = "The coding job in nandi made no changes after 2 min."
     assert "without making any changes" in CodingAgentTool._spoken(job)
-    job.result = "The coding job in leo crashed: boom"
+    job.result = "The coding job in nandi crashed: boom"
     assert "crashed" in CodingAgentTool._spoken(job)
 
 

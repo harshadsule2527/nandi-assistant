@@ -10,8 +10,8 @@ from email.message import Message
 
 import pytest
 
-from leo.tools.fuzzy import best_match, normalize, score
-from leo.tools.web import (OFF_MESSAGE, BlockedURL, OpenWebsiteTool, PublicFetcher, WebSettings,
+from nandi.tools.fuzzy import best_match, normalize, score
+from nandi.tools.web import (OFF_MESSAGE, BlockedURL, OpenWebsiteTool, PublicFetcher, WebSettings,
                            WebTool, check_public_url, news_feed_url, parse_news, pick_profile,
                            site_url)
 
@@ -290,13 +290,13 @@ def test_a_name_missing_spoken_words_scores_low():
 def test_deny_lists_stay_lenient():
     # "[apps] deny = ['steam']" must still refuse "steam client".
     assert best_match("steam client", ["steam"], cutoff=90, cover_query=False) is not None
-    from leo.tools.app_index import AppIndex
+    from nandi.tools.app_index import AppIndex
     index = AppIndex(aliases={}, deny=["steam"])
     assert index.is_denied("steam client")
 
 
 def test_registry_routes_news_and_websites_first():
-    from leo.tools.registry import ToolRegistry
+    from nandi.tools.registry import ToolRegistry
 
     tool, _ = opener_tool()
     reg = ToolRegistry([web(enabled=False), tool])
@@ -306,8 +306,8 @@ def test_registry_routes_news_and_websites_first():
 
 
 def test_searching_the_web_is_not_a_file_search():
-    from leo.tools.file_lookup import FileLookupTool
-    from leo.tools.permissions import Permissions
+    from nandi.tools.file_lookup import FileLookupTool
+    from nandi.tools.permissions import Permissions
     files = FileLookupTool(Permissions({}, "."))
     for text in ("search the web for the best budget laptops", "search for budget laptops online",
                  "look for flights on google", "search the internet for pipecat"):
@@ -340,12 +340,12 @@ def test_open_website_needs_a_site_or_a_browser():
     ("what's the capital of France", False),          # general knowledge: the model answers
     ("what time is it", False),                        # the clock, not the web
     ("what's on my calendar today", False),            # the user's own things
-    ("what are your latest features", False),          # Leo itself
+    ("what are your latest features", False),          # Nandi itself
     ("remind me to check the score at 5", False),      # not a question
     ("show me which programs are running right now", False),   # this PC
 ])
 def test_questions_about_recent_things_are_searched_first(text, searched):
-    from leo.tools.registry import ToolRegistry
+    from nandi.tools.registry import ToolRegistry
     reg = ToolRegistry([web(enabled=True)])
     call = reg.lookup_first(text)
     assert (call is not None) == searched
@@ -357,11 +357,11 @@ def test_questions_about_recent_things_are_searched_first(text, searched):
 def test_model_answers_from_the_search_it_was_given(tmp_path):
     """The search runs before the model's first step, and the model sees it as its own call."""
     from tests.test_agent import ScriptedBackend, _close
-    from leo.audit import AuditLog
-    from leo.config import load_config
-    from leo.memory import MemoryStore
-    from leo.orchestrator import Orchestrator
-    from leo.tools.registry import ToolRegistry
+    from nandi.audit import AuditLog
+    from nandi.config import load_config
+    from nandi.memory import MemoryStore
+    from nandi.orchestrator import Orchestrator
+    from nandi.tools.registry import ToolRegistry
 
     searched = []
 
@@ -426,6 +426,6 @@ def test_a_failing_search_engine_is_tried_again_and_news_still_answers():
 
 
 def test_old_no_region_code_means_the_default():
-    from leo.tools.web import _region
+    from nandi.tools.web import _region
     assert _region("wt-wt") == "us-en" and _region("") == "us-en" and _region("IN-en") == "in-en"
     assert _region("nonsense") == "us-en"

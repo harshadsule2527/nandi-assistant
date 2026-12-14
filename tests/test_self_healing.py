@@ -10,8 +10,8 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
-from leo.config import load_config
-from leo.health.checks import (
+from nandi.config import load_config
+from nandi.health.checks import (
     FAIL,
     OK,
     WARN,
@@ -23,13 +23,13 @@ from leo.health.checks import (
     TurnErrorsCheck,
     build_checks,
 )
-from leo.health.monitor import HealthMonitor
-from leo.health.supervisor import supervise
-from leo.health.watchdog import Watchdog
-from leo.observability import TelemetryStore
-from leo.observability.store import SpanRecord
-from leo.scheduler import ReminderNotifier
-from leo.service.server import TOKEN_HEADER, _make_handler
+from nandi.health.monitor import HealthMonitor
+from nandi.health.supervisor import supervise
+from nandi.health.watchdog import Watchdog
+from nandi.observability import TelemetryStore
+from nandi.observability.store import SpanRecord
+from nandi.scheduler import ReminderNotifier
+from nandi.service.server import TOKEN_HEADER, _make_handler
 
 # -- checks --------------------------------------------------------------------
 
@@ -71,9 +71,9 @@ def test_disk_check(tmp_path):
 def _turns(store, n, failed, first_ms=100.0):
     now = time.time()
     store.add_spans([SpanRecord(trace_id=f"{i:032x}", span_id=f"{i:016x}", parent_id=None,
-                                name="leo.turn", service="leo", start_ts=now - i, duration_ms=500,
+                                name="nandi.turn", service="nandi", start_ts=now - i, duration_ms=500,
                                 ok=i >= failed, error=None if i >= failed else "x",
-                                attributes={"leo.first_chunk_ms": first_ms}) for i in range(n)])
+                                attributes={"nandi.first_chunk_ms": first_ms}) for i in range(n)])
 
 
 def test_turn_error_and_latency_checks(tmp_path):
@@ -127,7 +127,7 @@ def test_monitor_announces_only_changes_and_records(tmp_path):
     statuses = [mon.run().status for _ in range(6)]
     assert statuses == [OK, FAIL, FAIL, WARN, OK, FAIL]
     # fail (told), still failing (quiet), recovered to warn (told), ok (quiet), fail (told)
-    assert told == ["Leo health problem", "Leo recovered", "Leo health problem"]
+    assert told == ["Nandi health problem", "Nandi recovered", "Nandi health problem"]
     assert [r["status"] for r in store.latest_health()] == [FAIL]
     store.close()
 
@@ -233,7 +233,7 @@ def test_supervisor_restarts_crashes_until_clean_exit():
     code = supervise(["serve"], popen=_popen([1, 3, 0], started), sleep=slept.append,
                      clock=lambda: 0.0)
     assert code == 0 and len(started) == 3 and slept == [1.0, 2.0]
-    assert started[0][-2:] == ["leo", "serve"]
+    assert started[0][-2:] == ["nandi", "serve"]
 
 
 def test_supervisor_stops_a_crash_loop_and_says_so():
@@ -254,7 +254,7 @@ def test_supervisor_does_not_restart_a_usage_error():
 
 def test_job_scheduler_runs_jobs_and_survives_failures():
     pytest.importorskip("apscheduler")
-    from leo.scheduler import JobScheduler
+    from nandi.scheduler import JobScheduler
 
     ran = threading.Event()
     sched = JobScheduler()
@@ -273,7 +273,7 @@ def test_job_scheduler_runs_jobs_and_survives_failures():
 
 def test_start_self_healing_schedules_jobs():
     pytest.importorskip("apscheduler")
-    from leo.health import start_self_healing
+    from nandi.health import start_self_healing
 
     n = ReminderNotifier(_NoStore(), poll_seconds=60)
     n.start()

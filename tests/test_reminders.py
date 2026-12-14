@@ -10,8 +10,8 @@ import pytest
 pytest.importorskip("dateparser")
 pytest.importorskip("recurrent")
 
-from leo.scheduler import ReminderNotifier  # noqa: E402
-from leo.tools.reminders import ReminderStore, RemindersTool, parse_duration, parse_when  # noqa: E402
+from nandi.scheduler import ReminderNotifier  # noqa: E402
+from nandi.tools.reminders import ReminderStore, RemindersTool, parse_duration, parse_when  # noqa: E402
 
 NOW = datetime(2026, 11, 12, 16, 0)  # a Thursday afternoon
 

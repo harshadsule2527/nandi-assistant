@@ -1,9 +1,9 @@
-"""A tiny MCP server (stdio) for Leo's MCP client tests."""
+"""A tiny MCP server (stdio) for Nandi's MCP client tests."""
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
-server = FastMCP("leo-test")
+server = FastMCP("nandi-test")
 
 
 @server.tool()

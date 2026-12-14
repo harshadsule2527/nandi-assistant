@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from leo.memory.embeddings import Embedder, FastEmbedEmbedder, HashingEmbedder
-from leo.memory.vector_store import LongTermMemory
-from leo.tools.memory_tools import ForgetTool, RememberTool
+from nandi.memory.embeddings import Embedder, FastEmbedEmbedder, HashingEmbedder
+from nandi.memory.vector_store import LongTermMemory
+from nandi.tools.memory_tools import ForgetTool, RememberTool
 
 _MODEL_DIR = Path(__file__).resolve().parents[1] / "models" / "fastembed"
 
@@ -59,7 +59,7 @@ def test_conversational_forget_is_not_a_request(text):
 
 
 def test_forget_is_claimed_before_remember():
-    from leo.tools import ToolRegistry
+    from nandi.tools import ToolRegistry
     registry = ToolRegistry([ForgetTool(None), RememberTool(None)])
     assert registry.dispatch("forget about my car")[0].name == "forget"
     assert registry.dispatch("remember that my car is red")[0].name == "remember"

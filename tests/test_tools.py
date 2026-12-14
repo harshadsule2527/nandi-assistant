@@ -3,16 +3,16 @@
 import os
 import tempfile
 
-from leo.config import load_config
-from leo.memory import MemoryStore
-from leo.models.mock_backend import MockBackend
-from leo.orchestrator import Orchestrator
-from leo.tools import ToolRegistry
-from leo.tools.calendar_read import CalendarReadTool, _parse_ics
-from leo.tools.file_lookup import FileLookupTool
-from leo.tools.permissions import Permissions
-from leo.scheduler import ReminderNotifier
-from leo.tools.reminders import ReminderStore, RemindersTool, _parse_due
+from nandi.config import load_config
+from nandi.memory import MemoryStore
+from nandi.models.mock_backend import MockBackend
+from nandi.orchestrator import Orchestrator
+from nandi.tools import ToolRegistry
+from nandi.tools.calendar_read import CalendarReadTool, _parse_ics
+from nandi.tools.file_lookup import FileLookupTool
+from nandi.tools.permissions import Permissions
+from nandi.scheduler import ReminderNotifier
+from nandi.tools.reminders import ReminderStore, RemindersTool, _parse_due
 
 _SAMPLE_ICS = """BEGIN:VCALENDAR
 BEGIN:VEVENT
@@ -63,7 +63,7 @@ def test_orchestrator_routes_to_tool_not_model():
     with tempfile.TemporaryDirectory() as d:
         orch, store = _orch_with_tools(d)
         try:
-            reply = orch.handle("remind me to ship leo in 2 hours", "s")
+            reply = orch.handle("remind me to ship nandi in 2 hours", "s")
             assert "Reminder #" in reply          # tool ran
             assert "[mock]" not in reply          # model did NOT run
             chat = orch.handle("tell me a joke", "s")

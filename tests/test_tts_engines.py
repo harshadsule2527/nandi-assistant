@@ -1,9 +1,9 @@
-"""Leo's voice ([voice.tts]): choosing Pocket TTS, Kokoro or Piper for the Pipecat engine."""
+"""Nandi's voice ([voice.tts]): choosing Pocket TTS, Kokoro or Piper for the Pipecat engine."""
 
 import pytest
 
-from leo.config import Config, load_config
-from leo.voice.tts_pipecat import TTSConfig, build_tts
+from nandi.config import Config, load_config
+from nandi.voice.tts_pipecat import TTSConfig, build_tts
 
 
 def _config(**tts):
@@ -73,7 +73,7 @@ def test_voice_models_load_from_disk_without_going_online():
     from huggingface_hub import constants
     from huggingface_hub.errors import LocalEntryNotFoundError
 
-    from leo.voice.tts_pipecat import offline_first
+    from nandi.voice.tts_pipecat import offline_first
 
     seen = []
 

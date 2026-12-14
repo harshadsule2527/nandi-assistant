@@ -3,9 +3,9 @@
 import tempfile
 from pathlib import Path
 
-from leo.config import load_config
-from leo.evals.tool_calls import args_match, format_report, load_cases, run_eval, sandbox_orchestrator
-from leo.models.base import ModelBackend, ToolCall
+from nandi.config import load_config
+from nandi.evals.tool_calls import args_match, format_report, load_cases, run_eval, sandbox_orchestrator
+from nandi.models.base import ModelBackend, ToolCall
 
 CASES = Path(__file__).resolve().parents[1] / "evals" / "tool_calls.jsonl"
 
@@ -82,14 +82,14 @@ def test_eval_scores_fast_path_model_calls_and_mistakes_without_running_anything
     })
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         tmp = Path(d)
-        (tmp / "Leo").mkdir()
-        (tmp / "Leo" / "temp.log").write_text("keep me")
+        (tmp / "Nandi").mkdir()
+        (tmp / "Nandi" / "temp.log").write_text("keep me")
         orch = sandbox_orchestrator(load_config(), backend, tmp)
         try:
             report = run_eval(orch, cases)
         finally:
             _close(orch)
-        assert (tmp / "Leo" / "temp.log").exists()          # the "delete" was only scored
+        assert (tmp / "Nandi" / "temp.log").exists()          # the "delete" was only scored
         assert orch.memory is not None
 
     by_id = {r.id: r for r in report.results}

@@ -3,10 +3,10 @@
 import os
 import tempfile
 
-from leo.config import load_config
-from leo.memory import MemoryStore
-from leo.models.mock_backend import MockBackend
-from leo.orchestrator import Orchestrator
+from nandi.config import load_config
+from nandi.memory import MemoryStore
+from nandi.models.mock_backend import MockBackend
+from nandi.orchestrator import Orchestrator
 
 
 def _orch(tmpdb):
@@ -23,7 +23,7 @@ def test_orchestrator_roundtrip_and_memory():
     with tempfile.TemporaryDirectory() as d:
         db = os.path.join(d, "t.db")
         orch = _orch(db)
-        reply = orch.handle("hello leo", session="s1")
+        reply = orch.handle("hello nandi", session="s1")
         assert reply  # got something back
         history = orch.memory.recent("s1", 10)
         roles = [m.role for m in history]

@@ -10,9 +10,9 @@ import threading
 
 import pytest
 
-from leo.tools.memory_tools import RememberTool
-from leo.tools.registry import ToolRegistry, strip_politeness
-from leo.tools.reminders import parse_when
+from nandi.tools.memory_tools import RememberTool
+from nandi.tools.registry import ToolRegistry, strip_politeness
+from nandi.tools.reminders import parse_when
 
 
 @pytest.mark.parametrize("said, bare", [
@@ -58,7 +58,7 @@ def test_note_pad_is_not_a_memory():
 
 
 def test_set_reminder_without_article():
-    from leo.tools.reminders import _CREATE_RE
+    from nandi.tools.reminders import _CREATE_RE
 
     m = _CREATE_RE.match("Set reminder in two minutes to drink water.")
     assert m is not None
@@ -72,7 +72,7 @@ def test_announcer_is_silent_until_bound_then_queues_speech():
     pytest.importorskip("pipecat")
     from pipecat.frames.frames import TTSSpeakFrame
 
-    from leo.voice_pipecat import VoiceAnnouncer
+    from nandi.voice_pipecat import VoiceAnnouncer
 
     announcer = VoiceAnnouncer()
     assert announcer.speak("Reminder: drink water") is False  # pipeline not up

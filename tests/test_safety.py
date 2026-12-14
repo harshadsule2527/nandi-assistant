@@ -11,14 +11,14 @@ from pathlib import Path
 
 import pytest
 
-from leo.orchestrator.orchestrator import _yes_no
-from leo.service.server import TOKEN_HEADER, _make_handler, load_or_create_token
-from leo.tools.command_runner import CommandRunnerTool
-from leo.tools.permissions import Permissions
-from leo.tools.reminders import ReminderStore
+from nandi.orchestrator.orchestrator import _yes_no
+from nandi.service.server import TOKEN_HEADER, _make_handler, load_or_create_token
+from nandi.tools.command_runner import CommandRunnerTool
+from nandi.tools.permissions import Permissions
+from nandi.tools.reminders import ReminderStore
 
 
-@pytest.mark.parametrize("text", ["yes", "Yes.", "yeah, go ahead", "Okay!", "ok leo", "sure, do it",
+@pytest.mark.parametrize("text", ["yes", "Yes.", "yeah, go ahead", "Okay!", "ok nandi", "sure, do it",
                                   "yes please", "confirm"])
 def test_whole_utterance_yes(text):
     assert _yes_no(text) == "yes"
@@ -106,8 +106,8 @@ def test_token_is_created_once_and_reused():
 
 def test_reminder_fires_once_and_leaves_the_list():
     with tempfile.TemporaryDirectory() as tmp:
-        db = Path(tmp) / "leo.db"
-        a, b = ReminderStore(db), ReminderStore(db)   # two Leo processes on one database
+        db = Path(tmp) / "nandi.db"
+        a, b = ReminderStore(db), ReminderStore(db)   # two Nandi processes on one database
         try:
             rid = a.add("call mom", 1.0)
             assert [r["id"] for r in a.pending()] == [rid]

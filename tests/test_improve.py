@@ -11,19 +11,19 @@ from pathlib import Path
 
 import pytest
 
-from leo.config import EXTRA_CONFIG_ENV, Config
-from leo.improve import adopt as adopt_mod
-from leo.improve import cases as cases_mod
-from leo.improve import restart as restart_mod
-from leo.improve.adopt import Switcher, mark_rollback, other_runtimes, stage
-from leo.improve.bench import BenchResult, Verdict, compare, run_memory
-from leo.improve.candidates import (from_explore, major_bump, package_candidate,
+from nandi.config import EXTRA_CONFIG_ENV, Config
+from nandi.improve import adopt as adopt_mod
+from nandi.improve import cases as cases_mod
+from nandi.improve import restart as restart_mod
+from nandi.improve.adopt import Switcher, mark_rollback, other_runtimes, stage
+from nandi.improve.bench import BenchResult, Verdict, compare, run_memory
+from nandi.improve.candidates import (from_explore, major_bump, package_candidate,
                                     setting_candidate)
-from leo.improve.cycle import Cycle, cycle_message
-from leo.improve.policy import ADOPT, PROPOSE, REJECT, decide
-from leo.improve.store import Candidate, ImproveStore, Trial
-from leo.improve.trial import TrialRunner, lock_packages, nested, parse_freeze, patch_files
-from leo.improve.watch import LiveStats, check_probation, regression
+from nandi.improve.cycle import Cycle, cycle_message
+from nandi.improve.policy import ADOPT, PROPOSE, REJECT, decide
+from nandi.improve.store import Candidate, ImproveStore, Trial
+from nandi.improve.trial import TrialRunner, lock_packages, nested, parse_freeze, patch_files
+from nandi.improve.watch import LiveStats, check_probation, regression
 
 pytest.importorskip("packaging")
 pytest.importorskip("tomlkit")
@@ -41,7 +41,7 @@ def _config(tmp_path, **improve) -> Config:
     return Config({"improve": {"db_path": str(tmp_path / "improve.db"),
                                "trial_dir": str(tmp_path / "trials"), "level": 1, **improve},
                    "snapshots": {"enabled": False},
-                   "memory": {"db_path": str(tmp_path / "leo.db")}}, home)
+                   "memory": {"db_path": str(tmp_path / "nandi.db")}}, home)
 
 
 # ---- the verdict ------------------------------------------------------------------------
@@ -129,20 +129,20 @@ def test_lock_freeze_and_patch_parsing(tmp_path):
     (tmp_path / "uv.lock").write_text(_lock({"Widget_Lib": ("1.0", "2025-01-02T03:04:05.000Z")}))
     pk = lock_packages(tmp_path / "uv.lock")
     assert pk["widget-lib"]["version"] == "1.0" and pk["widget-lib"]["released"] > 1.7e9
-    assert parse_freeze("-e file:///G:/Leo\nWidget_Lib==1.0\nfoo @ https://x\n") == {"widget-lib": "1.0"}
-    diff = "--- a/leo/x.py\n+++ b/leo/x.py\n@@\n--- /dev/null\n+++ b/tests/new.py\n"
-    assert patch_files(diff) == ["leo/x.py", "tests/new.py"]
+    assert parse_freeze("-e file:///G:/Nandi\nWidget_Lib==1.0\nfoo @ https://x\n") == {"widget-lib": "1.0"}
+    diff = "--- a/nandi/x.py\n+++ b/nandi/x.py\n@@\n--- /dev/null\n+++ b/tests/new.py\n"
+    assert patch_files(diff) == ["nandi/x.py", "tests/new.py"]
     assert nested("a.b.c", 1) == {"a": {"b": {"c": 1}}}
 
 
 def test_config_extra_overlay(tmp_path, monkeypatch):
-    from leo.config import load_config
+    from nandi.config import load_config
 
     (tmp_path / "config").mkdir()
-    (tmp_path / "config" / "leo.toml").write_text('[models.ollama]\nmodel = "a"\n')
+    (tmp_path / "config" / "nandi.toml").write_text('[models.ollama]\nmodel = "a"\n')
     extra = tmp_path / "extra.toml"
     extra.write_text('[models.ollama]\nmodel = "b"\n')
-    monkeypatch.setenv("LEO_HOME", str(tmp_path))
+    monkeypatch.setenv("NANDI_HOME", str(tmp_path))
     monkeypatch.setenv(EXTRA_CONFIG_ENV, str(extra))
     assert load_config().get("models", "ollama", "model") == "b"
 
@@ -157,7 +157,7 @@ def test_memory_bench_runs_on_the_hashing_embedder(tmp_path):
 # ---- trials, with a fake shell ----------------------------------------------------------
 
 class FakeShell:
-    """Stands in for uv, git, pytest and `leo bench`. ``bench`` maps (overlay, upgraded,
+    """Stands in for uv, git, pytest and `nandi bench`. ``bench`` maps (overlay, upgraded,
     cwd) to metrics."""
 
     def __init__(self, bench, new_lock: str = "", tests_ok: bool = True, apply_ok: bool = True,
@@ -189,15 +189,15 @@ class FakeShell:
             out = Path(cmd[cmd.index("--json") + 1])
             overlay = tomllib.loads(Path(env[EXTRA_CONFIG_ENV]).read_text())
             assert overlay["observability"]["enabled"] is False   # trials never touch live telemetry
-            assert env["LEO_HOME"]
+            assert env["NANDI_HOME"]
             _bench(**self.bench(overlay, self.upgraded, Path(cwd))).save(out)
             return 0, ""
         if "pytest" in cmd:
             return (0, "ok") if self.tests_ok else (1, "1 failed")
         if cmd[:2] == ["git", "diff"]:
-            return 0, "--- a/leo/x.py\n+++ b/leo/x.py\n@@ -1 +1 @@\n-a\n+b\n"
+            return 0, "--- a/nandi/x.py\n+++ b/nandi/x.py\n@@ -1 +1 @@\n-a\n+b\n"
         if cmd[:2] == ["git", "ls-files"]:
-            return 0, "leo/x.py\0"
+            return 0, "nandi/x.py\0"
         if cmd[:2] == ["git", "apply"]:
             return (0, "") if self.apply_ok else (1, "patch does not apply")
         raise AssertionError(f"unexpected command {cmd}")
@@ -205,9 +205,9 @@ class FakeShell:
 
 def _code_root(tmp_path, released="2025-01-01T00:00:00Z") -> Path:
     root = tmp_path / "code"
-    (root / "leo").mkdir(parents=True)
-    (root / "leo" / "x.py").write_text("a\n")
-    (root / "pyproject.toml").write_text('[project]\nname = "leo-assistant"\n')
+    (root / "nandi").mkdir(parents=True)
+    (root / "nandi" / "x.py").write_text("a\n")
+    (root / "pyproject.toml").write_text('[project]\nname = "nandi-assistant"\n')
     (root / "uv.lock").write_text(_lock({"widget": ("1.0.0", released), "helper": ("2.0", released)}))
     return root
 
@@ -236,7 +236,7 @@ def test_package_trial_upgrades_in_its_own_venv_and_adopts(tmp_path):
     assert trial.pre["packages"] == {"widget": "1.0.0", "helper": "2.0"}
     installs = [c for c in shell.calls if c[:3] == ["uv", "pip", "install"]]
     assert "widget==1.1.0" in installs[0] and "helper==2.1" in installs[0]
-    assert all("live-python" not in c for c in installs)         # never Leo's own venv
+    assert all("live-python" not in c for c in installs)         # never Nandi's own venv
     assert not (Path(trial.workdir) / "venv").exists()            # cleaned up
     assert (Path(trial.workdir) / "trial.log").read_text().count("$ ") >= 8
 
@@ -283,7 +283,7 @@ def test_trial_without_a_baseline_is_retried_not_judged(tmp_path):
 def test_setting_trial_uses_an_overlay_and_never_touches_config(tmp_path):
     cfg = _config(tmp_path)
     code = _code_root(tmp_path)
-    local = Path(cfg.root) / "config" / "leo.local.toml"
+    local = Path(cfg.root) / "config" / "nandi.local.toml"
     local.write_text("# mine\n")
 
     def bench(overlay, up, cwd):
@@ -305,7 +305,7 @@ def test_code_trial_rejects_a_patch_that_no_longer_applies(tmp_path):
     cfg = _config(tmp_path, level=2)
     shell = FakeShell(lambda *a: {"tools.pass_pct": 95.0}, apply_ok=False)
     c = Candidate(key="code:diagnosis:1", kind="code", origin="diagnosis", title="fix",
-                  spec={"base": "abc", "branch": "leo/fix"}, id=4)
+                  spec={"base": "abc", "branch": "nandi/fix"}, id=4)
     trial = _runner(tmp_path, cfg, shell, _code_root(tmp_path), level=2).run(c)
     assert trial.decision == REJECT and "doesn't apply" in trial.reason
 
@@ -332,11 +332,11 @@ def _staged(cfg, store, trial: Trial, c: Candidate):
 def test_setting_adoption_keeps_comments_and_undoes_exactly(tmp_path):
     cfg = _config(tmp_path)
     store = ImproveStore(tmp_path / "improve.db")
-    local = Path(cfg.root) / "config" / "leo.local.toml"
+    local = Path(cfg.root) / "config" / "nandi.local.toml"
     local.write_text("# my overrides\n[voice]\nengine = \"pipecat\"\n")
     c = setting_candidate(cfg, "models.ollama.model", "better:7b", "discovery")
     t = Trial(0, ADOPT, "better", changes={"setting": {"key": "models.ollama.model", "value": "better:7b"}},
-              pre={"python": "live", "files": {"config/leo.local.toml": adopt_mod.sha256(local)}})
+              pre={"python": "live", "files": {"config/nandi.local.toml": adopt_mod.sha256(local)}})
     a = _staged(cfg, store, t, c)
     result = Switcher(cfg, store, runner=FakeShell(lambda *x: {})).switch(wait_secs=0)
     assert result.applied == [c.title] and store.candidate(c.id).status == "adopted"
@@ -381,7 +381,7 @@ def test_package_adoption_installs_pins_and_undoes_on_failure(tmp_path):
     store.close()
 
 
-def test_switchover_skips_a_change_when_leo_changed_since_its_trial(tmp_path):
+def test_switchover_skips_a_change_when_nandi_changed_since_its_trial(tmp_path):
     cfg = _config(tmp_path)
     code = _code_root(tmp_path)
     store = ImproveStore(tmp_path / "improve.db")
@@ -396,13 +396,13 @@ def test_switchover_skips_a_change_when_leo_changed_since_its_trial(tmp_path):
     store.close()
 
 
-def test_switchover_waits_while_another_leo_runs(tmp_path):
+def test_switchover_waits_while_another_nandi_runs(tmp_path):
     filelock = pytest.importorskip("filelock")
     cfg = _config(tmp_path)
     store = ImproveStore(tmp_path / "improve.db")
     run_dir = Path(cfg.root) / "data" / "run"
     run_dir.mkdir(parents=True)
-    held = filelock.FileLock(str(run_dir / "leo-424242.lock"))
+    held = filelock.FileLock(str(run_dir / "nandi-424242.lock"))
     held.acquire()
     try:
         assert other_runtimes(cfg) == [424242]
@@ -411,10 +411,10 @@ def test_switchover_waits_while_another_leo_runs(tmp_path):
                                                                       "value": 6}},
                                   pre={"files": {}}), c)
         result = Switcher(cfg, store).switch(wait_secs=0)
-        assert "waiting for Leo to stop" in result.waiting and not result.applied
+        assert "waiting for Nandi to stop" in result.waiting and not result.applied
     finally:
         held.release()
-    assert other_runtimes(cfg) == [] and not (run_dir / "leo-424242.lock").exists()
+    assert other_runtimes(cfg) == [] and not (run_dir / "nandi-424242.lock").exists()
     store.close()
 
 
@@ -428,7 +428,7 @@ def test_regression_rules():
 
 
 def test_probation_undoes_a_change_that_made_real_use_worse(tmp_path):
-    from leo.observability.store import SpanRecord, TelemetryStore
+    from nandi.observability.store import SpanRecord, TelemetryStore
 
     cfg = _config(tmp_path, probation_min_turns=3, probation_hours=24)
     store = ImproveStore(tmp_path / "improve.db")
@@ -437,8 +437,8 @@ def test_probation_undoes_a_change_that_made_real_use_worse(tmp_path):
     applied = now - 3600
 
     def turns(start, n, ok, first):
-        telemetry.add_spans([SpanRecord(f"t{start}{i}", "s", None, "leo.turn", "leo", start + i, 500, ok,
-                                        None if ok else "boom", {"leo.first_chunk_ms": first})
+        telemetry.add_spans([SpanRecord(f"t{start}{i}", "s", None, "nandi.turn", "nandi", start + i, 500, ok,
+                                        None if ok else "boom", {"nandi.first_chunk_ms": first})
                              for i in range(n)])
 
     turns(applied - DAY, 10, True, 900)
@@ -459,15 +459,15 @@ def test_probation_undoes_a_change_that_made_real_use_worse(tmp_path):
 
 
 def test_probation_keeps_a_change_after_enough_good_use(tmp_path):
-    from leo.observability.store import SpanRecord, TelemetryStore
+    from nandi.observability.store import SpanRecord, TelemetryStore
 
     cfg = _config(tmp_path, probation_min_turns=3, probation_hours=1)
     store = ImproveStore(tmp_path / "improve.db")
     telemetry = TelemetryStore(tmp_path / "t.db")
     now = time.time()
     applied = now - 2 * 3600
-    telemetry.add_spans([SpanRecord(f"x{i}", "s", None, "leo.turn", "leo", applied + 60 + i, 400, True,
-                                    None, {"leo.first_chunk_ms": 800}) for i in range(5)])
+    telemetry.add_spans([SpanRecord(f"x{i}", "s", None, "nandi.turn", "nandi", applied + 60 + i, 400, True,
+                                    None, {"nandi.first_chunk_ms": 800}) for i in range(5)])
     c = setting_candidate(cfg, "memory.ltm.top_k", 6, "explore")
     c.id = store.add_candidate(c)
     t = Trial(c.id, ADOPT, "x")
@@ -483,9 +483,9 @@ def test_probation_keeps_a_change_after_enough_good_use(tmp_path):
 # ---- learning from your corrections -------------------------------------------------------
 
 def test_corrections_become_cases_to_review_and_then_eval_cases(tmp_path):
-    cfg = Config({"memory": {"db_path": str(tmp_path / "leo.db")},
+    cfg = Config({"memory": {"db_path": str(tmp_path / "nandi.db")},
                   "bench": {"own_cases": str(tmp_path / "own.jsonl")}}, tmp_path)
-    conn = sqlite3.connect(tmp_path / "leo.db")
+    conn = sqlite3.connect(tmp_path / "nandi.db")
     conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session TEXT, role TEXT, "
                  "content TEXT, ts REAL)")
     rows = [("default", "user", "open my budget", 1.0), ("default", "assistant", "Opening Notepad.", 2.0),
@@ -529,7 +529,7 @@ class _Trials:
 
 
 def test_cycle_records_decisions_and_backs_off_on_errors(tmp_path, monkeypatch):
-    from leo.improve import candidates
+    from nandi.improve import candidates
 
     cfg = _config(tmp_path, max_trials_per_run=3, discover_local_models=False)
     monkeypatch.setattr(candidates, "from_research", lambda config: [])
@@ -544,7 +544,7 @@ def test_cycle_records_decisions_and_backs_off_on_errors(tmp_path, monkeypatch):
     assert errored.next_try > time.time() + 3600
     assert store.adoptions(("staged",))
     text, spoken = cycle_message(report, supervised=False)
-    assert "Adopting" in text and "next time Leo starts" in text and "Ready for your OK" in text
+    assert "Adopting" in text and "next time Nandi starts" in text and "Ready for your OK" in text
 
     again = Cycle(cfg, store, trial_factory=_Trials([])).run()   # nothing due: error backs off
     assert again.tried == [] and again.new_candidates == 0
@@ -554,7 +554,7 @@ def test_cycle_records_decisions_and_backs_off_on_errors(tmp_path, monkeypatch):
 # ---- supervised restart --------------------------------------------------------------------
 
 def test_supervisor_switches_over_and_restarts_on_request():
-    from leo.health.supervisor import supervise
+    from nandi.health.supervisor import supervise
 
     codes, envs, starts = [restart_mod.RESTART_EXIT, 0], [], []
 
@@ -575,7 +575,7 @@ def test_supervisor_switches_over_and_restarts_on_request():
 
 
 def test_entry_point_exits_with_restart_code_when_asked(monkeypatch):
-    from leo import __main__ as entry
+    from nandi import __main__ as entry
 
     def fake_main(argv):
         restart_mod._requested.set()
@@ -588,19 +588,19 @@ def test_entry_point_exits_with_restart_code_when_asked(monkeypatch):
         restart_mod._requested.clear()
 
 
-def test_unsupervised_leo_never_restarts_itself(monkeypatch):
+def test_unsupervised_nandi_never_restarts_itself(monkeypatch):
     monkeypatch.delenv(restart_mod.SUPERVISED_ENV, raising=False)
     assert restart_mod.request_restart("adopting") is False and not restart_mod.restart_requested()
 
 
 if sys.platform != "win32":  # pragma: no cover - the venv path differs off Windows
     def test_venv_python_path(tmp_path):
-        from leo.improve.trial import venv_python
+        from nandi.improve.trial import venv_python
         assert venv_python(tmp_path).name == "python"
 
 
-def test_idle_supervised_leo_restarts_only_when_the_switch_can_happen(tmp_path, monkeypatch):
-    from leo.improve import watch
+def test_idle_supervised_nandi_restarts_only_when_the_switch_can_happen(tmp_path, monkeypatch):
+    from nandi.improve import watch
 
     cfg = _config(tmp_path)
     store = ImproveStore(tmp_path / "improve.db")
@@ -621,7 +621,7 @@ def test_idle_supervised_leo_restarts_only_when_the_switch_can_happen(tmp_path, 
 # ---- stopping part-way, interrupted trials, quiet-moment runs ------------------------------
 
 def test_a_step_stopped_part_way_is_tried_again_not_judged(tmp_path):
-    from leo.improve.proc import STOPPED_RC
+    from nandi.improve.proc import STOPPED_RC
 
     cfg = _config(tmp_path)
     inner = FakeShell(lambda *a: {"tools.pass_pct": 95.0},
@@ -658,15 +658,15 @@ def test_store_upgrades_old_runs_and_recovers_interrupted_trials(tmp_path):
 
 
 def test_quiet_moment_run_works_only_on_mistakes(tmp_path, monkeypatch):
-    from leo.improve import candidates
-    from leo.improve.cycle import MISTAKES
+    from nandi.improve import candidates
+    from nandi.improve.cycle import MISTAKES
 
     cfg = _config(tmp_path, level=2, max_trials_per_run=3)
     store = ImproveStore(tmp_path / "improve.db")
     swap = setting_candidate(cfg, "models.ollama.model", "small:3b", "discovery")
     store.add_candidate(swap)
     fix = Candidate(key="code:diagnosis:7", kind="code", origin="diagnosis", title="fix: crash",
-                    spec={"task": "t", "diagnosis": 7, "base": "abc", "branch": "leo/fix"})
+                    spec={"task": "t", "diagnosis": 7, "base": "abc", "branch": "nandi/fix"})
     monkeypatch.setattr(candidates, "from_diagnoses", lambda telemetry: [fix])
     monkeypatch.setattr(candidates, "gather", lambda *a, **k: pytest.fail("daily sources in a quiet-moment run"))
     monkeypatch.setattr(cases_mod, "mine", lambda config, store: 0)
@@ -687,8 +687,8 @@ def test_quiet_moment_run_works_only_on_mistakes(tmp_path, monkeypatch):
 
 
 def test_quiet_moment_runs_keep_their_gap_and_never_count_as_the_daily_run(tmp_path, monkeypatch):
-    from leo.improve import cycle
-    from leo.improve.cycle import DAILY, MISTAKES, CycleReport, run_scheduled
+    from nandi.improve import cycle
+    from nandi.improve.cycle import DAILY, MISTAKES, CycleReport, run_scheduled
 
     class Idle:
         def operation_stats(self, *a, **k):

@@ -7,11 +7,11 @@ import time
 import numpy as np
 import pytest
 
-from leo.config import Config
+from nandi.config import Config
 
 pytest.importorskip("livekit.rtc")
 
-from leo.voice.echo import (  # noqa: E402
+from nandi.voice.echo import (  # noqa: E402
     APM_RATE,
     DEVICE_RATE,
     FRAME_BYTES,
@@ -38,7 +38,7 @@ def _db(x: np.ndarray) -> float:
 
 
 def _run_room(far: np.ndarray, near: np.ndarray, delay_ms: int = 40, gain: float = 0.5):
-    """Simulate speaker -> room -> mic, feeding the canceller frame by frame like Leo does."""
+    """Simulate speaker -> room -> mic, feeding the canceller frame by frame like Nandi does."""
     aec = EchoCanceller(noise_suppression=False, high_pass_filter=False)
     d = int(delay_ms * RATE / 1000)
     echo = np.concatenate([np.zeros(d), far[:-d] * gain]).astype(np.float64)
@@ -59,14 +59,14 @@ def test_echo_is_removed_after_the_canceller_settles():
     assert aec.render_frames == aec.capture_frames == len(far) // 160
 
 
-def test_your_voice_survives_while_leo_talks():
+def test_your_voice_survives_while_nandi_talks():
     far = _speechlike(10, seed=2)
     near = np.zeros(len(far))
-    talk = slice(7 * RATE, 9 * RATE)                  # you start talking over Leo at 7 s
+    talk = slice(7 * RATE, 9 * RATE)                  # you start talking over Nandi at 7 s
     near[talk] = _speechlike(2, seed=3, amp=0.2)
     mic, cleaned, _ = _run_room(far, near)
     near_db, kept_db = _db(near[talk].astype(np.int16)), _db(cleaned[talk])
-    leftover_echo = _db(cleaned[6 * RATE:7 * RATE])   # Leo alone, just before
+    leftover_echo = _db(cleaned[6 * RATE:7 * RATE])   # Nandi alone, just before
     assert kept_db > near_db - 6, "your voice was suppressed with the echo"
     assert kept_db > leftover_echo + 15, "your voice doesn't stand out from leftover echo"
 
@@ -165,23 +165,23 @@ def _device(sd, **kw):
 
 def _speech_at(rate, seconds, seed, amp=0.25):
     """Speech-like audio at ``rate`` with no content above 8 kHz, like a voice (Piper's
-    tops out at 11 kHz); full-band noise up to 24 kHz is nothing a mic or Leo produces."""
+    tops out at 11 kHz); full-band noise up to 24 kHz is nothing a mic or Nandi produces."""
     import soxr
     x = _speechlike(seconds, seed, amp).astype(np.float64)
     return np.clip(soxr.resample(x, RATE, rate), -32768, 32767).astype(np.int16)
 
 
-def test_device_audio_cancels_leo_in_the_sound_card_callbacks():
+def test_device_audio_cancels_nandi_in_the_sound_card_callbacks():
     sd = _FakeSoundDevice()
     dev, got = _device(sd)
     dev.start()
     dev.start()                                              # idempotent
     assert len(sd.streams) == 2 and all(s.started for s in sd.streams)
     assert sd.streams[0].blocksize == DEVICE_RATE * 20 // 1000
-    leo_voice = _speech_at(DEVICE_RATE, 8, seed=4)
-    dev.play(leo_voice.tobytes())
+    nandi_voice = _speech_at(DEVICE_RATE, 8, seed=4)
+    dev.play(nandi_voice.tobytes())
     mic, played = sd.room(9)
-    assert np.array_equal(played[:len(leo_voice)].astype(np.int16), leo_voice)  # played as queued
+    assert np.array_equal(played[:len(nandi_voice)].astype(np.int16), nandi_voice)  # played as queued
     cleaned16 = np.frombuffer(b"".join(got), dtype=np.int16)
     assert abs(len(cleaned16) - len(mic) // 3) <= 480        # resampled 48 kHz -> 16 kHz
     tail_mic = mic[5 * DEVICE_RATE:8 * DEVICE_RATE]
@@ -195,7 +195,7 @@ def test_device_audio_cancels_leo_in_the_sound_card_callbacks():
     assert all(s.closed for s in sd.streams) and not dev.running
 
 
-def test_device_audio_keeps_your_voice_while_leo_talks():
+def test_device_audio_keeps_your_voice_while_nandi_talks():
     sd = _FakeSoundDevice()
     dev, got = _device(sd)
     dev.start()
@@ -219,7 +219,7 @@ def test_device_audio_play_buffer_clear_and_fixed_delay():
     dev.start()
     dev.play(b"\x01\x00" * DEVICE_RATE)                       # 1 s
     assert dev.buffered_secs() == pytest.approx(1.0)
-    dev.clear()                                              # you interrupted Leo
+    dev.clear()                                              # you interrupted Nandi
     assert dev.buffered_secs() == 0
     dev.play(b"\x01\x00" * 100)                              # less than one block, then nothing
     sd.room(0.1)
@@ -241,7 +241,7 @@ def test_transport_paces_speaker_audio_and_drops_it_on_interruption(monkeypatch)
     from pipecat.processors.frame_processor import FrameDirection
     from pipecat.transports.base_output import BaseOutputTransport
 
-    from leo.voice.aec_transport import PLAY_AHEAD_SECS, EchoCancellingAudioTransport
+    from nandi.voice.aec_transport import PLAY_AHEAD_SECS, EchoCancellingAudioTransport
 
     async def pipecat_part(self, frame, direction):          # not running in a pipeline here
         pass
@@ -279,8 +279,8 @@ def test_transport_paces_speaker_audio_and_drops_it_on_interruption(monkeypatch)
 
 def test_setup_picks_echo_cancellation_or_falls_back(monkeypatch):
     pytest.importorskip("pipecat")
-    import leo.voice.echo as echo_mod
-    from leo.voice_pipecat import setup_echo_cancellation
+    import nandi.voice.echo as echo_mod
+    from nandi.voice_pipecat import setup_echo_cancellation
 
     cfg = lambda mode: Config({"voice": {"echo_cancellation": mode}}, None)  # noqa: E731
     aec = setup_echo_cancellation(cfg("auto"))
@@ -297,7 +297,7 @@ def test_setup_picks_echo_cancellation_or_falls_back(monkeypatch):
 
 def test_relay_streams_chunks_in_order():
     pytest.importorskip("pipecat")
-    from leo.voice_pipecat import relay_stream
+    from nandi.voice_pipecat import relay_stream
 
     got = []
 
@@ -310,7 +310,7 @@ def test_relay_streams_chunks_in_order():
 
 def test_barge_in_stops_the_model_and_closes_the_turn():
     pytest.importorskip("pipecat")
-    from leo.voice_pipecat import relay_stream
+    from nandi.voice_pipecat import relay_stream
 
     produced, closed = [], threading.Event()
 
@@ -347,8 +347,8 @@ def test_barge_in_while_the_model_picks_a_tool_skips_the_tool():
     """The tool runs with nothing yielded, so closing the generator at its next chunk
     is too late: the shared stop flag must reach the orchestrator before the action."""
     pytest.importorskip("pipecat")
-    from leo.orchestrator import TurnInterrupted
-    from leo.voice_pipecat import relay_stream
+    from nandi.orchestrator import TurnInterrupted
+    from nandi.voice_pipecat import relay_stream
 
     stop, ran, thinking = threading.Event(), [], threading.Event()
 
@@ -369,7 +369,7 @@ def test_barge_in_while_the_model_picks_a_tool_skips_the_tool():
         task = asyncio.create_task(relay_stream(turn, push, stop=stop))
         while not thinking.is_set():
             await asyncio.sleep(0.01)
-        task.cancel()                           # you talk over Leo
+        task.cancel()                           # you talk over Nandi
         with pytest.raises(asyncio.CancelledError):
             await task
         await asyncio.sleep(0.3)
@@ -381,8 +381,8 @@ def test_barge_in_while_the_model_picks_a_tool_skips_the_tool():
 
 def test_an_interrupted_turn_is_not_reported_as_an_error():
     pytest.importorskip("pipecat")
-    from leo.orchestrator import TurnInterrupted
-    from leo.voice_pipecat import relay_stream
+    from nandi.orchestrator import TurnInterrupted
+    from nandi.voice_pipecat import relay_stream
 
     def interrupted():
         yield "Sure, "
@@ -399,7 +399,7 @@ def test_an_interrupted_turn_is_not_reported_as_an_error():
 
 def test_an_orchestrator_error_is_spoken_not_raised():
     pytest.importorskip("pipecat")
-    from leo.voice_pipecat import relay_stream
+    from nandi.voice_pipecat import relay_stream
 
     def broken():
         yield "Let me "

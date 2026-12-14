@@ -1,4 +1,4 @@
-"""Phase 1 of tuning the speech recogniser to your voice: the test set (``leo stt record``)."""
+"""Phase 1 of tuning the speech recogniser to your voice: the test set (``nandi stt record``)."""
 
 from __future__ import annotations
 
@@ -8,9 +8,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from leo.config import Config, load_config
-from leo.stt import record
-from leo.stt.prompts import APP_PROMPTS, FIXED, KINDS, app_prompts, prompt_set
+from nandi.config import Config, load_config
+from nandi.stt import record
+from nandi.stt.prompts import APP_PROMPTS, FIXED, KINDS, app_prompts, prompt_set
 
 ROOT = Path(__file__).resolve().parents[1]
 PIPER_VOICE = ROOT / "models" / "piper" / "en_US-lessac-medium.onnx"
@@ -152,7 +152,7 @@ def test_stopping_early_keeps_what_was_saved_and_the_next_session_carries_on(tmp
 
 
 def test_status_and_bench_see_the_sessions_and_score_by_kind(tmp_path, monkeypatch, capsys):
-    from leo.improve import bench
+    from nandi.improve import bench
 
     monkeypatch.setattr(record, "SpeechTracker", _FakeTracker)
     config = _config(tmp_path)
@@ -160,7 +160,7 @@ def test_status_and_bench_see_the_sessions_and_score_by_kind(tmp_path, monkeypat
                           ask=_answers("", "", "", "", ""), keys=lambda: "", names=APPS)
     old = record.set_dir(config) / "clip-001.wav"                     # from before the test set
     record._write_wav(old, _take())
-    old.with_suffix(".txt").write_text("Hey Leo.", encoding="utf-8")
+    old.with_suffix(".txt").write_text("Hey Nandi.", encoding="utf-8")
     capsys.readouterr()
     record.status(config, names=APPS)
     out = capsys.readouterr().out
@@ -172,7 +172,7 @@ def test_status_and_bench_see_the_sessions_and_score_by_kind(tmp_path, monkeypat
 
 
 def test_bench_record_runs_the_test_set_recorder(monkeypatch):
-    from leo.improve.cli import bench_command
+    from nandi.improve.cli import bench_command
 
     seen = []
     monkeypatch.setattr(record, "record_session", lambda config, size, **kw: seen.append((size, kw)) or 0)
@@ -181,7 +181,7 @@ def test_bench_record_runs_the_test_set_recorder(monkeypatch):
 
 
 def test_cli_has_the_stt_command(monkeypatch):
-    from leo import __main__ as cli
+    from nandi import __main__ as cli
 
     called = []
     monkeypatch.setattr(record, "status", lambda config: called.append("status") or 0)
@@ -195,17 +195,17 @@ def test_cli_has_the_stt_command(monkeypatch):
 # -- scoring --------------------------------------------------------------------------------
 
 def test_scoring_counts_the_same_words_written_differently_as_the_same():
-    from leo.improve.bench import _normalize_text
+    from nandi.improve.bench import _normalize_text
 
     assert _normalize_text("Remind me at four.") == _normalize_text("remind me at 4")
     assert _normalize_text("I'll call you later") == _normalize_text("I will call you later")
     assert _normalize_text("Set a timer for twenty five minutes.") == \
         _normalize_text("set a timer for 25 minutes")
-    assert _normalize_text("Music chala do, Leo!") == "music chala do leo"
+    assert _normalize_text("Music chala do, Nandi!") == "music chala do nandi"
 
 
 def test_the_report_breaks_word_errors_down_by_kind():
-    from leo.improve.bench import BenchResult, format_result
+    from nandi.improve.bench import BenchResult, format_result
 
     result = BenchResult(metrics={"stt.wer": 0.05}, samples={"stt.wer": 3})
     result.details["stt_kinds"] = {"apps": {"wer": 0.1, "clips": 1},
@@ -245,7 +245,7 @@ def test_a_take_ends_about_a_second_after_you_stop_and_is_trimmed_to_the_speech(
 # -- the training set -----------------------------------------------------------------------
 
 def test_training_prompts_never_repeat_the_test_set_or_its_apps():
-    from leo.stt.train_prompts import WEIGHTS, training_prompts
+    from nandi.stt.train_prompts import WEIGHTS, training_prompts
 
     names = APPS + ["Claude", "Spotify", "vs code"]
     test = prompt_set(names)
@@ -257,8 +257,8 @@ def test_training_prompts_never_repeat_the_test_set_or_its_apps():
     assert not [p for p in train if "vs code" in p.text]          # lowercase nicknames read oddly
     first = train[:200]                                          # the mix holds early on
     share = {k: sum(p.kind == k for p in first) / len(first) for k in WEIGHTS}
-    assert share["leo"] > share["numbers"] * 2 and share["hinglish"] > share["files"]
-    assert sum("Leo" in p.text for p in first) > len(first) / 3   # lots of practice calling Leo
+    assert share["nandi"] > share["numbers"] * 2 and share["hinglish"] > share["files"]
+    assert sum("Nandi" in p.text for p in first) > len(first) / 3   # lots of practice calling Nandi
     assert "twenty five" in " ".join(p.text for p in train) or "twenty" in " ".join(p.text for p in train)
     assert not any(ch.isdigit() for p in train for ch in p.text)  # numbers as words, as Parakeet writes
 
@@ -277,7 +277,7 @@ class _KeyMic(_FakeMic):
 
 
 def test_training_is_hands_free_with_keys_for_again_undo_skip_and_pause(tmp_path, monkeypatch):
-    from leo.stt.train_prompts import training_prompts
+    from nandi.stt.train_prompts import training_prompts
 
     monkeypatch.setattr(record, "SpeechTracker", _FakeTracker)
     config = _config(tmp_path)
@@ -306,7 +306,7 @@ def test_training_is_hands_free_with_keys_for_again_undo_skip_and_pause(tmp_path
 
 
 def test_training_takes_are_never_scored(tmp_path, monkeypatch):
-    from leo.improve import bench
+    from nandi.improve import bench
 
     monkeypatch.setattr(record, "SpeechTracker", _FakeTracker)
     config = _config(tmp_path)
@@ -319,7 +319,7 @@ def test_training_takes_are_never_scored(tmp_path, monkeypatch):
 
 
 def test_the_training_folder_is_set_in_config_and_kept_out_of_the_bench():
-    from leo.improve import bench
+    from nandi.improve import bench
 
     config = load_config()
     assert record.train_dir(config) == config.resolve_path("data/stt/train")

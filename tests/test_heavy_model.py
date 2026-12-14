@@ -5,24 +5,24 @@ import json
 
 import pytest
 
-from leo.config import Config, load_config
-from leo.health.checks import FAIL, OK, WARN, OllamaCheck
-from leo.health.diagnosis import Diagnoser
-from leo.memory import MemoryStore
-from leo.models.base import ModelBackend
-from leo.models.heavy import HeavyModel, parse_keep_alive
-from leo.models.mock_backend import MockBackend
-from leo.models.ollama_backend import is_cloud_model
-from leo.orchestrator import Orchestrator
-from leo.orchestrator.orchestrator import (
+from nandi.config import Config, load_config
+from nandi.health.checks import FAIL, OK, WARN, OllamaCheck
+from nandi.health.diagnosis import Diagnoser
+from nandi.memory import MemoryStore
+from nandi.models.base import ModelBackend
+from nandi.models.heavy import HeavyModel, parse_keep_alive
+from nandi.models.mock_backend import MockBackend
+from nandi.models.ollama_backend import is_cloud_model
+from nandi.orchestrator import Orchestrator
+from nandi.orchestrator.orchestrator import (
     HEAVY_FAILED,
     HEAVY_HEADS_UP_COLD,
     HEAVY_HEADS_UP_WARM,
     HEAVY_MISSING,
     split_heavy_request,
 )
-from leo.tools import ToolRegistry
-from leo.tools.base import Tool, ToolResult, function_spec
+from nandi.tools import ToolRegistry
+from nandi.tools.base import Tool, ToolResult, function_spec
 
 HEAVY = "qwen3-coder:30b"
 
@@ -266,7 +266,7 @@ def _log_error(tmp_path):
     from datetime import datetime, timezone
     rec = {"ts": datetime.now(timezone.utc).isoformat(), "level": "ERROR", "logger": "x",
            "msg": "boom", "exc": _TB}
-    (tmp_path / "leo.log").write_text(json.dumps(rec) + "\n", encoding="utf-8")
+    (tmp_path / "nandi.log").write_text(json.dumps(rec) + "\n", encoding="utf-8")
 
 
 def test_diagnosis_uses_the_heavy_model_and_rewarms(tmp_path):
@@ -302,7 +302,7 @@ def test_diagnosis_falls_back_to_the_resident_model_and_refuses_cloud_models(tmp
 
 
 def test_resident_model_context_is_sent_with_every_request():
-    from leo.models.ollama_backend import OllamaBackend
+    from nandi.models.ollama_backend import OllamaBackend
     b = OllamaBackend(host="http://127.0.0.1:1", model="qwen2.5:7b-instruct", num_ctx=8192)
     assert b._payload([], {})["options"]["num_ctx"] == 8192
     assert b._payload([], {"num_ctx": 16384})["options"]["num_ctx"] == 16384   # the heavy model's own
@@ -310,7 +310,7 @@ def test_resident_model_context_is_sent_with_every_request():
 
 
 def test_whole_model_on_the_gpu_only_for_the_resident_model():
-    from leo.models.ollama_backend import OllamaBackend
+    from nandi.models.ollama_backend import OllamaBackend
     b = OllamaBackend(host="http://127.0.0.1:1", model="qwen2.5:7b-instruct", num_gpu=99)
     assert b._payload([], {})["options"]["num_gpu"] == 99
     # The heavy model (30B) can't fit a small GPU: Ollama decides for it.
@@ -318,8 +318,8 @@ def test_whole_model_on_the_gpu_only_for_the_resident_model():
 
 
 def test_out_of_gpu_memory_falls_back_to_ollamas_split_for_the_session():
-    from leo.models.base import Message
-    from leo.models.ollama_backend import OllamaBackend
+    from nandi.models.base import Message
+    from nandi.models.ollama_backend import OllamaBackend
     b = OllamaBackend(host="http://127.0.0.1:1", model="qwen2.5:7b-instruct", num_gpu=99)
     sent = []
 
@@ -340,8 +340,8 @@ def test_out_of_gpu_memory_falls_back_to_ollamas_split_for_the_session():
 
 def test_other_errors_are_not_retried():
     import pytest
-    from leo.models.base import Message
-    from leo.models.ollama_backend import OllamaBackend
+    from nandi.models.base import Message
+    from nandi.models.ollama_backend import OllamaBackend
     b = OllamaBackend(host="http://127.0.0.1:1", model="qwen2.5:7b-instruct", num_gpu=99)
     calls = []
 

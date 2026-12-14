@@ -1,0 +1,198 @@
+"""Local model backend backed by Ollama's HTTP API.
+
+Uses only the standard library (urllib) so Phase 1 needs no pip installs.
+Streams responses from POST /api/chat (newline-delimited JSON).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import urllib.error
+import urllib.request
+from typing import Iterator
+
+from ..logging_setup import get_logger
+from .base import Message, ModelBackend, ToolCall
+from .hosts import LocalEndpoint
+
+log = get_logger("nandi.models.ollama")
+
+
+def is_cloud_model(name: str | None) -> bool:
+    """True for Ollama cloud models ("glm-5.3-flash:cloud", "gpt-oss:120b-cloud"): they run
+    on Ollama's servers, so prompts sent to them leave this machine."""
+    name = (name or "").strip().lower()
+    return ":" in name and name.split(":", 1)[1].endswith("cloud")
+
+
+# What Ollama says when a model doesn't fit the memory it was given.
+_OUT_OF_MEMORY = re.compile(r"out of memory|cudaMalloc|unable to allocate|failed to allocate"
+                            r"|requires more .*memory|insufficient memory", re.IGNORECASE)
+
+
+class OllamaBackend(ModelBackend):
+    name = "ollama"
+    supports_tools = True
+
+    def __init__(self, host: str, model: str, temperature: float = 0.7,
+                 timeout: float = 120.0, keep_alive: str = "30m", num_predict: int = 0,
+                 think: bool | None = None, num_ctx: int = 0, num_gpu: int = 0):
+        self._endpoint = LocalEndpoint(host)  # "localhost" costs ~2 s per request on Windows
+        self.model = model
+        self.temperature = temperature
+        self.timeout = timeout
+        self.keep_alive = keep_alive  # keep the model resident so it doesn't reload each turn
+        self.num_predict = num_predict  # cap reply length (tokens); 0 = unlimited
+        self.think = think  # None = model default; False disables qwen3 "thinking"
+        self.num_ctx = int(num_ctx or 0)  # context window in tokens; 0 = Ollama's default (4096)
+        # Layers of THIS model to put on the GPU (99 = all); 0 = Ollama decides. Ollama plans
+        # with a cautious free-memory estimate and can leave layers on the CPU that would fit,
+        # which more than halves the writing speed. Never applied to another model (the heavy
+        # one doesn't fit a small GPU), and dropped for the session if a load runs out of memory.
+        self.num_gpu = int(num_gpu or 0)
+
+    @property
+    def host(self) -> str:
+        return self._endpoint.url
+
+    def available(self) -> bool:
+        """True if the Ollama server responds on /api/tags."""
+        try:
+            req = urllib.request.Request(f"{self.host}/api/tags", method="GET")
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                return resp.status == 200
+        except Exception as exc:  # noqa: BLE001 - availability probe must never raise
+            log.debug("Ollama not available: %s", exc)
+            return False
+
+    def _get_json(self, path: str, timeout: float = 3) -> dict:
+        with urllib.request.urlopen(urllib.request.Request(f"{self.host}{path}", method="GET"),
+                                    timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    @staticmethod
+    def _names(models: list[dict]) -> set[str]:
+        out = set()
+        for m in models:
+            for key in ("name", "model"):
+                name = m.get(key)
+                if name:
+                    out.add(name)
+                    if name.endswith(":latest"):
+                        out.add(name.removesuffix(":latest"))  # "llama3" == "llama3:latest"
+        return out
+
+    def has_model(self, name: str) -> bool:
+        """True if ``name`` is pulled on this Ollama server (False if it can't be reached)."""
+        try:
+            return name in self._names(self._get_json("/api/tags").get("models", []))
+        except Exception as exc:  # noqa: BLE001
+            log.debug("could not list Ollama models: %s", exc)
+            return False
+
+    def loaded_models(self) -> set[str]:
+        """Models currently loaded in memory (Ollama's /api/ps)."""
+        try:
+            return self._names(self._get_json("/api/ps").get("models", []))
+        except Exception as exc:  # noqa: BLE001
+            log.debug("could not list loaded Ollama models: %s", exc)
+            return set()
+
+    def _payload(self, messages: list[dict], opts: dict) -> dict:
+        model = opts.get("model", self.model)
+        options = {"temperature": opts.get("temperature", self.temperature)}
+        num_predict = opts.get("num_predict", self.num_predict)
+        if num_predict and num_predict > 0:
+            options["num_predict"] = num_predict
+        num_ctx = opts.get("num_ctx") or self.num_ctx
+        if num_ctx:
+            # Context window. A value other than the loaded one makes Ollama reload the model,
+            # so every caller of the same model passes the same one.
+            options["num_ctx"] = int(num_ctx)
+        if self.num_gpu and model == self.model:
+            options["num_gpu"] = self.num_gpu
+        payload = {
+            "model": model,
+            "messages": messages,
+            "stream": True,
+            "keep_alive": opts.get("keep_alive", self.keep_alive),
+            "options": options,
+        }
+        if opts.get("format"):
+            payload["format"] = opts["format"]  # "json" or a JSON schema (structured output)
+        if self.think is not None:
+            payload["think"] = self.think  # qwen3-style reasoning on/off (off = fast replies)
+        return payload
+
+    def generate(self, messages: list[Message], **opts) -> Iterator[str]:
+        for item in self._stream(self._payload([m.as_dict() for m in messages], opts)):
+            if isinstance(item, str):
+                yield item
+
+    def generate_with_tools(self, messages: list[dict], tools: list[dict],
+                            **opts) -> Iterator[str | ToolCall]:
+        payload = self._payload(messages, opts)
+        payload["tools"] = tools
+        yield from self._stream(payload)
+
+    def _stream(self, payload: dict) -> Iterator[str | ToolCall]:
+        """One request; if forcing every layer onto the GPU made the load run out of memory (a
+        game or another model holding GPU memory), again with Ollama's own split, and from then
+        on without forcing."""
+        started = False
+        try:
+            for item in self._stream_once(payload):
+                started = True
+                yield item
+        except RuntimeError as exc:
+            if started or "num_gpu" not in payload["options"] or not _OUT_OF_MEMORY.search(str(exc)):
+                raise
+            log.warning("all of %s didn't fit on the GPU (%s): letting Ollama decide how much "
+                        "goes on it for the rest of this session", payload["model"], str(exc)[:160])
+            self.num_gpu = 0
+            retry = {**payload, "options": {k: v for k, v in payload["options"].items() if k != "num_gpu"}}
+            yield from self._stream_once(retry)
+
+    def _stream_once(self, payload: dict) -> Iterator[str | ToolCall]:
+        model = payload["model"]
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.host}/api/chat",
+            data=data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                for raw in resp:
+                    line = raw.decode("utf-8").strip()
+                    if not line:
+                        continue
+                    obj = json.loads(line)
+                    if obj.get("error"):
+                        raise RuntimeError(f"Ollama error: {obj['error']}")
+                    msg = obj.get("message", {})
+                    chunk = msg.get("content", "")
+                    if chunk:
+                        yield chunk
+                    for call in msg.get("tool_calls") or []:
+                        fn = call.get("function", {})
+                        args = fn.get("arguments") or {}
+                        if isinstance(args, str):
+                            try:
+                                args = json.loads(args)
+                            except ValueError:
+                                args = {}
+                        yield ToolCall(fn.get("name", ""), args if isinstance(args, dict) else {})
+                    if obj.get("done"):
+                        break
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace")
+            raise RuntimeError(f"Ollama returned {exc.code}: {detail}") from exc
+        except urllib.error.URLError as exc:
+            msg = (f"Could not reach Ollama at {self.host} ({exc}). "
+                   "Install it from https://ollama.com, then run: "
+                   f"ollama pull {model}")
+            log.error(msg)
+            raise RuntimeError(msg) from exc

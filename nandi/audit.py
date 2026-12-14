@@ -1,0 +1,68 @@
+"""Action audit log: every tool action Nandi takes (or is asked to take).
+
+Stored in Nandi's SQLite DB (table ``audit_log``) so it is queryable later by the
+self-healing layer, and mirrored to the JSON log. Statuses:
+
+    ran                    tool executed (ok or not, see ``ok``)
+    awaiting_confirmation  Nandi asked the user to confirm
+    cancelled              user said no
+    expired                confirmation timed out or was superseded
+    invalid                rejected by ``validate`` before anything ran
+    error                  the tool raised
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+
+from .logging_setup import get_logger
+
+log = get_logger("nandi.audit")
+
+
+class AuditLog:
+    _SCHEMA = """
+    CREATE TABLE IF NOT EXISTS audit_log (
+        id       INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts       REAL NOT NULL,
+        session  TEXT NOT NULL,
+        tool     TEXT NOT NULL,
+        action   TEXT,
+        args     TEXT NOT NULL,
+        status   TEXT NOT NULL,
+        ok       INTEGER,
+        message  TEXT
+    );
+    """
+
+    def __init__(self, db_path):
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        with self._conn:
+            self._conn.executescript(self._SCHEMA)
+
+    def record(self, session: str, tool: str, action: str | None, args: dict,
+               status: str, ok: bool | None = None, message: str = "") -> None:
+        log.info("audit", extra={"session": session, "tool": tool, "action": action,
+                                 "status": status, "ok": ok})
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO audit_log (ts, session, tool, action, args, status, ok, message) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (time.time(), session, tool, action, json.dumps(args, default=str), status,
+                 None if ok is None else int(ok), message[:2000]),
+            )
+
+    def recent(self, limit: int = 50) -> list[sqlite3.Row]:
+        with self._lock:
+            return self._conn.execute(
+                "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()

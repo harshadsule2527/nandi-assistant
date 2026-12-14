@@ -1,11 +1,11 @@
-"""Made-up transcripts are dropped, and only real words interrupt Leo while it talks."""
+"""Made-up transcripts are dropped, and only real words interrupt Nandi while it talks."""
 
 import asyncio
 import types
 
 import pytest
 
-from leo.voice.transcript_filter import is_barge_in, normalize, phantom_reason, weak_segment
+from nandi.voice.transcript_filter import is_barge_in, normalize, phantom_reason, weak_segment
 
 STOP_WORDS = {"stop", "wait", "ruko"}
 
@@ -25,7 +25,7 @@ def test_phantoms_are_recognised(text):
 
 
 @pytest.mark.parametrize("text", [
-    "Thank you.",                          # people do say it to Leo
+    "Thank you.",                          # people do say it to Nandi
     "No no no",                            # a real "no", and a real interruption
     "I feel it, I feel it.",               # said twice, not a loop
     "Open notepad",
@@ -47,7 +47,7 @@ def test_normalize():
     assert normalize("Don't STOP!") == "dont stop"
 
 
-# ---- what interrupts Leo ------------------------------------------------------------
+# ---- what interrupts Nandi ------------------------------------------------------------
 
 @pytest.mark.parametrize("text, interrupts", [
     ("wait, stop", True),
@@ -63,7 +63,7 @@ def test_barge_in(text, interrupts):
     assert is_barge_in(text, 2, STOP_WORDS) is interrupts
 
 
-# ---- Leo's Whisper service ----------------------------------------------------------
+# ---- Nandi's Whisper service ----------------------------------------------------------
 
 def _segment(text, logprob=-0.4, ratio=1.0, no_speech=0.1):
     return types.SimpleNamespace(text=text, avg_logprob=logprob, compression_ratio=ratio,
@@ -73,12 +73,12 @@ def _segment(text, logprob=-0.4, ratio=1.0, no_speech=0.1):
 def _stt(monkeypatch, segments):
     from pipecat.services.whisper.stt import WhisperSTTService
 
-    from leo.voice.stt_pipecat import LeoWhisperSTT
+    from nandi.voice.stt_pipecat import NandiWhisperSTT
 
     monkeypatch.setattr(WhisperSTTService, "__init__", lambda self, **kw: None)
-    stt = LeoWhisperSTT()
+    stt = NandiWhisperSTT()
     stt._model = types.SimpleNamespace(transcribe=lambda audio, **kw: (iter(segments), None))
-    stt._settings = types.SimpleNamespace(language="en", hotwords="Leo", initial_prompt=None,
+    stt._settings = types.SimpleNamespace(language="en", hotwords="Nandi", initial_prompt=None,
                                           no_speech_prob=0.4)
     stt._user_id = ""
     handled = []
@@ -132,7 +132,7 @@ def test_barge_in_strategy():
     from pipecat.turns.types import ProcessFrameResult
     from pipecat.utils.asyncio.task_manager import TaskManager
 
-    from leo.voice.barge_in import BargeInStartStrategy
+    from nandi.voice.barge_in import BargeInStartStrategy
 
     def said(text):
         return TranscriptionFrame(text, "", "2026-12-10T00:00:00")
@@ -150,12 +150,12 @@ def test_barge_in_strategy():
         def _reset(_s):
             resets.append(1)
 
-        # Leo quiet: any speech starts your turn at once.
+        # Nandi quiet: any speech starts your turn at once.
         assert await gate.process_frame(VADUserStartedSpeakingFrame()) == ProcessFrameResult.STOP
         assert len(turns) == 1
         await gate.handle_user_turn_started()
 
-        # Leo talking: sound alone, or one stray word, doesn't interrupt...
+        # Nandi talking: sound alone, or one stray word, doesn't interrupt...
         await gate.process_frame(BotStartedSpeakingFrame())
         assert gate.bot_speaking
         assert await gate.process_frame(VADUserStartedSpeakingFrame()) == ProcessFrameResult.CONTINUE
@@ -170,7 +170,7 @@ def test_barge_in_strategy():
         assert await gate.process_frame(said("hold on")) == ProcessFrameResult.STOP
         assert len(turns) == 3
 
-        # Leo done talking: speech starts a turn at once again.
+        # Nandi done talking: speech starts a turn at once again.
         await gate.process_frame(BotStoppedSpeakingFrame())
         assert await gate.process_frame(VADUserStartedSpeakingFrame()) == ProcessFrameResult.STOP
         await gate.cleanup()
@@ -184,7 +184,7 @@ def test_bench_loads_clips_as_16k_mono(tmp_path):
     np = pytest.importorskip("numpy")
     sf = pytest.importorskip("soundfile")
     pytest.importorskip("soxr")
-    from leo.improve.bench import _load_audio
+    from nandi.improve.bench import _load_audio
 
     stereo = np.zeros((22050, 2), dtype=np.float32)
     stereo[:, 0] = 0.5

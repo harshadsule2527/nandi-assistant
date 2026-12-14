@@ -1,7 +1,7 @@
 [project]
-name = "leo-assistant"
+name = "nandi-assistant"
 version = "0.1.0"
-description = "Leo - a voice-first, local-first personal AI assistant"
+description = "Nandi - a voice-first, local-first personal AI assistant"
 requires-python = ">=3.11"
 # The text core uses only the Python standard library (no runtime deps); every
 # feature below degrades gracefully when its extra isn't installed.
@@ -13,8 +13,8 @@ dependencies = []
 # Voice, current engine: Pipecat pipeline (Parakeet or Whisper STT, Silero VAD, Pocket /
 # Kokoro / Piper TTS, local audio),
 # plus WebRTC echo cancellation (from livekit, driven by sounddevice's sound card
-# callbacks) so you can interrupt Leo on speakers, and speaker recognition (sherpa-onnx)
-# so your voice alone wakes Leo.
+# callbacks) so you can interrupt Nandi on speakers, and speaker recognition (sherpa-onnx)
+# so your voice alone wakes Nandi.
 pipecat = [
     "pipecat-ai>=1.13",
     "pyaudio",
@@ -60,12 +60,12 @@ ops = [
     "apscheduler>=3.10,<4",
     "filelock>=3.12",
 ]
-# MCP client: tools from Model Context Protocol servers, behind Leo's permission gate.
+# MCP client: tools from Model Context Protocol servers, behind Nandi's permission gate.
 mcp = [
     "mcp>=1.10,<2",
 ]
 # Research agent (Phase 4): release feeds and version comparison. It is off until you
-# turn it on ([research] enabled), being the only part of Leo that goes online.
+# turn it on ([research] enabled), being the only part of Nandi that goes online.
 research = [
     "feedparser>=6",
     "packaging>=23",
@@ -79,8 +79,8 @@ web = [
 ]
 # Self-improvement (Phase 6): speech-to-text accuracy scoring for the benchmark (with the
 # Whisper text normaliser, so "four" and "4" match), editing
-# config/leo.local.toml without losing your comments, and the locks that keep a switchover
-# from swapping packages under a running Leo.
+# config/nandi.local.toml without losing your comments, and the locks that keep a switchover
+# from swapping packages under a running Nandi.
 improve = [
     "jiwer>=3",
     "whisper-normalizer>=1.0",
@@ -95,18 +95,18 @@ dev = [
     "pytest",
 ]
 all = [
-    "leo-assistant[pipecat,memory,reminders,control,ops,mcp,research,web,improve,dev]",
+    "nandi-assistant[pipecat,memory,reminders,control,ops,mcp,research,web,improve,dev]",
 ]
 
 [project.scripts]
-leo = "leo.__main__:main"
+nandi = "nandi.__main__:main"
 
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["leo*"]
+include = ["nandi*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
