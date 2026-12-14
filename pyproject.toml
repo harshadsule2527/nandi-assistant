@@ -77,11 +77,14 @@ web = [
     "trafilatura>=2.0",
     "feedparser>=6",
 ]
-# Self-improvement (Phase 6): speech-to-text accuracy scoring for the benchmark, editing
+# Self-improvement (Phase 6): speech-to-text accuracy scoring for the benchmark (with the
+# Whisper text normaliser, so "four" and "4" match), editing
 # config/leo.local.toml without losing your comments, and the locks that keep a switchover
 # from swapping packages under a running Leo.
 improve = [
     "jiwer>=3",
+    "whisper-normalizer>=1.0",
+    "num2words>=0.5",
     "soundfile>=0.12",
     "soxr>=0.3",
     "tomlkit>=0.12",

@@ -14,6 +14,7 @@
     python -m leo research        # updates to what Leo is built on (run | show | apply ...)
     python -m leo improve         # what Leo tried, adopted, proposes (run | show | adopt ...)
     python -m leo bench           # measure Leo's quality and speed (record | compare)
+    python -m leo stt record      # read prompts for the speech test set (--train | status)
     python -m leo mcp             # MCP servers and their tools (what Leo may use)
     python -m leo version
 """
@@ -182,7 +183,7 @@ def _main(argv: list[str] | None = None) -> int:
 
     p_bench = sub.add_parser(
         "bench", help="measure Leo's quality and speed (run | record | compare)",
-        description="leo bench [run] [--suite tools ...]  |  leo bench record  |  "
+        description="leo bench [run] [--suite tools ...]  |  leo bench record (= leo stt record)  |  "
                     "leo bench compare <before.json> <after.json>")
     p_bench.add_argument("action", nargs="?", default="run", choices=["run", "record", "compare"])
     p_bench.add_argument("paths", nargs="*", help="compare: two result files")
@@ -191,6 +192,15 @@ def _main(argv: list[str] | None = None) -> int:
     p_bench.add_argument("--json", default=None, help="where to save the result")
     p_bench.add_argument("--quiet", action="store_true", help="no progress or report")
     p_bench.add_argument("--count", type=int, default=None, help="record: how many sentences")
+
+    p_stt = sub.add_parser(
+        "stt", help="your speech test set: record a session, or see how far it has come (record | status)",
+        description="leo stt record [--train] [--count N]  |  leo stt status")
+    p_stt.add_argument("action", nargs="?", default="status", choices=["record", "status"])
+    p_stt.add_argument("--count", type=int, default=None,
+                       help="record: prompts in this session (default 50, or 100 with --train)")
+    p_stt.add_argument("--train", action="store_true",
+                       help="record: the training set, hands-free (never scored by leo bench)")
 
     p_diag = sub.add_parser(
         "diagnose", help="diagnose recent failures: likely cause and fix (run | list | show | fix)",
@@ -413,6 +423,13 @@ def _main(argv: list[str] | None = None) -> int:
         from .improve.cli import bench_command
         return bench_command(config, args.action, args.paths, args.suite, args.json, args.quiet,
                              args.count)
+
+    if args.command == "stt":
+        from .stt import record as stt_record
+
+        if args.action == "record":
+            return stt_record.record_session(config, args.count, train=args.train)
+        return stt_record.status(config)
 
     if args.command == "mcp":
         from .mcp_client.cli import list_servers

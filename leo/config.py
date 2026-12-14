@@ -234,6 +234,9 @@ db_path = "data/improve.db"
 
 [improve.explore]
 
+[stt]
+train_dir = "data/stt/train"
+
 [bench]
 dir = "data/bench"
 own_cases = "data/evals/own_cases.jsonl"

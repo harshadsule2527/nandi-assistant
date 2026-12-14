@@ -393,8 +393,14 @@ db_path = "data/improve.db"
 # "voice.stt.model" = ["models/asr/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming"]
 # "memory.ltm.top_k" = [3, 6]
 
+[stt]
+# Tuning the speech recogniser to your voice. `leo stt record --train` saves training takes
+# here; `leo bench` never reads this folder, so nothing trained on is ever scored. (The test
+# set lives in [bench] dir, under speech/.)
+train_dir = "data/stt/train"
+
 [bench]
-# `leo bench`: the measurements self-improvement judges by. `leo bench record` saves clips
-# of your voice here (speech/); other people's voices for the wake check go in others/.
+# `leo bench`: the measurements self-improvement judges by. `leo stt record` saves your
+# speech test set here (speech/<session>/); other people's voices for the wake check go in others/.
 dir = "data/bench"
 own_cases = "data/evals/own_cases.jsonl"  # requests you corrected and reviewed (leo improve review)

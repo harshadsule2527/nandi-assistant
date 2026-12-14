@@ -103,8 +103,11 @@ or "take your time" to use the bigger model.
 | `.venv\Scripts\python -m leo improve cases` | Requests you corrected that Leo saved, and whether each is reviewed yet. |
 | `.venv\Scripts\python -m leo improve review` | Say what Leo should have done for requests you corrected; they become test cases. |
 | `.venv\Scripts\python -m leo bench` | Measure Leo's quality and speed (`--suite tools`, `--json out.json`). |
-| `.venv\Scripts\python -m leo bench record` | Record your voice reading 10 sentences, for the speech and voice-wake measurements. |
+| `.venv\Scripts\python -m leo bench record` | Same as `leo stt record`. |
 | `.venv\Scripts\python -m leo bench compare a.json b.json` | What got better or worse between two runs. |
+| `.venv\Scripts\python -m leo stt record` | Record a session of your speech test set: 50 prompts read aloud, about 12 minutes (`--count N` for fewer). Four sessions make the set. |
+| `.venv\Scripts\python -m leo stt record --train` | Record a training session, hands-free: 100 prompts, about ten minutes. Never scored by `leo bench`. |
+| `.venv\Scripts\python -m leo stt status` | How far your speech test and training sets have come: prompts recorded, by kind and by place, and minutes of training speech. |
 
 **Tools, models and development**
 
@@ -149,7 +152,7 @@ That is the only command needed: nothing else has to be started by hand. However
 - **Commands you still type are decisions, not starters:** approving a change
   (`leo improve adopt`, `leo research apply`, `leo diagnose fix`), undoing one
   (`leo improve rollback`), telling Leo what it should have done (`leo improve review`), and
-  one-time setup (`leo voice-enroll`, `leo bench record`). `leo improve run`, `leo research
+  one-time setup (`leo voice-enroll`, `leo stt record`). `leo improve run`, `leo research
   run` and `leo health` only do now what already happens on its own.
 - **Autostart** puts a `Leo` shortcut in your Startup folder (no administrator rights). See
   it in Task Manager > Startup apps; remove it with `leo autostart off`. Voice at login means
@@ -266,8 +269,67 @@ scored against what was actually said:
   Hindi, but in a test it also wrote Indian-accented *English* in Devanagari, which Leo's
   phrase matching can't use yet.
 
-To compare on your own voice, record clips (`leo bench record`) and run
+To compare on your own voice, record your test set (below) and run
 `python -m leo bench --suite stt` with each setting.
+
+#### Your speech test set (`leo stt record`)
+
+The first step to tuning the recogniser to your voice: 200 prompts you read aloud, which
+`leo bench` (and so self-improvement) scores every recogniser and every tuned model
+against. They come in eight kinds, so the report says *where* it slips: opening apps (30
+made from the apps on this PC), reminders and dates, files and notes, questions, longer
+natural sentences, Hindi and Hinglish, calling and stopping Leo, and numbers.
+
+- **Sessions**: `leo stt record` takes the next 50 unrecorded prompts (about 12 minutes).
+  Each session asks where you are: close, across the room, or with background noise. Do
+  the four in different places (it suggests close, close, far, noisy), so the set is how
+  you really talk to Leo. Stop any time (`q`); what's saved is kept and the next session
+  carries on. `leo stt status` shows how far you are.
+- **Each prompt**: press Enter and read it. Recording stops by itself about a second after
+  you finish (Silero voice detection, as in live voice), or press Enter. Then keep it,
+  redo it, skip it, or, if you said it differently (a slip, a natural rewording), type what
+  you actually said: takes are scored against what was said.
+- **You aren't shown what the recogniser heard**, on purpose. Otherwise takes get redone
+  until it gets them right, and the score flatters it.
+- **Saved** as `data/bench/speech/<session>/clip-NNN.wav` (16 kHz, 1 s of room kept either side), with
+  `.txt` (what you said) and `.json` (prompt, kind, place). These are never used for
+  training; Phase 2 records separate prompts for that. The 20 clips from before stay and
+  are scored too ("older clips").
+- **A prompt you've recorded stays in the set**, even if its app is uninstalled; app
+  commands depend only on each app's own name, so installing an app changes no other one.
+- **Scoring** writes both sides the same way first (Whisper's English normaliser), so
+  "four" and "4", or "I'll" and "I will", aren't counted as mistakes. That moved the 20
+  older clips from 1.7% to 1.1% words wrong; the only real miss left is "milk, eggs" heard
+  as "meal cakes".
+
+**What the first session showed** (50 takes, close up, 2026-12-11): on your new English
+prompts Parakeet got 13.6% of words wrong, and Whisper large-v3-turbo (15x slower) 11.9%,
+missing the *same* words ("Hey Leo" heard as "here you" or "helio", "grams" as "grubs",
+"Mumbai" as "by"). Two different models failing alike means it's how your speech differs
+from what they were trained on, which training on your voice fixes and switching model
+doesn't. Hinglish was 100% wrong on both (they only know English). The old 20 clips (1.1%)
+were easy and had been measured too often.
+
+#### Training recordings (`leo stt record --train`)
+
+What the recogniser will learn your voice from: about 2,200 prompts made from templates and
+word lists, in the same eight kinds. None is a test prompt and none names a test app, so
+the test still measures speech it never trained on.
+
+- **Hands-free**: a session is 100 prompts, about ten minutes. Each prompt is listening as
+  soon as it shows; finish reading and the next one comes. Keys: `r` read it again, `u`
+  undo the last take, `s` skip, `p` pause, `q` stop, `Enter` done. Say nothing for 10 s and
+  it pauses. A take that was cut off, distorted or silent is redone, not kept.
+- **Read exactly what it says.** If you fluff a word, press `r`: a training take must match
+  its text, or it teaches the wrong thing.
+- **Best first**: the order leans on what session 1 got wrong: calling Leo, Hinglish and
+  app names come up most, numbers least, and about a third of other prompts start with
+  "Hey Leo", "Okay Leo" and so on. Numbers are written as words, as Parakeet writes them.
+- **How much**: `leo stt status` counts minutes of speech (not the silence around it). About
+  20 minutes (roughly 400 takes, four sessions) is enough to try a first tuning; 45 is a
+  good amount. Do sessions in different places, as with the test set.
+- **Saved** under `[stt] train_dir` (`data/stt/train/<session>/`), the same layout as the
+  test set. `leo bench` never reads it. Like all of `data/`, it's kept out of git.
 
 ### Leo's voice
 
@@ -856,7 +918,7 @@ Every adoption and undo is in the audit log.
 |---|---|
 | tools | The tool-calling eval, plus your own reviewed cases. Pass rate, and decision time. |
 | reply | Five everyday prompts. Time to first words, and to the full reply. |
-| stt | Your clips (`leo bench record`) through the speech recogniser as configured (`[voice.stt]`). Word error rate, and speed. |
+| stt | Your speech test set (`leo stt record`) through the speech recogniser as configured (`[voice.stt]`). Word error rate (overall, and by kind of speech in the report), and speed. |
 | wake | Your clips, and other people's in `data/bench/others/`, scored against your voice profile. Your lowest score, and the gap to the highest other voice. |
 | memory | Ten facts and questions through the embedder. How many questions find their fact. |
 

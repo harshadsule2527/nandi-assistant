@@ -7,7 +7,7 @@ Suites (each one runs only when what it needs is there; otherwise it is skipped,
   nothing is executed. Quality: pass rate; speed: median model-route seconds.
 * **reply**: a few everyday chat prompts through the same orchestrator. Speed: time to the
   first words and to the full reply.
-* **stt**: your recorded clips (``leo bench record``) through Whisper as configured. Quality:
+* **stt**: your recorded clips (``leo stt record``) through Whisper as configured. Quality:
   word error rate; speed: processing time per second of audio.
 * **wake**: your clips and other people's (``<bench dir>/others``) scored against your voice
   profile. Quality: your lowest score, and the gap to the highest other voice.
@@ -20,12 +20,12 @@ the numbers comes from the change being tried.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import statistics
 import tempfile
 import time
-import wave
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -295,15 +295,26 @@ def run_model_suites(config, result: BenchResult, suites: set[str], progress=Non
 
 
 def speech_clips(directory: Path) -> list[tuple[Path, str]]:
-    """(audio, reference text) pairs: ``<name>.wav`` next to ``<name>.txt``."""
+    """(audio, reference text) pairs: ``<name>.wav`` next to ``<name>.txt``, in the folder and
+    in its session folders (``leo stt record`` saves one per session)."""
     if not directory.is_dir():
         return []
+    files = [p for p in directory.iterdir() if p.is_file()]
+    files += [p for d in sorted(directory.iterdir()) if d.is_dir() for p in d.iterdir()]
     out = []
-    for audio in sorted(directory.iterdir()):
+    for audio in sorted(files):
         ref = audio.with_suffix(".txt")
         if audio.suffix.lower() in AUDIO_EXT and ref.exists():
             out.append((audio, ref.read_text(encoding="utf-8").strip()))
     return out
+
+
+def clip_kind(audio: Path) -> str:
+    """The kind of speech a clip is (``leo stt record`` notes it), else "older clips"."""
+    try:
+        return json.loads(audio.with_suffix(".json").read_text(encoding="utf-8"))["kind"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "older clips"
 
 
 def other_clips(directory: Path) -> list[Path]:
@@ -339,7 +350,21 @@ def _load_audio(path: Path, rate: int = 16000):
     return np.ascontiguousarray(audio, dtype=np.float32)
 
 
+@functools.cache
+def _normalizer():
+    """OpenAI's English text normaliser (the one the Open ASR Leaderboard scores with), so
+    "four" and "4", "I'll" and "I will", "uh" and nothing count as the same."""
+    try:
+        from whisper_normalizer.english import EnglishTextNormalizer
+    except ImportError:
+        return None
+    return EnglishTextNormalizer()
+
+
 def _normalize_text(text: str) -> str:
+    normalizer = _normalizer()
+    if normalizer is not None:
+        return re.sub(r"\s+", " ", normalizer(text)).strip()
     text = re.sub(r"[^\w\s']", " ", text.lower())
     return re.sub(r"\s+", " ", text).strip()
 
@@ -361,7 +386,7 @@ def run_stt(config, result: BenchResult) -> None:
     code the voice pipeline runs, see ``voice/asr.py``), on your recorded clips."""
     clips = speech_clips(bench_dir(config) / "speech")
     if not clips:
-        result.skipped["stt"] = "no recorded clips yet (record some with: leo bench record)"
+        result.skipped["stt"] = "no recorded clips yet (record some with: leo stt record)"
         return
     try:
         import jiwer
@@ -385,7 +410,15 @@ def run_stt(config, result: BenchResult) -> None:
     result.metrics["stt.wer"] = round(float(jiwer.wer(refs, hyps)), 4)
     result.metrics["stt.ms_per_s"] = round(1000 * spent / max(audio_secs, 1e-6), 1)
     result.samples["stt.wer"] = result.samples["stt.ms_per_s"] = len(clips)
-    result.details["stt"] = [{"clip": p.name, "heard": h} for (p, _), h in zip(clips, hyps)]
+    result.details["stt"] = [{"clip": f"{p.parent.name}/{p.name}", "heard": h}
+                             for (p, _), h in zip(clips, hyps)]
+    kinds: dict[str, tuple[list, list]] = {}
+    for (path, _), ref, hyp in zip(clips, refs, hyps):
+        kinds.setdefault(clip_kind(path), ([], []))
+        kinds[clip_kind(path)][0].append(ref)
+        kinds[clip_kind(path)][1].append(hyp)
+    result.details["stt_kinds"] = {k: {"wer": round(float(jiwer.wer(r, h)), 4), "clips": len(r)}
+                                   for k, (r, h) in sorted(kinds.items())}
 
 
 def run_wake(config, result: BenchResult) -> None:
@@ -394,7 +427,7 @@ def run_wake(config, result: BenchResult) -> None:
 
     owner = [p for p, _ in speech_clips(bench_dir(config) / "speech")]
     if not owner:
-        result.skipped["wake"] = "no recorded clips of your voice yet (leo bench record)"
+        result.skipped["wake"] = "no recorded clips of your voice yet (leo stt record)"
         return
     if not voice_id_available():
         result.skipped["wake"] = "sherpa-onnx isn't installed"
@@ -460,63 +493,6 @@ def run_bench(config, suites: list[str] | None = None, progress=None) -> BenchRe
     return result
 
 
-# -- recording your clips ------------------------------------------------------------------
-
-RECORD_LINES = [
-    "Hey Leo, remind me to call the dentist tomorrow at four.",
-    "What's on my calendar for next Friday?",
-    "Open the downloads folder and find the budget spreadsheet.",
-    "Remember that my sister's birthday is on the third of June.",
-    "Write a short shopping list with milk, eggs and bread.",
-    "Leo, are you there? I need help with something.",
-    "Set a reminder to water the plants every morning at eight.",
-    "How long will it take to drive to the airport?",
-    "Launch Spotify and play something relaxing.",
-    "Go to sleep for now, I'll call you later.",
-]
-RECORD_SECS = 6.0
-
-
-def _write_wav(path: Path, audio) -> None:
-    import numpy as np
-
-    pcm = (np.clip(audio, -1.0, 1.0) * 32767).astype("<i2").tobytes()
-    with wave.open(str(path), "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(16000)
-        w.writeframes(pcm)
-
-
-def record_clips(config, count: int = len(RECORD_LINES)) -> int:
-    """Record you reading sentences: speech-to-text and voice checks are measured on them."""
-    from ..voice.enroll import _Mic
-    from ..voice.speaker import speech_only
-
-    out = bench_dir(config) / "speech"
-    out.mkdir(parents=True, exist_ok=True)
-    existing = len(speech_clips(out))
-    lines = RECORD_LINES[:max(1, min(count, len(RECORD_LINES)))]
-    print(f"You'll read {len(lines)} sentences, {RECORD_SECS:.0f} seconds each, in your normal "
-          "voice, where you usually talk to Leo. Press Enter to start each one (Ctrl+C stops).")
-    saved = 0
-    with _Mic(config) as mic:
-        for i, line in enumerate(lines, 1):
-            input(f"\n[{i}/{len(lines)}] Press Enter, then say:\n    \"{line}\" ")
-            audio = mic.take(RECORD_SECS)
-            if len(speech_only(audio)) < 16000:
-                print("  That was too quiet; skipped. (Check the mic and try this one again later.)")
-                continue
-            name = f"clip-{existing + saved + 1:03d}"
-            _write_wav(out / f"{name}.wav", audio)
-            (out / f"{name}.txt").write_text(line, encoding="utf-8")
-            saved += 1
-            print(f"  saved {name}")
-    print(f"\nSaved {saved} clip(s) in {out}. Other people's voices (for the wake check) go in "
-          f"{bench_dir(config) / 'others'} as audio files.")
-    return 0 if saved else 1
-
-
 # -- printing -------------------------------------------------------------------------------
 
 
@@ -528,6 +504,11 @@ def format_result(result: BenchResult) -> str:
             n = result.samples.get(name)
             lines.append(f"  {m.label:<44} {_fmt(result.metrics[name]):>8}"
                          + (f"   ({n} items)" if n else ""))
+    kinds = result.details.get("stt_kinds") or {}
+    if len(kinds) > 1:
+        lines.append("  speech-to-text word errors by kind:")
+        lines += [f"    {kind:<42} {_fmt(k['wer']):>8}   ({k['clips']} clips)"
+                  for kind, k in kinds.items()]
     for suite, why in result.skipped.items():
         lines.append(f"  {suite}: skipped, {why}")
     return "\n".join(lines)

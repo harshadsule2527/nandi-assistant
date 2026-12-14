@@ -82,11 +82,24 @@ class _Mic:
             self._stream.close()
 
     def take(self, secs: float) -> np.ndarray:
+        return self.record(lambda _audio: False, max_secs=secs)
+
+    def record(self, done, max_secs: float, poll_secs: float = 0.05) -> np.ndarray:
+        """Record until ``done(audio_so_far)`` says so, or ``max_secs`` have passed."""
         with self._lock:
             self._chunks.clear()
         self._recording.set()
-        time.sleep(secs)
-        self._recording.clear()
+        start = time.monotonic()
+        try:
+            while time.monotonic() - start < max_secs:
+                time.sleep(poll_secs)
+                if done(self._audio()):
+                    break
+        finally:
+            self._recording.clear()
+        return self._audio()
+
+    def _audio(self) -> np.ndarray:
         with self._lock:
             pcm = b"".join(self._chunks)
         return np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0

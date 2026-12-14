@@ -348,7 +348,7 @@ autonomy level the owner chose. Order: after Phase 2's cloud item, before the §
 
 - [x] **Benchmark suite** (`leo bench`), the measure of "better". *`leo/improve/bench.py`:
       tools (the eval plus the owner's reviewed cases: pass rate, decision time), reply (five
-      prompts: first words and full reply), stt (the owner's clips from `leo bench record`
+      prompts: first words and full reply), stt (the owner's clips from `leo stt record`
       through Whisper as configured: word error rate with `jiwer`, time per audio second), wake
       (owner clips and `data/bench/others/` against the voice profile: lowest owner score, gap
       to other voices), memory (ten facts and questions: recall). The model is asked at

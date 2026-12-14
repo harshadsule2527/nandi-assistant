@@ -322,8 +322,10 @@ def bench_command(config, action: str, paths: list[str], suites: list[str] | Non
                   out: str | None, quiet: bool, count: int | None) -> int:
     from . import bench
 
-    if action == "record":
-        return bench.record_clips(config, count or len(bench.RECORD_LINES))
+    if action == "record":                 # the speech test set: see leo/stt/record.py
+        from ..stt.record import record_session
+
+        return record_session(config, count)
     if action == "compare":
         if len(paths) != 2:
             print("usage: leo bench compare <before.json> <after.json>")
