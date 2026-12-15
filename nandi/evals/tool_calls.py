@@ -37,6 +37,15 @@ SANDBOX_APPS = ["Spotify", "Google Chrome", "Visual Studio Code", "Word", "Excel
 SANDBOX_COMMANDS = ["ipconfig", "whoami", "hostname", "systeminfo", "tasklist", "ping", "git status"]
 
 
+class _NoSystem:
+    """Stands in for the Windows backend of ``SystemControlTool`` and the vision model of
+    ``ScreenReadTool``: the eval only previews calls, so touching the real volume or screen
+    would be a bug."""
+
+    def __getattr__(self, name):
+        raise AssertionError(f"the eval must not run system calls ({name})")
+
+
 @dataclass
 class CaseResult:
     id: str
@@ -141,6 +150,11 @@ def sandbox_orchestrator(config, backend, workdir: Path):
     from ..tools.open_file import OpenFileTool
     from ..tools.permissions import Permissions
     from ..tools.reminders import ReminderStore, RemindersTool
+    from ..tools.screen_read import ScreenReadTool, VisionSettings
+    from ..tools.system_control import SystemControlTool
+    from ..tools.app_usage import AppUsageTool
+    from ..tools.desktop_click import DesktopClickTool
+    from ..usage.tracker import UsageStore
     from ..tools.web import OpenWebsiteTool, WebSettings, WebTool
     from ..tools.write_document import WriteDocumentTool
 
@@ -164,12 +178,16 @@ def sandbox_orchestrator(config, backend, workdir: Path):
         # Internet on, so the model is offered its tools (the eval only previews: nothing is fetched).
         WebTool(WebSettings(enabled=True)),
         OpenWebsiteTool(WebSettings(), finder=lambda b: f"sandbox:{b}", profiles=lambda b: {}),
+        ScreenReadTool(VisionSettings(), backend=_NoSystem()),  # previewed only: never looks
+        AppUsageTool(UsageStore(workdir / "usage.db")),  # empty: nothing recorded in the sandbox
+        DesktopClickTool(perms, backend=_NoSystem(), own_pids=set()),  # previewed only: never clicks
         OpenFileTool(perms),
         AppLaunchTool(perms, index=apps),
         WriteDocumentTool(perms, index=apps),
         CommandRunnerTool(perms),
         FileOpsTool(perms),
         CodingAgentTool(perms, model="sandbox", runner=lambda *a: (0, ""), background=False),
+        SystemControlTool(backend=_NoSystem()),  # previewed only: the backend is never called
         ForgetTool(ltm),
         RememberTool(ltm),
         RecallTool(ltm),

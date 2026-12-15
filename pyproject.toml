@@ -51,6 +51,40 @@ control = [
     "send2trash",
     "rapidfuzz",
 ]
+# System controls (Windows): volume and mute (Core Audio, through pycaw), play / pause /
+# next / "what's playing" (the Windows media session, through pywinrt), screen brightness
+# (screen-brightness-control: WMI on laptops, DDC/CI on monitors) and spoken numbers
+# ("forty percent", text2num), and clicking buttons in app windows ("click Save") through
+# Windows UI Automation (uiautomation). All local APIs; nothing goes online.
+system = [
+    "pycaw>=20240316; sys_platform == 'win32'",
+    "comtypes>=1.4; sys_platform == 'win32'",
+    "screen-brightness-control>=0.24; sys_platform == 'win32'",
+    "winrt-runtime>=3.0; sys_platform == 'win32'",
+    "winrt-Windows.Foundation>=3.0; sys_platform == 'win32'",
+    "winrt-Windows.Media.Control>=3.0; sys_platform == 'win32'",
+    "text2num>=2.5",
+    "uiautomation>=2.0.20; sys_platform == 'win32'",
+]
+# Screen reading ("what's on my screen?"): screenshots with mss, scaled and encoded with
+# Pillow, then read by the local vision model on Ollama ([vision] model). Nothing goes online.
+vision = [
+    "mss>=10.1",
+    "pillow>=10",
+]
+# App usage ("what apps did I use today?"): which program owns the window in front
+# (psutil), its friendly name from the program's own version info (pywin32). The background
+# sampler runs on the ops scheduler. Nothing goes online.
+usage = [
+    "psutil>=5.9",
+    "pywin32>=306; sys_platform == 'win32'",
+]
+# Secret redaction: detect-secrets' patterns for provider keys and tokens (AWS, GitHub,
+# Slack, Stripe, ...) and "password = ..." settings, so they never reach logs, the audit
+# log, memory or telemetry. Without it, Nandi's own patterns still redact the common ones.
+privacy = [
+    "detect-secrets>=1.5",
+]
 # Self-healing (Phase 3): OpenTelemetry traces kept in a local SQLite file (nothing
 # is sent anywhere), the scheduler that runs health checks and the watchdog, and a
 # cross-process lock for snapshots.
@@ -95,7 +129,7 @@ dev = [
     "pytest",
 ]
 all = [
-    "nandi-assistant[pipecat,memory,reminders,control,ops,mcp,research,web,improve,dev]",
+    "nandi-assistant[pipecat,memory,reminders,control,system,vision,usage,privacy,ops,mcp,research,web,improve,dev]",
 ]
 
 [project.scripts]

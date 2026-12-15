@@ -3,6 +3,7 @@
 All are safe (they only touch Nandi's own long-term store). Automatic retrieval
 also happens on every chat turn; these give the user direct control:
     "remember that my sister's birthday is June 3"
+    "for future reference, I'm vegetarian" / "I'm vegetarian, keep that in mind"
     "what do you know about my sister"
     "forget that my car is a blue Honda"  /  "forget about my car"
 """
@@ -21,6 +22,17 @@ _REMEMBER_RE = re.compile(
     r"|(?:note\s+down|make\s+a\s+note\s+of)\s+)(?P<fact>.+)$",
     re.IGNORECASE,
 )
+# The fact first or last, around a phrase that can only mean "save this": "for future reference,
+# I'm vegetarian", "I'm vegetarian, for future reference", "my favourite colour is green, keep
+# that in mind for later". These used to depend on the model choosing the tool, which a 7B
+# stopped doing reliably as more tools were added (eval case mem-5).
+_FUTURE_REF = r"for\s+(?:your\s+)?future\s+reference"
+_REMEMBER_LEAD_RE = re.compile(rf"^\s*(?:just\s+)?{_FUTURE_REF}\s*[,:-]?\s+(?P<fact>.+?)\s*$", re.IGNORECASE)
+_REMEMBER_TAIL_RE = re.compile(
+    rf"^\s*(?P<fact>.+?)\s*[,;.-]?\s+(?:(?:please\s+|so\s+)?(?:keep\s+(?:that|this|it)\s+in\s+mind"
+    rf"(?:\s+for\s+(?:later|the\s+future|next\s+time))?|{_FUTURE_REF}))\s*[.!]?\s*$",
+    re.IGNORECASE,
+)
 _RECALL_RE = re.compile(
     r"^\s*(?:what\s+do\s+you\s+(?:know|remember)\s+about|recall|what\s+did\s+i\s+tell\s+you\s+about)"
     r"\s+(?P<topic>.+?)\s*\??\s*$",
@@ -34,6 +46,10 @@ _FORGET_RE = re.compile(
 )
 
 
+NO_SECRETS = ("I don't keep passwords, keys or codes in my memory. A password manager is the "
+              "safe place for them.")
+
+
 class RememberTool(Tool):
     name = "remember"
     description = "Save a fact to long-term memory."
@@ -43,10 +59,10 @@ class RememberTool(Tool):
         self.ltm = ltm
 
     def match(self, text: str) -> dict | None:
-        m = _REMEMBER_RE.match(text)
+        m = _REMEMBER_RE.match(text) or _REMEMBER_LEAD_RE.match(text) or _REMEMBER_TAIL_RE.match(text)
         if not m:
             return None
-        fact = m.group("fact").strip().strip('"\'')
+        fact = m.group("fact").strip().rstrip(".!,;").strip().strip('"\'')
         return {"fact": fact} if fact else None
 
     def functions(self) -> list[dict]:
@@ -61,6 +77,12 @@ class RememberTool(Tool):
     def args_for(self, function: str, arguments: dict) -> dict | None:
         fact = str(arguments.get("fact", "")).strip()
         return {"fact": fact} if fact else None
+
+    def validate(self, args: dict) -> ToolResult | None:
+        from ..redact import has_secret
+        if has_secret(args.get("fact", "")):
+            return ToolResult(False, NO_SECRETS)
+        return None
 
     def run(self, args: dict) -> ToolResult:
         rid = self.ltm.add(args["fact"], meta={"source": "user"})

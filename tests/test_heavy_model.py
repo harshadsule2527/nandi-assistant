@@ -338,6 +338,25 @@ def test_out_of_gpu_memory_falls_back_to_ollamas_split_for_the_session():
     assert "num_gpu" not in sent[-1]            # not forced again this session
 
 
+def test_non_sticky_fallback_tries_the_gpu_again_next_time():
+    from nandi.models.ollama_backend import OllamaBackend
+    b = OllamaBackend(host="http://127.0.0.1:1", model="qwen3-vl:4b-instruct", num_gpu=99,
+                      sticky_gpu_fallback=False)
+    sent = []
+
+    def fake(payload):
+        sent.append(dict(payload["options"]))
+        if "num_gpu" in payload["options"] and len(sent) == 1:
+            raise RuntimeError("Ollama returned 500: cudaMalloc failed: out of memory")
+        yield "seen"
+
+    b._stream_once = fake
+    assert "".join(b.chat([{"role": "user", "content": "x"}])) == "seen"
+    assert "".join(b.chat([{"role": "user", "content": "x"}])) == "seen"
+    assert [("num_gpu" in o) for o in sent] == [True, False, True]   # split once, then GPU again
+    assert b.num_gpu == 99
+
+
 def test_other_errors_are_not_retried():
     import pytest
     from nandi.models.base import Message

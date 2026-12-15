@@ -12,6 +12,7 @@ Starts one background scheduler that runs:
   * the idle review: at the next quiet moment after something went wrong while you talked
     to Nandi, a diagnosis of it, and (self-improvement on) a try at fixing it (``idle``);
   * telemetry cleanup, daily (keeps ``[observability] retention_days`` of spans);
+  * the app usage sampler, every ``[usage] interval_secs``, and its daily cleanup;
   * the research agent (Phase 4) and the self-improvement cycle and probation watch
     (Phase 6), when turned on.
 """
@@ -199,6 +200,10 @@ def start_self_healing(config, notifier=None) -> SelfHealing:
             prune = shared(lambda: store.prune(span_days=keep, health_days=max(keep, 30)))
             sched.cron("telemetry-prune", "17 3 * * *", prune)
             sched.once("telemetry-prune-startup", 60, prune)
+        from ..usage.tracker import schedule_usage
+        # App usage: which app is in front, every few seconds (only this owning process
+        # counts, so two open Nandis don't double it).
+        schedule_usage(config, sched, shared)
         from .idle import schedule_idle_review
         # Something went wrong while you talked: diagnose it (and, self-improvement on, try
         # a fix) at the next quiet moment, not at tomorrow's run.

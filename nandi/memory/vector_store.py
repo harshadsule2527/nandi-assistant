@@ -117,7 +117,10 @@ class LongTermMemory:
 
     def add(self, text: str, meta: dict | None = None) -> int:
         """Store a fact. If an existing one says the same thing, it is replaced
-        by the new wording (the newest version wins) and its id is returned."""
+        by the new wording (the newest version wins) and its id is returned. Secrets are
+        never stored (``nandi.redact``; the remember tool refuses them before this)."""
+        from ..redact import redact
+        text = redact(text)
         vec = self.embedder.embed(text)
         same = self._rank(vec, 1, self.embedder.duplicate_floor)
         with self._lock, self._conn:

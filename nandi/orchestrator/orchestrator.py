@@ -22,6 +22,10 @@ Heavy model: a turn that starts (or ends) with "think hard", "take your time" or
 "use the big model" runs on ``[models.heavy]`` instead of the resident model,
 after a short spoken heads-up (it takes a while to load). See ``nandi.models.heavy``.
 
+Slow tools and direct answers: a tool can say something before it runs ("Let me look.",
+``Tool.heads_up``), and one whose message is the whole reply (``Tool.answers_directly``,
+screen reading) ends a model turn on its result, without another model step.
+
 Tracing: each turn is a ``nandi.turn`` span (attribute ``nandi.intent`` says which
 path handled it) with child spans for model calls (``nandi.model``, including
 time to first token), tool runs (``nandi.tool``) and memory recall.
@@ -388,6 +392,9 @@ class Orchestrator:
             if hit is not None:
                 tool, args = hit
                 set_attributes(**{"nandi.intent": "tool", "nandi.tool": tool.name})
+                note = self._heads_up(tool, args)
+                if note:
+                    yield note + " "
                 yield from self._tool_reply(session, user_text,
                                              self._run_tool(tool, args, session, cancelled))
                 return
@@ -616,7 +623,17 @@ class Orchestrator:
                 messages.append({"role": "assistant", "content": "".join(text),
                                  "tool_calls": [c.as_dict() for c in calls]})
                 results = []
+                direct = False   # a tool whose result is the reply ran: end the turn on it
                 for call in calls:
+                    resolved = self.registry.resolve_call(call.name, call.arguments)
+                    if resolved is not None:
+                        note = self._heads_up(*resolved)
+                        if note:
+                            note = (" " if said else "") + note
+                            said.append(note)
+                            output_started = True
+                            yield note
+                        direct = direct or resolved[0].answers_directly
                     msg, parked = self._call_tool(call, session, cancelled)
                     if parked:  # needs the user's yes/no first: ask, and end the turn here
                         question = (" " if said else "") + msg
@@ -626,6 +643,14 @@ class Orchestrator:
                         return
                     results.append(msg)
                     messages.append({"role": "tool", "content": msg, "tool_name": call.name})
+                if direct:
+                    # e.g. what the vision model saw on the screen: said as it is, without the
+                    # resident model rewording it (which would first have to be reloaded), and
+                    # nothing read off the screen feeds another tool in this turn.
+                    summary = (" " if said else "") + " ".join(results)
+                    said.append(summary)
+                    yield summary
+                    return
             # Out of steps right after running tools: report their results as-is.
             if results:
                 summary = (" " if said else "") + " ".join(results)
@@ -670,6 +695,19 @@ class Orchestrator:
         except Exception:  # noqa: BLE001 - auditing must never break a turn
             log.exception("audit write failed")
 
+    def _heads_up(self, tool: Tool, args: dict) -> str | None:
+        """What a slow tool says before it starts ("Let me look."), when it's about to run
+        straight away: not when it's invalid or will first ask "Should I ...?"."""
+        if type(tool).heads_up is Tool.heads_up:
+            return None  # the tool has nothing to say first: skip the extra validate
+        if tool.validate(args) is not None or self._needs_confirmation(tool.confirm_action_for(args)):
+            return None
+        try:
+            return tool.heads_up(args)
+        except Exception:  # noqa: BLE001 - a heads-up must never break a turn
+            log.exception("heads-up for %s failed", tool.name)
+            return None
+
     def _needs_confirmation(self, action: str | None) -> bool:
         if not action:
             return False
@@ -691,8 +729,10 @@ class Orchestrator:
 
     def _run_tool(self, tool: Tool, args: dict, session: str,
                   cancelled: Callable[[], bool] = _never) -> str:
-        action = tool.confirm_action_for(args)
+        # Validate first: a tool may work out there what it would act on (desktop_click finds
+        # the control), and whether to ask depends on that ("Delete" asks, "Back" doesn't).
         invalid = tool.validate(args)
+        action = tool.confirm_action_for(args)
         if invalid is not None:
             self._audit(session, tool, action, args, "invalid", invalid.ok, invalid.message)
             return invalid.message

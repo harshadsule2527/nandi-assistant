@@ -78,5 +78,8 @@ no_confirm = ["get_current_time", "convert_time", "get_time_ago"]
 
 [confirmation]
 # Action classes that ALWAYS require an explicit "yes" before executing.
-# Add "launch_app", "copy" or "mkdir" here if you want those confirmed too.
+# Add "launch_app", "copy", "mkdir", "lock_pc" or "click" here if you want those confirmed too.
+# (Volume, media and brightness never ask: each is undone by saying the opposite.)
+# A click on anything labelled Delete, Send, Buy, Install, OK, Yes, Allow ... always asks,
+# whatever this list says; "click" makes every click in an app window ask.
 require_for = ["delete", "move", "overwrite", "bulk_file_op", "run_command", "code_change", "send", "trade_live"]

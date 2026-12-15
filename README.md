@@ -26,7 +26,8 @@ your separate trading app). All commands are listed under [Commands](#commands).
   ```
 
   Or install features one at a time: `.[pipecat]` (voice), `.[memory]`, `.[reminders]`,
-  `.[control]`, `.[web]` (internet access). Each feature falls back to a simpler built-in version when its extra is missing.
+  `.[control]`, `.[system]` (volume, media, brightness, desktop clicks), `.[vision]` (screen reading),
+  `.[usage]` (app usage), `.[privacy]` (secret redaction), `.[web]` (internet access). Each feature falls back to a simpler built-in version when its extra is missing.
 - **Ollama** (optional, for real answers): https://ollama.com. Without it, Nandi
   automatically uses an offline **mock backend** so you can still run the whole pipeline.
 
@@ -48,6 +49,8 @@ with any Python 3.11+. `--help` after any command lists its options.
 | `.venv\Scripts\python -m nandi voice --engine pipecat` | Voice on its own, not restarted if it crashes (`nandi start` is the usual way). |
 | `.venv\Scripts\python -m nandi voice --engine pipecat --keep-turns` | The same, keeping your turns this run for `nandi stt review` (always: `[stt] keep_turns = true`). |
 | `.venv\Scripts\python -m nandi supervise voice --engine pipecat` | What `nandi start` runs: any Nandi command, restarted if it crashes. |
+| `.venv\Scripts\python -m nandi usage` | Which apps you used today and for how long. Any period works: `usage yesterday`, `usage last week`, `usage last 7 days --app chrome`. |
+| `.venv\Scripts\python -m nandi usage --clear` | Delete all recorded app usage (asks first). |
 | `.venv\Scripts\python -m nandi notifier` | Fire reminders on time (toast and beep) when nothing else of Nandi's runs; voice, chat and `serve` already do it. `--speak` also says them aloud. |
 
 **Voice setup and checks**
@@ -131,6 +134,7 @@ or "take your time" to use the bigger model.
 | `uv venv --python 3.12` then `uv pip install -e ".[all]"` | Create the venv and install everything. |
 | `ollama pull qwen2.5:7b-instruct` | The everyday model. |
 | `ollama pull qwen3-coder:30b` | The bigger "think hard" model, also used for diagnosis and coding (~19 GB). |
+| `ollama pull qwen3-vl:4b-instruct` | The vision model for "what's on my screen?" (3.3 GB). |
 | `uv tool install --python 3.12 aider-chat` | The coding agent Nandi hands coding tasks to. |
 
 ## Starting Nandi
@@ -668,6 +672,31 @@ matched from your words.
 | App launch     | "open notepad" / "launch calculator"             | Only names in `[apps.allow]`              |
 | Command runner | "run command git status" / "execute ipconfig"    | Only prefixes in `[commands] allow`; **always confirmed** |
 | File ops       | "create folder drafts", "copy a.txt to archive", "move / rename a.txt to b.txt", "delete old.txt" | Only inside `[filesystem] allow_write`; move & delete **confirmed** |
+| System controls (Windows) | "volume 40" / "set the volume to forty percent" / "volume up" / "turn it down by 20" / "louder" / "thoda volume kam karo" / "mute" / "what's the volume"; "pause" / "play" / "next song" / "skip" / "previous track" / "what's playing"; "brightness 70" / "dim the screen"; "lock my PC" | None needed (each is undone by saying the opposite); add `lock_pc` to `require_for` to confirm locking |
+| Desktop clicks (Windows) | "click save" / "click the Downloads link in Chrome" / "click sign in" / "tap the OK button" / "press the Save button in Notepad"; "what can I click" / "what buttons are there in Chrome" | Delete, Send, Buy, Install, OK, Yes, Allow ... **always confirmed**; add `click` to `require_for` to confirm every click; never in password managers, Windows' sign-in prompts or `[apps] deny` |
+
+**System controls** take the fast path, with no model call. A pattern has to match the whole
+request, so longer ones ("play despacito on youtube", "set volume to 40 and open chrome")
+go to the model, which can call the same controls (`set_volume`, `control_media`,
+`set_brightness`, `lock_pc`). Everything is a local Windows API: volume through Core Audio
+(the current default speakers, so it follows you to headphones), media through the Windows
+media session (the player in the volume flyout), so "pause" really pauses and never starts
+playback; with no app reporting a session, play / next / previous press the keyboard's
+media keys instead. Brightness works on laptop screens and on monitors that allow DDC/CI;
+Nandi says so when a screen doesn't. "Volume up" and "brightness down" move by
+`[tools] system_step_percent` (10). Needs `uv pip install -e ".[system]"`.
+
+**Desktop clicks** find a button, link, tab, menu item or checkbox by its label through
+Windows UI Automation (the accessibility tree screen readers use), in the window in front or
+in the app you name, and press it through the control's own action, so your mouse pointer
+doesn't move (a real click only when a control has no action of its own). Finding one takes
+about 0.1 s. "Should I click ...?" is asked about the control Nandi actually found, so
+"click the red one" that turns out to be "Delete" asks first, and if the window changed
+before your "yes", nothing is clicked. When you type to Nandi, the terminal you type in is
+skipped: the click goes to the app you were using. Some apps don't show Windows what's in
+them: WhatsApp, Claude and other web-view apps often expose only unnamed panes, and Nandi
+says so instead of guessing where to click. The model can use the same clicks
+(`click_in_app`, `list_buttons`) for longer requests ("accept the cookie popup in Edge").
 
 ```toml
 [filesystem]
@@ -691,6 +720,83 @@ can't itself be moved or deleted.
 
 **Audit log:** every tool action — asked, confirmed, cancelled, refused, run or failed — is
 recorded in the `audit_log` table of `data/nandi.db` (and the JSON log).
+
+**Secrets stay out of what Nandi keeps.** Passwords, API keys, tokens and private keys are
+replaced by `[REDACTED]` before anything is written to the logs (console and
+`logs/nandi.log`), the audit log, conversation memory or telemetry. The model still sees
+what you said during that turn, so "my key sk-... stopped working" can be answered, but
+later turns see `[REDACTED]`. "Remember my wifi password is ..." is refused ("a password
+manager is the safe place for them"), and a web search, news topic or page address with a
+secret in it is never sent. What counts:
+
+- provider keys and tokens by their shapes: OpenAI, Anthropic, Google, AWS, Azure, GitHub,
+  GitLab, Hugging Face, Slack, Stripe, Twilio, SendGrid, npm, PyPI, Discord, Telegram, JWTs,
+  private key blocks, and passwords in addresses (`user:pass@host`);
+- settings like `password = ...`, `api_key: ...`, `DB_PASS=...`;
+- secrets said in words: "my wifi password is hunter2", "the OTP is 482913", "my PIN is 1234"
+  (but not "my password is wrong");
+- long random tokens (32+ characters mixing upper case, lower case and digits). Git hashes,
+  trace ids and UUIDs are hex, so they stay readable.
+
+It takes well under a millisecond a line. The provider patterns come from detect-secrets
+(`uv pip install -e ".[privacy]"`); without it, Nandi's own patterns still catch the common
+ones. Logs and data written before this existed aren't rewritten. Recorded speech turns
+kept for tuning recognition (`[stt] keep_turns`) aren't redacted either: their text has to
+match the audio.
+
+## Screen reading
+
+Ask about whatever is on your screen: "what's on my screen", "what am I looking at", "read my
+screen", "look at my screen and tell me what this error means", "how do I fix the error on my
+screen", "screen pe kya hai". Requests that point at something without naming the screen
+("what does this error message say", "read the text in this window") go to the model, which
+can look (`look_at_screen`).
+
+Nandi takes a screenshot of the monitor you're working on (the one with the active window),
+keeps it in memory only, and a **local** vision model on Ollama (`[vision] model`,
+`qwen3-vl:4b-instruct`) answers in a sentence or two. The picture is never saved, logged or
+sent anywhere; the audit log records only your question, and Ollama `:cloud` models are
+refused for it. Its answer is the reply as it stands: the turn ends there, so nothing read off
+your screen is passed to another tool (a web search) in the same turn. Ask for that next if
+you want it.
+
+The 6 GB GPU can't hold the vision model next to the everyday 7B, so they swap. Nandi says
+"Let me have a look, one moment" first. Measured on this laptop (RTX 3060 6 GB): about **10–14
+s** for the first look (the swap included), **1–3 s** for follow-ups within a minute. The
+vision model unloads a minute after the last look (`[vision] keep_alive`), and the 7B is
+loaded and warmed again in the background. Two settings matter for speed: `num_gpu = 99` puts
+the whole vision model on the GPU (Ollama's own split left a quarter on the CPU, and one look
+took over a minute), and `num_ctx = 4096` is enough for a full-HD screenshot while leaving
+GPU memory for other apps. Needs `uv pip install -e ".[vision]"` and
+`ollama pull qwen3-vl:4b-instruct` once.
+
+## App usage
+
+Ask how you spent your time on the PC: "what apps did I use today", "what's my screen time
+this week", "how long was I on Chrome yesterday", "how much time did I spend on WhatsApp in
+the last 3 days", "which app did I use the most last week", "how long have I been on the
+computer today". Periods: today (the default), yesterday, the day before yesterday, this /
+last week, this / last month, the last N days, a weekday ("on Monday") or a date. The same
+answers in a terminal: `python -m nandi usage`.
+
+While Nandi runs, it looks at the app in front every 5 seconds and adds the time to
+`data/app_usage.db`. **Only app names and times are kept** (the name comes from the program
+itself: "Google Chrome", "Visual Studio Code"), never window titles, which can hold email
+subjects, chats or file names. Nothing leaves the PC. Time isn't counted:
+
+- after 2 minutes without keyboard or mouse, unless something is playing (a video you're
+  watching still counts);
+- on the lock screen, the desktop, Start and search;
+- while the PC sleeps or Nandi isn't running (Nandi says when it started counting if you ask
+  about earlier days);
+- for apps in `[usage] ignore`.
+
+Websites aren't apps: an hour of YouTube is an hour of Chrome, and Nandi says so when you ask
+about a site. Days older than `[usage] keep_days` (90) are deleted; `python -m nandi usage
+--clear` deletes everything, and `[usage] enabled = false` stops recording. Two Nandi
+processes don't count twice: only the one running the background jobs samples. Needs
+`uv pip install -e ".[usage,ops]"` (psutil and pywin32, and the scheduler); one look costs
+about 10 ms.
 
 ## Internet: search, news, websites
 
@@ -791,7 +897,7 @@ Switching embedders is safe: existing facts are re-embedded on the next start.
 
 ## Tool-calling evals
 
-`evals/tool_calls.jsonl` holds 81 things a user might say and the tool Nandi should pick
+`evals/tool_calls.jsonl` holds 112 things a user might say and the tool Nandi should pick
 (or none). The eval asks Nandi what it *would* do and scores it. Nothing is executed: the
 tools see only a throwaway folder and a fixed list of apps.
 
@@ -1080,9 +1186,16 @@ nandi/
   memory/            # short-term (conversation) + long-term (vector) memory + embedders
   orchestrator/      # routing + confirmation flow + context assembly + model call
   tools/             # reminders, files, calendar, memory, app launch, commands, file ops, coding agent,
-                     # web search / news / page reading and opening sites (web.py)
+                     # web search / news / page reading and opening sites (web.py),
+                     # volume / media / brightness / lock (system_control.py),
+                     # "what's on my screen" with a local vision model (screen_read.py),
+                     # "what apps did I use today" (app_usage.py),
+                     # "click Save" in app windows through UI Automation (desktop_click.py)
+  windows.py         # top-level windows: which program owns one, its friendly name, z-order
+  usage/             # app usage: the foreground-app sampler and its store, periods, `nandi usage`
   evals/             # tool-calling eval runner (cases live in evals/tool_calls.jsonl)
   audit.py           # action audit log (SQLite)
+  redact.py          # secret redaction for logs, audit, memory, telemetry and web queries
   observability/     # OpenTelemetry tracing into a local SQLite store; metrics from spans
   health/            # health checks, monitor, watchdog, idle review, background owner,
                      # `nandi start` / `autostart` / `supervise`, `nandi health/status`
@@ -1135,7 +1248,12 @@ so test turns and errors stay out of your telemetry, log, diagnoses and idle che
   stays loaded, its context size.
 - `[memory] context_turns` — how many recent turns feed back as context.
 
-- `[tools]` — confirmation timeout, command timeout and working directory.
+- `[tools]` — confirmation timeout, command timeout and working directory, and how far
+  "volume up" / "brightness down" go (`system_step_percent`).
+- `[vision]` — screen reading: the local vision model, how long it stays loaded, the
+  screenshot size, and keeping it all on the GPU.
+- `[usage]` — app usage: on/off, how often to look, when you count as idle, how many days
+  to keep, apps never to count, and renaming apps (`[usage.names]`).
 - `[web] enabled = false` — internet access (search, news, page reading), **off by default**;
   also the browser and profile that "open <site>" uses.
 - `[improve]` / `[bench]` — self-improvement: on/off, autonomy level, schedule, supply-chain

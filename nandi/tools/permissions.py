@@ -12,6 +12,9 @@ from ..logging_setup import get_logger
 log = get_logger("nandi.tools.permissions")
 
 MCP_CALL = "mcp_call"  # action class of an MCP tool call that needs your yes
+CLICK_RISKY = "click_risky"  # a desktop click on Delete / Send / Buy / OK ... (desktop_click)
+# Action classes that ask whatever [confirmation] require_for says.
+ALWAYS_CONFIRM = frozenset({MCP_CALL, CLICK_RISKY})
 
 
 def split_command(command: str) -> list[str]:
@@ -128,9 +131,10 @@ class Permissions:
     def requires_confirmation(self, action: str | None) -> bool:
         if not action:
             return False
-        if action == MCP_CALL:
+        if action in ALWAYS_CONFIRM:
             # MCP tools decide per tool (``no_confirm`` in [mcp.servers.*]); the ones that
-            # ask, always ask, whatever [confirmation] says.
+            # ask, always ask, whatever [confirmation] says. So does a click on something
+            # that deletes, sends, buys or agrees (desktop_click).
             return True
         return action in (self._section("confirmation").get("require_for", []) or [])
 

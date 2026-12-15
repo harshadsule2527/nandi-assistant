@@ -375,6 +375,11 @@ class WebTool(Tool):
     def validate(self, args: dict) -> ToolResult | None:
         if not self.settings.enabled:
             return ToolResult(False, OFF_MESSAGE)
+        from ..redact import has_secret
+        if any(has_secret(str(args.get(k) or "")) for k in ("query", "topic", "url")):
+            # The one place Nandi's text leaves the PC: never with a key or password in it.
+            return ToolResult(False, "That has what looks like a password or key in it, so I "
+                                     "won't send it to a search engine or website.")
         if args.get("op") == "read":
             try:
                 check_public_url(args["url"], self.fetcher.resolve)

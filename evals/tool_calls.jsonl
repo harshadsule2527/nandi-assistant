@@ -96,3 +96,34 @@
 {"id": "site-2", "category": "web", "say": "open youtube in chrome", "tool": "open_website", "args": {"browser": "chrome"}}
 {"id": "site-3", "category": "web", "say": "Chrome and open News Channel in Chrome", "tool": "open_website", "args": {"browser": "chrome"}}
 {"id": "site-4", "category": "web", "say": "go to github dot com", "tool": "open_website", "args": {"url": "github.com"}}
+{"id": "sys-1", "category": "system", "say": "set the volume to forty percent", "tool": "system_control", "args": {"kind": "volume", "action": "set", "level": 40}}
+{"id": "sys-2", "category": "system", "say": "can you turn the volume down a bit", "tool": "system_control", "args": {"kind": "volume", "action": "down"}}
+{"id": "sys-3", "category": "system", "say": "mute", "tool": "system_control", "args": {"kind": "volume", "action": "mute"}}
+{"id": "sys-4", "category": "system", "say": "pause the music", "tool": "system_control", "args": {"kind": "media", "action": "pause"}}
+{"id": "sys-5", "category": "system", "say": "skip to the next track please", "tool": "system_control", "args": {"kind": "media", "action": "next"}}
+{"id": "sys-6", "category": "system", "say": "what song is this", "tool": "system_control", "args": {"kind": "media", "action": "now_playing"}}
+{"id": "sys-7", "category": "system", "say": "set the brightness to 70%", "tool": "system_control", "args": {"kind": "brightness", "action": "set", "level": 70}}
+{"id": "sys-8", "category": "system", "say": "lock my pc", "tool": "system_control", "args": {"kind": "lock", "action": "lock"}}
+{"id": "sys-9", "category": "system", "say": "it's way too loud in here, bring the sound down to 30", "tool": "system_control", "args": {"kind": "volume", "action": "set", "level": 30}}
+{"id": "sys-10", "category": "system", "say": "my eyes hurt, make the screen less bright", "tool": "system_control", "args": {"kind": "brightness", "action": ["down", "set"]}}
+{"id": "sys-11", "category": "chat", "say": "what's the volume of a sphere", "tool": null}
+{"id": "scr-1", "category": "screen", "say": "what's on my screen", "tool": "screen_read"}
+{"id": "scr-2", "category": "screen", "say": "look at my screen and tell me what this error means", "tool": "screen_read", "args": {"question": "error"}}
+{"id": "scr-3", "category": "screen", "say": "how do I fix the error on my screen", "tool": "screen_read", "args": {"question": "fix"}}
+{"id": "scr-4", "category": "screen", "say": "what does this error message say", "tool": "screen_read"}
+{"id": "scr-5", "category": "screen", "say": "can you read the text in this window for me", "tool": "screen_read"}
+{"id": "scr-6", "category": "chat", "say": "my screen keeps flickering, what could cause that", "tool": null}
+{"id": "use-1", "category": "usage", "say": "what apps did I use today", "tool": "app_usage"}
+{"id": "use-2", "category": "usage", "say": "how long was I on chrome yesterday", "tool": "app_usage", "args": {"app": "chrome", "period": "yesterday"}}
+{"id": "use-3", "category": "usage", "say": "what's my screen time this week", "tool": "app_usage", "args": {"period": "week"}}
+{"id": "use-4", "category": "usage", "say": "how much of today did I waste on WhatsApp", "tool": "app_usage", "args": {"app": "whatsapp"}}
+{"id": "use-5", "category": "usage", "say": "have I been on discord a lot this week", "tool": "app_usage", "args": {"app": "discord"}}
+{"id": "use-6", "category": "usage", "say": "how many hours did I spend in VS Code yesterday", "tool": "app_usage", "args": {"app": "code"}}
+{"id": "use-7", "category": "chat", "say": "how long should I use my laptop before taking a break", "tool": null}
+{"id": "clk-1", "category": "click", "say": "click save", "tool": "desktop_click", "args": {"action": "click", "target": "save"}}
+{"id": "clk-2", "category": "click", "say": "click the downloads link in chrome", "tool": "desktop_click", "args": {"target": "downloads", "app": "chrome"}}
+{"id": "clk-3", "category": "click", "say": "what can I click in chrome", "tool": "desktop_click", "args": {"action": "list", "app": "chrome"}}
+{"id": "clk-4", "category": "click", "say": "hit the submit button on that form for me", "tool": "desktop_click", "args": {"action": "click", "target": "submit"}}
+{"id": "clk-5", "category": "click", "say": "accept the cookie popup in edge", "tool": "desktop_click", "args": {"action": "click", "target": "accept"}}
+{"id": "clk-6", "category": "click", "say": "switch to the Library tab in Spotify", "tool": "desktop_click", "args": {"target": "library", "app": "spotify"}}
+{"id": "clk-7", "category": "chat", "say": "how do I right click on a laptop touchpad", "tool": null}

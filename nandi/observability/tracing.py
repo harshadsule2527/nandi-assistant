@@ -97,6 +97,7 @@ class SQLiteSpanExporter(SpanExporter):
 
 
 def _to_record(span: "ReadableSpan"):
+    from ..redact import redact, redact_value
     from .store import SpanRecord
 
     ctx = span.context
@@ -120,8 +121,8 @@ def _to_record(span: "ReadableSpan"):
         start_ts=start / 1e9,
         duration_ms=(end - start) / 1e6,
         ok=ok,
-        error=error,
-        attributes=_clean(dict(span.attributes or {})),
+        error=redact(error) if error else error,
+        attributes=redact_value(_clean(dict(span.attributes or {}))),   # nandi.redact
     )
 
 

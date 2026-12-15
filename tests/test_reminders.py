@@ -140,3 +140,19 @@ def test_old_database_is_migrated():
             assert store.add("new", None, "DTSTART:20261112T160000\nRRULE:FREQ=DAILY", "daily") == 2
         finally:
             store.close()
+
+
+@pytest.mark.parametrize("said,query", [
+    ("I already paid the electricity bill, you can drop that reminder", "the electricity bill"),
+    ("I've called mom so you can cancel that reminder", "mom"),
+    ("I just finished the report. Please remove the reminder", "the report"),
+    ("you can drop the reminder about the dentist", "the dentist"),
+    ("get rid of the reminder about rent", "rent"),
+])
+def test_done_when_the_thing_is_named_first_or_dropped(tool, said, query):
+    # The model used to reply "Reminder removed" for these without removing anything.
+    assert tool.match(said) == {"op": "done", "query": query}
+
+
+def test_saying_you_did_something_alone_is_not_clearing_a_reminder(tool):
+    assert tool.match("I paid the bill") is None

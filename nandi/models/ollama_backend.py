@@ -38,7 +38,8 @@ class OllamaBackend(ModelBackend):
 
     def __init__(self, host: str, model: str, temperature: float = 0.7,
                  timeout: float = 120.0, keep_alive: str = "30m", num_predict: int = 0,
-                 think: bool | None = None, num_ctx: int = 0, num_gpu: int = 0):
+                 think: bool | None = None, num_ctx: int = 0, num_gpu: int = 0,
+                 sticky_gpu_fallback: bool = True):
         self._endpoint = LocalEndpoint(host)  # "localhost" costs ~2 s per request on Windows
         self.model = model
         self.temperature = temperature
@@ -50,8 +51,11 @@ class OllamaBackend(ModelBackend):
         # Layers of THIS model to put on the GPU (99 = all); 0 = Ollama decides. Ollama plans
         # with a cautious free-memory estimate and can leave layers on the CPU that would fit,
         # which more than halves the writing speed. Never applied to another model (the heavy
-        # one doesn't fit a small GPU), and dropped for the session if a load runs out of memory.
+        # one doesn't fit a small GPU), and dropped for the session if a load runs out of memory
+        # (``sticky_gpu_fallback``; False = only for that request, and all on the GPU is tried
+        # again next time: the screen-reading model, which is useless at Ollama's split).
         self.num_gpu = int(num_gpu or 0)
+        self.sticky_gpu_fallback = sticky_gpu_fallback
 
     @property
     def host(self) -> str:
@@ -150,6 +154,13 @@ class OllamaBackend(ModelBackend):
             if isinstance(item, str):
                 yield item
 
+    def chat(self, messages: list[dict], **opts) -> Iterator[str]:
+        """Stream the reply to raw Ollama chat messages: dicts, so a message can carry
+        ``"images": [<base64>]`` for a vision model (see ``nandi.tools.screen_read``)."""
+        for item in self._stream(self._payload(messages, opts)):
+            if isinstance(item, str):
+                yield item
+
     def generate_with_tools(self, messages: list[dict], tools: list[dict],
                             **opts) -> Iterator[str | ToolCall]:
         payload = self._payload(messages, opts)
@@ -169,8 +180,10 @@ class OllamaBackend(ModelBackend):
             if started or "num_gpu" not in payload["options"] or not _OUT_OF_MEMORY.search(str(exc)):
                 raise
             log.warning("all of %s didn't fit on the GPU (%s): letting Ollama decide how much "
-                        "goes on it for the rest of this session", payload["model"], str(exc)[:160])
-            self.num_gpu = 0
+                        "goes on it %s", payload["model"], str(exc)[:160],
+                        "for the rest of this session" if self.sticky_gpu_fallback else "this time")
+            if self.sticky_gpu_fallback:
+                self.num_gpu = 0
             retry = {**payload, "options": {k: v for k, v in payload["options"].items() if k != "num_gpu"}}
             yield from self._stream_once(retry)
 

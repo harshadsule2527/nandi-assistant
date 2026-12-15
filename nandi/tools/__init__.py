@@ -2,13 +2,16 @@
 
 Phase 1 safe tools: reminders, file lookup (permitted dirs only), calendar
 read (local .ics), remember/recall. Phase 2 PC-control tools: open any
-installed app, open files, write-and-open documents, command runner, file ops
+installed app, volume / media / brightness / lock (system_control), screen reading
+with a local vision model (screen_read), app usage (app_usage), desktop clicks (desktop_click), open files, write-and-open documents, command runner, file ops
 and the coding agent (drives Aider), all bounded by config/permissions.toml
 and confirmed per its ``[confirmation] require_for`` list. Each tool can be
 reached by its phrase pattern or by the model through function calling.
 """
 
 from __future__ import annotations
+
+import sys
 
 from .base import Tool, ToolResult
 from .permissions import Permissions, load_permissions
@@ -68,6 +71,30 @@ def build_registry(config, ltm=None) -> ToolRegistry:
     web = WebSettings.from_config(config)
     registry.register(WebTool(web))             # news fast path; search/read only when [web] enabled
     registry.register(OpenWebsiteTool(web))     # before files and apps: "open youtube.com", "... in chrome"
+    from .screen_read import ScreenReadTool, VisionSettings
+    if VisionSettings.from_config(config).enabled:
+        # "What's on my screen?" (local vision model). Its place in the model's tool list
+        # matters to qwen2.5:7b (eval, 3 runs per case, 2026-12-15): here, "can you read the
+        # text in this window" called it 3/3; next to the system controls, 0/3.
+        registry.register(ScreenReadTool.from_config(config))
+    if sys.platform == "win32":  # which app is in front: Windows APIs
+        from ..usage.tracker import UsageSettings, UsageStore
+        from .app_usage import AppUsageTool
+        usage = UsageSettings.from_config(config)
+        # Registered even when tracking is off, so "what apps did I use?" gets "it's off",
+        # not a made-up answer from the model. Placed by the eval again (3 runs per case,
+        # 2026-12-15): here, nothing got worse, and "show me which programs are running"
+        # (3/3) and a reminder case (0/3 -> 3/3) got better; next to the system controls,
+        # that command request was never run (0/3).
+        store_u = UsageStore(UsageSettings.db_path(config)) if usage.enabled else None
+        registry.register(AppUsageTool(store_u, enabled=usage.enabled))
+        from .desktop_click import DesktopClickTool
+        # "Click Save", "what can I click in Chrome": Windows UI Automation. Eval (3 runs per
+        # case, 2026-12-15): in every position it made qwen2.5:7b answer "I already paid the
+        # electricity bill, you can drop that reminder" with "Reminder removed" without
+        # removing it; that phrasing is now on the reminders fast path, and with it no position
+        # was worse than another (here and after file ops: 51/57 each; the rest is run-to-run noise).
+        registry.register(DesktopClickTool(perms))
     registry.register(OpenFileTool(perms))      # before app launch: "open the file x" / "open x.pdf"
     registry.register(AppLaunchTool(perms, index=apps))
     registry.register(WriteDocumentTool(perms, index=apps))
@@ -80,6 +107,18 @@ def build_registry(config, ltm=None) -> ToolRegistry:
 
     from ..scheduler.notify import deliver
     registry.register(build_coding_agent(config, perms, sink=deliver))
+
+    if sys.platform == "win32":  # volume, media, brightness, lock: Windows APIs
+        from .system_control import SystemControlTool
+        # Placed here on purpose. The model is offered functions in registry order, and
+        # qwen2.5:7b is sensitive to it (tool-calling eval, 3 runs per case, 2026-12-15):
+        # with these four near the top, "I want to watch the holiday video..." stopped
+        # opening the file (3/3 -> 0/3); after the memory tools, "for future reference,
+        # I'm vegetarian" stopped being remembered (3/3 -> 0/3). Here, just before the
+        # memory tools, nothing got worse. Their fast-path patterns match whole sentences
+        # no other tool claims, so the position doesn't change dispatch.
+        registry.register(SystemControlTool(
+            step=int(config.get("tools", "system_step_percent", default=10))))
 
     if ltm is not None:
         from .memory_tools import ForgetTool, RecallTool, RememberTool

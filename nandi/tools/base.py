@@ -7,7 +7,9 @@ through model-driven function calling (``functions`` / ``args_for``).
 
 Tools that change the system also implement ``validate`` (fail fast before
 asking for confirmation) and ``describe`` (the question Nandi asks), and may
-pick their action class per call via ``confirm_action_for``.
+pick their action class per call via ``confirm_action_for``. Slow tools can say
+something first (``heads_up``), and a tool whose message is the whole reply sets
+``answers_directly``.
 """
 
 from __future__ import annotations
@@ -29,6 +31,9 @@ class Tool(ABC):
     # Action class checked against the permission gate's confirmation list.
     # None means "no confirmation needed" (safe/read-only tools).
     confirm_action: str | None = None
+    # True when the tool's message IS the reply (screen reading): when the model called it,
+    # the turn ends on its result instead of the model rewording it.
+    answers_directly: bool = False
 
     @abstractmethod
     def match(self, text: str) -> dict | None:
@@ -50,6 +55,10 @@ class Tool(ABC):
     def describe(self, args: dict) -> str:
         """Human-readable summary of what ``run(args)`` would do."""
         return f"run {self.name}"
+
+    def heads_up(self, args: dict) -> str | None:
+        """Something to say before a slow ``run`` starts ("Let me look."), or None."""
+        return None
 
     # -- model-driven calling ---------------------------------------------------
     # A tool can also be offered to the model as one or more functions. The

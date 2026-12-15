@@ -15,6 +15,7 @@ from .models.failover import FailoverBackend
 from .models.heavy import HeavyModel
 from .orchestrator import Orchestrator
 from .tools import build_registry, load_permissions
+from .tools.screen_read import ScreenReadTool
 
 
 def build_orchestrator(config) -> Orchestrator:
@@ -36,6 +37,10 @@ def build_orchestrator(config) -> Orchestrator:
     orch = Orchestrator(config, backend, memory, registry=registry,
                         permissions=permissions, ltm=ltm, audit=AuditLog(db_path),
                         heavy=HeavyModel.from_config(config, backend))
+    for tool in registry.tools:
+        if isinstance(tool, ScreenReadTool):
+            # The vision model pushes the resident one out of the GPU: bring it back after.
+            tool.rewarm_hook = orch.rewarm
     if isinstance(backend, FailoverBackend):
         # Ollama came back: load the model now, so your next request isn't the slow one.
         backend.on_change = lambda up: orch.rewarm() if up else None

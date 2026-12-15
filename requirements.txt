@@ -10,6 +10,11 @@
 #   .[memory]     semantic long-term memory (fastembed, sqlite-vec)
 #   .[reminders]  natural-language and recurring reminders (dateparser, recurrent) + Windows toasts (winotify)
 #   .[control]    Recycle Bin deletes and fuzzy name matching (send2trash, rapidfuzz)
+#   .[system]     volume, media playback, screen brightness (pycaw, pywinrt, screen-brightness-control),
+#                 "click Save" in app windows (uiautomation)
+#   .[vision]     "what's on my screen?" (mss screenshots + the local vision model on Ollama)
+#   .[privacy]    secret redaction: provider keys and tokens kept out of logs and memory (detect-secrets)
+#   .[usage]      app usage / screen time: which app is in front (psutil, pywin32); needs .[ops] to run
 #   .[ops]        self-healing: local OpenTelemetry traces, scheduled health checks, watchdog
 #   .[mcp]        MCP client: tools from Model Context Protocol servers (deny-by-default)
 #   .[cloud]      opt-in cloud model path (off by default)

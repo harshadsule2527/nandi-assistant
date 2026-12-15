@@ -50,6 +50,40 @@ keep_alive = "2m"                        # unload soon after, so the GPU goes ba
 num_ctx = 8192
 num_predict = 1500
 
+[vision]
+# "What's on my screen?", "read this error on my screen": Nandi takes a screenshot of the monitor
+# you're working on, keeps it in memory only (never saved or sent anywhere), and this local model
+# on Ollama answers. Pull it once: ollama pull qwen3-vl:4b-instruct (3.3 GB). The 6 GB GPU can't
+# hold it next to the 7B, so they swap: the vision model unloads keep_alive after the last look,
+# then the 7B is loaded and warmed again. Ollama ":cloud" models are refused here.
+enabled = true
+model = "qwen3-vl:4b-instruct"
+keep_alive = "1m"                        # follow-up questions within this stay quick
+num_ctx = 4096                           # the screenshot (~2.1k tokens at 1920x1080) + prompt + answer fit;
+                                         # 8192 reserved ~0.6 GB more GPU memory for nothing
+num_predict = 300                        # answer length cap (tokens)
+temperature = 0.2
+max_side = 1920                          # screenshots larger than this are scaled down (pixels)
+num_gpu = 99                             # all layers on the GPU. Ollama's own split left a quarter on
+                                         # the CPU: a 1080p screenshot took 72 s to read instead of ~2 s
+                                         # (whole look ~5 s warm). 0 = let Ollama decide.
+timeout_secs = 120
+
+[usage]
+# App usage ("what apps did I use today?", "how long was I on Chrome yesterday?",
+# python -m nandi usage). While Nandi runs, it looks at the app in front every few seconds
+# and adds the time to data/app_usage.db. Only app names and times are kept, never window
+# titles, and nothing leaves the PC. Turn it off and delete what's recorded with
+# python -m nandi usage --clear.
+enabled = true
+interval_secs = 5                        # how often to look at the app in front
+idle_mins = 2                            # no keyboard or mouse for this long: stop counting...
+count_media_when_idle = true             # ...unless something is playing (a video you're watching)
+keep_days = 90                           # older days are deleted
+ignore = []                              # apps never counted, by name or program: ["KeePassXC", "keepassxc"]
+# [usage.names]                          # rename apps: program file name = what to call it
+# "agy" = "Antigravity"
+
 [agent]
 # Model-driven tool calling: for anything the fixed phrases don't catch, the
 # model decides whether to answer or to use tools (open apps/files, write
@@ -217,6 +251,7 @@ voice_path = ""
 confirm_timeout_secs = 60                # a pending "Should I ...?" expires after this
 command_timeout_secs = 30                # allow-listed commands are killed after this
 command_cwd = ""                         # working dir for commands; empty = your home folder
+system_step_percent = 10                 # how far "volume up" / "brightness down" go when you don't say
 
 [coding]
 # Coding agent: Nandi hands coding tasks to Aider (uv tool install --python 3.12 aider-chat).

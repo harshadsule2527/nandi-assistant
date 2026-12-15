@@ -55,9 +55,18 @@ _DONE_ID_RE = re.compile(
     r"\s*[.!]?\s*$",
     re.IGNORECASE,
 )
+_DONE_VERBS = r"(?:delete|cancel|remove|complete|finish|clear|dismiss|drop|forget(?:\s+about)?|get\s+rid\s+of)"
 _DONE_TEXT_RE = re.compile(
-    r"^\s*(?:delete|cancel|remove|complete|finish|clear|dismiss)\s+(?:the\s+|my\s+)?reminder\s+"
+    r"^\s*(?:(?:you\s+can|please)\s+)?" + _DONE_VERBS + r"\s+(?:the\s+|my\s+)?reminder\s+"
     r"(?:about|to|for|on)\s+(?P<q>.+?)\s*[.!]?\s*$",
+    re.IGNORECASE,
+)
+# "I already paid the electricity bill, you can drop that reminder": the thing is named first.
+# The model tended to answer "Reminder removed" without removing it.
+_DONE_SAID_RE = re.compile(
+    r"^\s*i(?:'ve|\s+have)?\s+(?:already\s+|just\s+)?(?:\w+)\s+(?P<q>.+?)\s*(?:[,.;:-]\s*|\s+)"
+    r"(?:so\s+)?(?:(?:you\s+can|please|so\s+you\s+can)\s+)?" + _DONE_VERBS
+    + r"\s+(?:that|the|this|my)\s+reminder(?:\s+now)?\s*[.!]?\s*$",
     re.IGNORECASE,
 )
 _SNOOZE_RE = re.compile(
@@ -400,7 +409,7 @@ class RemindersTool(Tool):
         m = _DONE_ID_RE.match(text)
         if m:
             return {"op": "done", "id": int(m.group("id") or m.group("id2"))}
-        m = _DONE_TEXT_RE.match(text)
+        m = _DONE_TEXT_RE.match(text) or _DONE_SAID_RE.match(text)
         if m:
             return {"op": "done", "query": m.group("q").strip()}
         m = _SNOOZE_RE.match(text)

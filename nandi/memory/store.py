@@ -35,10 +35,13 @@ class MemoryStore:
             self._conn.executescript(_SCHEMA)
 
     def add(self, session: str, role: str, content: str) -> None:
+        # A key or password you said is used for this turn, but not kept: what's stored (and
+        # put back in front of the model in later turns) has it as [REDACTED] (nandi.redact).
+        from ..redact import redact
         with self._lock, self._conn:
             self._conn.execute(
                 "INSERT INTO messages (session, role, content, ts) VALUES (?, ?, ?, ?)",
-                (session, role, content, time.time()),
+                (session, role, redact(content), time.time()),
             )
 
     def recent(self, session: str, limit: int) -> list[Message]:

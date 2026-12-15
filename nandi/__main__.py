@@ -141,6 +141,12 @@ def _main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("health", help="run Nandi's health checks now (exit code 1 if any fail)")
 
+    p_usage = sub.add_parser("usage", help="which apps you used and for how long (today, last week, ...)")
+    p_usage.add_argument("period", nargs="*", help="today (default), yesterday, this week, last 7 days, monday, ...")
+    p_usage.add_argument("--app", help="just this app, e.g. chrome")
+    p_usage.add_argument("--clear", action="store_true", help="delete everything recorded (asks first)")
+    p_usage.add_argument("--yes", action="store_true", help="with --clear: don't ask")
+
     p_status = sub.add_parser("status", help="recent metrics, errors and health results")
     p_status.add_argument("--window", type=float, default=60, help="minutes to look back (default 60)")
 
@@ -371,6 +377,10 @@ def _main(argv: list[str] | None = None) -> int:
     if args.command == "health":
         from .health.cli import run_health
         return run_health(config)
+
+    if args.command == "usage":
+        from .usage.cli import run_usage
+        return run_usage(config, args.period, app=args.app, clear=args.clear, yes=args.yes)
 
     if args.command == "status":
         from .health.cli import print_status

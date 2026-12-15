@@ -251,6 +251,58 @@ remembers context — fully offline.
 ### Phase 2 — Control + heavier brains
 - [x] PC-control tools (app launch, open file, write document, scoped command runner,
       file ops) behind confirmation.
+- [x] System controls (2026-12-15, `nandi/tools/system_control.py`): volume and mute (Core
+      Audio via pycaw), play / pause / next / previous / "what's playing" (Windows media
+      session via pywinrt, media keys as the fallback), screen brightness
+      (screen-brightness-control) and locking the PC, on the fast path with whole-sentence
+      patterns (spoken numbers via text2num, a few Hinglish phrasings) and as model
+      functions. Local APIs only; no confirmation except `lock_pc` if you add it. Idea taken
+      from OpenUltron's "instant commands", which skip the model the same way. Lesson: the
+      7B model is sensitive to the order of the function list; the tool sits just before
+      the memory tools because other positions cost unrelated eval cases (see
+      `build_registry`). Check `nandi eval` with and without a new tool before adding one.
+- [x] Screen reading (2026-12-15, `nandi/tools/screen_read.py`): "what's on my screen?" —
+      an in-memory screenshot (mss) of the active monitor, answered by a local vision model
+      (`qwen3-vl:4b-instruct` on Ollama, all on the GPU, 4k context). It swaps with the 7B
+      on the 6 GB GPU (~10–14 s first look, 1–3 s follow-ups) and re-warms the 7B after
+      (the heavy model's re-warm). Its answer ends the turn (`Tool.answers_directly`), so
+      screen text never feeds a web search in the same turn; slow tools now say something
+      first (`Tool.heads_up`). Idea from OpenUltron's local `read_screen`. Eval placement
+      mattered again: it sits right after the web tools. "For future reference, ..." and
+      "..., keep that in mind" became memory fast-path phrasings, because the 7B stopped
+      choosing `remember` for them reliably as tools were added.
+- [x] App usage (2026-12-15, `nandi/usage/`, `nandi/tools/app_usage.py`, `nandi usage`):
+      "what apps did I use today?", "how long was I on Chrome yesterday?". A background job
+      (owning process only) looks at the app in front every 5 s and adds the time to
+      `data/app_usage.db`: app names from the program's own version info, never window
+      titles. Not counted: idle over 2 min (unless media plays), the lock screen / desktop /
+      Start, gaps (sleep, another process taking over), ignored apps. Kept 90 days. Idea
+      from OpenUltron's usage tracker, kept local. Eval placement: right after screen
+      reading (next to the system controls, "show me which programs are running" went 0/3).
+- [x] Desktop clicks (2026-12-15, `nandi/tools/desktop_click.py`, `nandi/windows.py`):
+      "click Save", "click the Downloads link in Chrome", "what can I click?". Windows UI
+      Automation (`uiautomation`): one cached FindAll per window (~0.1 s; Chrome 0.15 s),
+      then the control's own Invoke / Toggle / Select / Expand, so the pointer never moves.
+      Safety: a click on Delete / Send / Buy / Install / OK / Yes / Allow ... always asks
+      (`click_risky`, outside `require_for`, like MCP calls); the question names the control
+      actually found; "yes" re-checks and clicks nothing if the window changed; never in
+      password managers, Windows' credential prompts or `[apps] deny`. The orchestrator now
+      validates before deciding whether to ask, so a tool can find its target first. Web-view
+      apps (WhatsApp, Claude) expose only unnamed panes: Nandi says so. A vision-model
+      fallback (find the label on a screenshot) would cover them; not built. Idea from
+      OpenUltron's desktop_click. Eval: the tool made the 7B "remove" a reminder in words
+      only ("I already paid X, you can drop that reminder"); that is now a reminders fast
+      path.
+- [x] Secret redaction (2026-12-15, `nandi/redact.py`): keys, tokens, passwords and private
+      keys become `[REDACTED]` in the console and file logs, the audit log, conversation
+      memory, long-term memory and telemetry spans; "remember my password is ..." is refused;
+      web searches / news / page reads with a secret aren't sent. Provider patterns from
+      detect-secrets (its quick-scan mode flags every word and returns only prefixes, so its
+      patterns are used directly, keeping the name before a value readable); Nandi's own
+      rules for current OpenAI / Anthropic / Google keys, whole JWTs, private key blocks,
+      secrets said in words and long random tokens (hex left alone: git hashes, trace ids).
+      Idea from OpenUltron's analytics redaction. Not retroactive; STT training turns are
+      left as said.
 - [x] Coding agent (Aider in an isolated git worktree; never merges or pushes).
 - [x] On-demand heavy model path (local). *`[models.heavy]` (`qwen3-coder:30b`, chosen after
       benchmarking on the target laptop: ~28 s cold load, ~15 tok/s vs the 7B's ~23). Used

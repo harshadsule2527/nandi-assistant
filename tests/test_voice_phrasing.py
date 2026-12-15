@@ -57,6 +57,17 @@ def test_note_pad_is_not_a_memory():
     assert tool.match("remember my car is red")["fact"] == "my car is red"
 
 
+def test_future_reference_and_keep_in_mind_are_memories():
+    tool = RememberTool(ltm=None)
+    assert tool.match("for future reference, I'm vegetarian")["fact"] == "I'm vegetarian"
+    assert tool.match("Just for future reference: my flat number is 402.")["fact"] == "my flat number is 402"
+    assert tool.match("I'm vegetarian, for future reference")["fact"] == "I'm vegetarian"
+    assert tool.match("my favourite colour is green, keep that in mind for later")["fact"] == \
+        "my favourite colour is green"
+    assert tool.match("keep that in mind") is None
+    assert tool.match("for future reference") is None
+
+
 def test_set_reminder_without_article():
     from nandi.tools.reminders import _CREATE_RE
 

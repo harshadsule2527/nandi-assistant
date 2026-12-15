@@ -49,12 +49,15 @@ class AuditLog:
                status: str, ok: bool | None = None, message: str = "") -> None:
         log.info("audit", extra={"session": session, "tool": tool, "action": action,
                                  "status": status, "ok": ok})
+        from .redact import redact, redact_value
         with self._lock, self._conn:
             self._conn.execute(
                 "INSERT INTO audit_log (ts, session, tool, action, args, status, ok, message) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (time.time(), session, tool, action, json.dumps(args, default=str), status,
-                 None if ok is None else int(ok), message[:2000]),
+                # Secrets in what you asked for or what a tool returned (a command's output, a
+                # document's text) are kept out of the log (nandi.redact).
+                (time.time(), session, tool, action, json.dumps(redact_value(args), default=str),
+                 status, None if ok is None else int(ok), redact(message[:2000])),
             )
 
     def recent(self, limit: int = 50) -> list[sqlite3.Row]:
