@@ -316,7 +316,7 @@ def test_trial_stops_when_the_owner_starts_talking(tmp_path):
     c.id = 5
     shell = FakeShell(lambda *a: {"tools.pass_pct": 95.0})
     trial = _runner(tmp_path, cfg, shell, _code_root(tmp_path), keep_going=lambda: False).run(c)
-    assert trial.decision == "wait" and "talking" in trial.reason
+    assert trial.decision == "wait" and "talking" in trial.reason and trial.stopped
     assert sum("bench" in cmd for cmd in shell.calls) == 1
 
 
@@ -631,7 +631,7 @@ def test_a_step_stopped_part_way_is_tried_again_not_judged(tmp_path):
         return (STOPPED_RC, "[stopped]") if "pytest" in cmd else inner(cmd, cwd, env, timeout)
 
     trial = _runner(tmp_path, cfg, shell, _code_root(tmp_path)).run(_pkg())
-    assert trial.decision == "wait" and "tried again later" in trial.reason
+    assert trial.decision == "wait" and "tried again later" in trial.reason and trial.stopped
     assert not (Path(trial.workdir) / "venv").exists()
 
 
@@ -705,3 +705,42 @@ def test_quiet_moment_runs_keep_their_gap_and_never_count_as_the_daily_run(tmp_p
     later = time.time() + 2 * 3600
     assert run_scheduled(cfg, telemetry=Idle(), mode=MISTAKES, now=later) is not None
     assert ran == [DAILY, MISTAKES]
+
+
+def test_a_run_you_stopped_by_talking_does_not_use_up_the_day(tmp_path, monkeypatch):
+    """Talking to Nandi during the daily trial used to count as that day's run, so on days you
+    used Nandi nothing finished. Now the next quiet moment runs again, with the next candidate."""
+    from nandi.improve import candidates, cycle
+    from nandi.improve.cycle import DAILY, STOPPED, run_scheduled
+
+    cfg = _config(tmp_path, max_trials_per_run=3, discover_local_models=False, daily_at="00:00")
+    monkeypatch.setattr(candidates, "from_research", lambda config: [])
+    monkeypatch.setattr(cases_mod, "mine", lambda config, store: 0)
+    monkeypatch.setattr(candidates, "from_explore", lambda config: [
+        setting_candidate(config, "memory.ltm.top_k", v, "explore") for v in (3, 5)])
+
+    class _Stopping:
+        def run(self, c):
+            t = Trial(c.id, "wait", "stopped part-way (you started talking to Nandi)")
+            t.stopped = True
+            return t
+
+    store = ImproveStore(tmp_path / "improve.db")
+    stopped = Cycle(cfg, store, trial_factory=lambda: _Stopping()).run()
+    assert stopped.stopped and len(stopped.tried) == 1       # no second trial while you talk
+    assert store.last_run(DAILY) is None
+    assert store.last_run(None)["kind"] == DAILY + STOPPED
+    first = stopped.tried[0][0]
+    assert store.candidate(first.id).status == "waiting"
+    store.close()
+
+    class Idle:
+        def operation_stats(self, *a, **k):
+            return []
+
+    # The next quiet moment the same day runs again: the stopped one waits, the next is tried.
+    monkeypatch.setattr(cycle.Cycle, "_trial_runner", lambda self: _Trials([PROPOSE])())
+    report = run_scheduled(cfg, telemetry=Idle(), mode=DAILY)
+    assert report is not None and not report.stopped
+    assert [c.id for c, _ in report.tried] != [first.id] and len(report.tried) == 1
+    assert run_scheduled(cfg, telemetry=Idle(), mode=DAILY) is None   # now the day is done

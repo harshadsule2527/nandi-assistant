@@ -404,7 +404,30 @@ def _owner_follow_ups(config) -> bool:
     return mode != "anyone"
 
 
-async def _run(config, announcer: VoiceAnnouncer | None = None) -> None:
+def _turn_keeper(config, wake, verifier, force: bool = False):
+    """Keeps your turns for ``nandi stt review`` when ``[stt] keep_turns`` (or ``force``,
+    ``nandi voice --keep-turns``) is on; else None. Kept: turns Nandi takes as you talking to
+    it (see ``stt/turns.py``): with a voice profile, yours while it's awake or your voice is
+    waking it; without one, any while it's awake (or always, with no wake gate)."""
+    from .stt.turns import TurnKeeper, conversations_dir, keep_turns_on
+    from .voice.asr import ASRConfig
+    from .voice.speaker import OWNER
+
+    if not (force or keep_turns_on(config)):
+        return None
+
+    def wanted(user_id: str) -> bool:
+        mine = user_id == OWNER
+        if verifier is not None and not mine:
+            return False
+        return wake is None or wake.addressed(mine)
+
+    root = conversations_dir(config)
+    print(f"[keeping your turns in {root} for review: nandi stt review]", flush=True)
+    return TurnKeeper(root, model=ASRConfig.from_config(config).model, wanted=wanted)
+
+
+async def _run(config, announcer: VoiceAnnouncer | None = None, keep_turns: bool = False) -> None:
     from pipecat.audio.vad.silero import SileroVADAnalyzer
     from pipecat.pipeline.pipeline import Pipeline
     from pipecat.pipeline.worker import PipelineParams, PipelineWorker, ProcessorUnusablePolicy
@@ -449,7 +472,8 @@ async def _run(config, announcer: VoiceAnnouncer | None = None) -> None:
     owner = (OwnerCheck(verifier, voice_threshold, wanted=lambda: wake.needs_voice_check,
                         only_owner=lambda: wake.only_owner)
              if verifier is not None else None)
-    stt = build_stt(config, owner=owner, app_names=_app_names(orchestrator))
+    stt = build_stt(config, owner=owner, app_names=_app_names(orchestrator),
+                    keeper=_turn_keeper(config, wake, verifier, keep_turns))
 
     # Text-to-speech: [voice.tts] engine (Pocket TTS by default; see voice/tts_pipecat.py).
     from .voice.tts_pipecat import build_tts
@@ -542,13 +566,15 @@ async def _run(config, announcer: VoiceAnnouncer | None = None) -> None:
     await _run_workers(worker, announcer)
 
 
-def run_pipecat_voice(config=None, announcer: VoiceAnnouncer | None = None) -> None:
+def run_pipecat_voice(config=None, announcer: VoiceAnnouncer | None = None,
+                      keep_turns: bool = False) -> None:
     """Entry point: run the Pipecat voice pipeline (blocking).
 
-    ``announcer`` lets other threads speak through the pipeline (reminders).
+    ``announcer`` lets other threads speak through the pipeline (reminders). ``keep_turns``
+    keeps your turns for review this run, whatever ``[stt] keep_turns`` says.
     """
     config = config or load_config()
     try:
-        asyncio.run(_run(config, announcer))
+        asyncio.run(_run(config, announcer, keep_turns))
     except KeyboardInterrupt:
         print("\nNandi (Pipecat) stopped.")

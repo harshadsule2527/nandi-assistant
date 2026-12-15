@@ -95,4 +95,15 @@ def command(action: str, nandi_args: list[str]) -> int:
         print("Autostart is off. Turn it on with: python -m nandi autostart on")
     else:
         print(f"Autostart is on: {found[1]}\n  Shortcut: {found[0]}")
+        if not runs_nandi_start(found[1]):
+            print("  This shortcut runs Nandi without `nandi start`, so it isn't restarted if it "
+                  "crashes\n  and adopted improvements don't switch over. Fix it with: "
+                  "python -m nandi autostart on")
     return 0
+
+
+def runs_nandi_start(shortcut_command: str) -> bool:
+    """Whether a shortcut's command (``status()``) is ``nandi start``. Shortcuts made before
+    autostart ran ``nandi start`` ran ``nandi voice`` unsupervised."""
+    words = shortcut_command.split()
+    return any(words[i:i + 3] == ["-m", "nandi", "start"] for i in range(len(words)))

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import urllib.error
 import urllib.request
 from typing import Iterator
@@ -98,6 +99,25 @@ class OllamaBackend(ModelBackend):
         except Exception as exc:  # noqa: BLE001
             log.debug("could not list loaded Ollama models: %s", exc)
             return set()
+
+    def unload_all(self, wait_secs: float = 15.0, sleep=time.sleep) -> list[str]:
+        """Unload every model Ollama holds in memory (``keep_alive: 0``, Ollama's documented
+        way), freeing the GPU for something else, such as ``nandi stt train``. Waits until
+        /api/ps is empty; returns the names that were loaded. Raises if any won't go."""
+        loaded = [m.get("name") or m.get("model") for m in self._get_json("/api/ps").get("models", [])]
+        for name in filter(None, loaded):
+            body = json.dumps({"model": name, "keep_alive": 0}).encode("utf-8")
+            req = urllib.request.Request(f"{self.host}/api/generate", data=body, method="POST",
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                resp.read()
+        deadline = time.monotonic() + wait_secs
+        while self._get_json("/api/ps").get("models"):
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"Ollama still holds {', '.join(self.loaded_models())} after "
+                                   f"{wait_secs:.0f} s")
+            sleep(0.5)
+        return [n for n in loaded if n]
 
     def _payload(self, messages: list[dict], opts: dict) -> dict:
         model = opts.get("model", self.model)

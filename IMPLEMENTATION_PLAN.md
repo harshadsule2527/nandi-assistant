@@ -1,11 +1,11 @@
 # Nandi — Voice-First Personal AI Assistant
 
 > A Jarvis-style, voice-first personal assistant with an orchestrator + specialist-agent
-> architecture. Local-first by design, with an opt-in cloud seam for heavy reasoning.
+> architecture. Local-first by design: every model runs on this machine, none cloud or paid.
 
-Status: **Phases 1–4 and 6 built (Phase 2's opt-in cloud model still a stub; Phase 6's online
-model discovery to do); Phase 5 deferred**
-Last updated: 2026-12-04
+Status: **Phases 1–4 and 6 built (open items are unticked below; Phase 6's online model
+discovery to do); Phase 5 deferred**
+Last updated: 2026-12-14
 
 ---
 
@@ -18,7 +18,8 @@ primary interface**.
 **Principles (these override feature ambitions when they conflict):**
 
 1. **Local-first.** By default nothing leaves the machine. Voice, reasoning, and memory all
-   run locally. The one exception is an explicit, opt-in cloud route (see §4.2).
+   run locally, with no cloud or paid models (see §4.2). Internet access and the research
+   agent go online only when you turn them on.
 2. **Lean before clever.** Start with one router + a few tools. Promote a tool to a full
    "agent" only when it genuinely needs multi-step reasoning. Over-agenting is the main
    failure mode of projects like this.
@@ -40,16 +41,16 @@ primary interface**.
 |-----------------|-----------------------------------------------------------------|
 | GPU VRAM        | **6 GB dedicated** (ignore the 21.9 GB "shared" figure — slow)  |
 | Control scope   | Full PC: apps, files, commands (scoped + gated)                 |
-| Privacy model   | **Local-only by default**, opt-in cloud seam for heavy tasks    |
+| Privacy model   | **Local only**: no cloud or paid models                         |
 | Deployment      | Desktop now; designed to move to a home server later            |
-| Local model cfg | **Lean local + cloud-for-heavy**                                |
+| Local model cfg | **Lean resident model + bigger local model on demand**          |
 
 **What 6 GB means in practice:**
 - A **7B model at 4-bit** (~4.5 GB) is the resident local brain. Fast, good for voice chat,
   routing, tool use, light coding.
 - **STT and TTS run on CPU** to leave the GPU free for the LLM.
-- Heavy multi-file reasoning/coding is **not fast locally** at this VRAM — it routes to the
-  opt-in cloud model when (and only when) the user allows it.
+- Heavy multi-file reasoning/coding is **not fast locally** at this VRAM — it uses the bigger
+  local model, only when asked.
 
 ---
 
@@ -58,7 +59,7 @@ primary interface**.
 ```
 ┌──────────────────────────────────────────────────────────────┐
 │  VOICE I/O CLIENT  (thin; can later run on other devices)      │
-│  Wake word → Streaming STT → [service] → Streaming TTS         │
+│  STT → wake phrase / your voice → [service] → Streaming TTS    │
 │  + barge-in (interrupt) + text-chat fallback                   │
 └───────────────┬────────────────────────────────────────────────┘
                 │ (local socket / HTTP to the service)
@@ -67,7 +68,7 @@ primary interface**.
 │                                                                  │
 │  ┌────────────────────────────────────────────────────────┐    │
 │  │ ORCHESTRATOR (router)                                    │    │
-│  │  • intent classify → pick model (local vs opt-in cloud)  │    │
+│  │  • pick model (everyday or heavy, both local)            │    │
 │  │  • route to a tool or a specialist agent                 │    │
 │  │  • hold conversation state                               │    │
 │  │  • enforce permissions + confirmation gates              │    │
@@ -78,8 +79,8 @@ primary interface**.
 │  │     │   │agent  │   │agent   │  │agent         │              │
 │  └─────┘   └───────┘   └────────┘  └──────────────┘              │
 │                                                                  │
-│  MODEL LAYER (pluggable): local-7B (resident) │ local-14B (opt,  │
-│                 on-demand) │ cloud (opt-in, off by default)      │
+│  MODEL LAYER (pluggable): local 7B (resident) │ local 30B        │
+│                 coder model (on demand); offline mock fallback   │
 │  MEMORY: vector store + structured store                         │
 │  OBSERVABILITY: structured logs / metrics / traces               │
 │  SCHEDULER: drives self-healing + research checks                │
@@ -101,20 +102,21 @@ primary interface**.
 ## 4. Component decisions (concrete stack)
 
 ### 4.1 Voice I/O
-| Stage      | Choice                          | Runs on | Notes                                  |
-|------------|---------------------------------|---------|----------------------------------------|
-| Wake word  | openWakeWord (or Porcupine)     | CPU     | "Hey Nandi". Low CPU.                     |
-| STT        | faster-whisper (`base`/`small`) | **CPU** | int8; keeps GPU free for the LLM.       |
-| TTS        | Piper                           | **CPU** | Fast, offline, good quality.            |
-| Barge-in   | Custom VAD + playback interrupt | CPU     | User can cut Nandi off mid-sentence.      |
+| Stage      | Choice                                        | Runs on | Notes |
+|------------|-----------------------------------------------|---------|-------|
+| Wake       | "Hey Nandi" matched in the transcript; or the owner's voice (CAM++) | CPU | No wake-word model yet. |
+| STT        | Parakeet TDT 0.6B v2 (sherpa-onnx)            | **CPU** | Hotword "Nandi"; faster-whisper optional. |
+| TTS        | Pocket TTS                                    | **CPU** | Kokoro or Piper optional. |
+| Turn-taking | Silero VAD + Smart Turn (Pipecat)            | CPU     | Waits out mid-sentence pauses. |
+| Barge-in   | WebRTC echo cancellation                      | CPU     | User can cut Nandi off mid-sentence. |
 
 Target: **< 800 ms to first spoken word**, via streaming at every stage.
 
 ### 4.2 Model layer (pluggable backend)
 - **Resident local:** Qwen2.5-7B-Instruct (Q4_K_M) via **Ollama** or `llama.cpp`. Handles
   routing, chat, tool use, light coding.
-- **On-demand local (optional):** a 14B with CPU offload — only if the user later wants fully
-  offline heavy tasks and accepts slowness. Off by default.
+- **On-demand local:** `qwen3-coder:30b` with CPU offload, for "think hard" turns, diagnosis
+  and coding. Slow, so used only when asked.
 - **No cloud models:** Nandi runs only local models; no cloud or paid model path, not even
   opt-in (decided 2026-12-10; the unbuilt cloud stub was removed).
 
@@ -128,7 +130,8 @@ Target: **< 800 ms to first spoken word**, via streaming at every stage.
   explicit confirmation and is logged.
 
 ### 4.5 Memory
-- **Vector store:** Chroma or Qdrant (local) for semantic long-term memory.
+- **Vector store:** fastembed embeddings searched with `sqlite-vec` inside SQLite, for
+  semantic long-term memory.
 - **Structured store:** SQLite for facts, preferences, permissions, action log.
 
 ### 4.6 Observability
@@ -192,30 +195,10 @@ Architecture — the LLM is the decision-maker, but it is **caged** by a determi
 
 ---
 
-## 6. Suggested repository layout
+## 6. Repository layout
 
-```
-Nandi_Assistant/
-├─ IMPLEMENTATION_PLAN.md        # this file
-├─ README.md
-├─ pyproject.toml / requirements.txt
-├─ config/
-│  ├─ nandi.toml                   # models, permissions, schedules, paths
-│  └─ permissions.toml           # allow-listed dirs/apps/commands
-├─ nandi/
-│  ├─ core/                      # service entrypoint, state, config
-│  ├─ orchestrator/              # router, intent, permission gate
-│  ├─ models/                    # ModelBackend interface + local/cloud impls
-│  ├─ voice/                     # wake word, STT, TTS, barge-in
-│  ├─ memory/                    # vector + structured stores
-│  ├─ tools/                     # file/app/calendar/command tools
-│  ├─ agents/                    # coding, research, system-ops agents
-│  ├─ observability/             # logging, metrics, traces
-│  └─ scheduler/                 # cron-like jobs
-├─ clients/
-│  └─ desktop/                   # thin voice/chat client
-└─ tests/
-```
+See [Layout](README.md#layout) in the README. The code graph (`graphify update .`, see
+[Code graph](README.md#code-graph)) shows how the modules connect.
 
 ---
 
@@ -225,7 +208,8 @@ Nandi_Assistant/
 - [x] Project scaffold, config, logging.
 - [x] Core service + thin client split (local HTTP, token-protected).
 - [x] Voice loop: Whisper (CPU) → local model (Ollama) → Piper (CPU), on **Pipecat**
-      (replaced the hand-rolled loop; Silero VAD for turn-taking).
+      (replaced the hand-rolled loop; Silero VAD for turn-taking). Now Parakeet and Pocket
+      TTS (§4.1).
 - [ ] Streaming + barge-in for low latency. *Streaming is in. Barge-in on speakers via
       WebRTC echo cancellation (livekit's prebuilt module), replacing the half-duplex mute
       (kept as fallback); an interrupted answer stops the model. First version ran the
@@ -237,7 +221,9 @@ Nandi_Assistant/
       no errors). Still to do: `nandi echo-check` (after `--no-aec` shows the mic hears the
       speakers) and a live session on speakers, then tick.*
 - [ ] Wake word. *Works by matching "hey nandi" in the transcript; a trained wake-word model
-      (so Whisper doesn't run on all speech) is still to do.*
+      (so speech recognition doesn't run on all speech) is still to do. Confirmed live
+      2026-12-14 in the owner's voice, after the rename to Nandi: "Hey Nandi" was transcribed
+      correctly and woke it.*
 - [ ] Wake on the owner's voice, in any words ("are you there", "suno", "kidhar ho").
       *Built: speaker recognition (CAM++ via sherpa-onnx, `nandi/voice/speaker.py`), one-time
       `nandi voice-enroll`, checked against each segment while asleep
@@ -245,9 +231,13 @@ Nandi_Assistant/
       until a wake phrase. Verified end to end with synthetic voices through the real
       pipeline: the enrolled voice scored 0.74 and woke Nandi, another voice scored 0.32 and was
       ignored. Still to do: enroll the real voice, check `voice-enroll --check` scores
-      (own voice vs. TV or another person), a live session, then tick.*
+      (own voice vs. TV or another person), a live session, then tick. Live session
+      2026-12-14 (voice enrolled): speech apparently not meant for Nandi scored 0.69-0.82 as
+      the owner and woke it several times, while the owner's "Hey Nandi" scored 0.61, so one
+      threshold can't separate them. The owner turned voice wake off (`voice_wake = "off"` in
+      `config/nandi.local.toml`). Don't tick until the scores separate.*
 - [x] Orchestrator with basic intent routing (phrase patterns, then model function calling).
-- [x] `ModelBackend` interface (local impl now; cloud stub).
+- [x] `ModelBackend` interface (local implementations only).
 - [x] Memory: SQLite conversation history + semantic long-term memory
       (**fastembed + sqlite-vec** instead of Chroma: no server, no VRAM).
 - [x] Safe tools: reminders (natural dates, recurring, snooze), file lookup, calendar read,
@@ -365,7 +355,10 @@ autonomy level the owner chose. Order: after Phase 2's cloud item, before the §
       Setting: Nandi's own venv with a config overlay (`NANDI_CONFIG_EXTRA`); the owner's files are
       never touched. Code: a copy of the tree as it is (uncommitted changes included), patched
       with the coding agent's branch diff. Trials write no telemetry (it would skew probation),
-      log every command to `trial.log`, and stop when the owner starts talking. Live check
+      log every command to `trial.log`, and stop when the owner starts talking; a run stopped
+      that way is recorded as `daily-stopped` and doesn't count as the day's run, so the next
+      quiet moment runs again (fixed 2026-12-15: an interrupted trial had used up the day, and
+      only one trial finished between 12-03 and 12-15). Live check
       2026-12-03: dateparser 1.5.0 -> 1.5.1 tried end to end in 340 s (venv, tests, two
       benchmarks): adopt; qwen2.5:3b as the everyday model in 181 s: first words 1384 -> 850 ms
       but tools no better, so proposed, not adopted. A real switchover and undo on a throwaway
@@ -411,8 +404,9 @@ autonomy level the owner chose. Order: after Phase 2's cloud item, before the §
       Nandi running), probation (regression undone, good change kept), corrections to cases, the
       cycle and its back-off, the supervised restart.*
 - [x] **One start for everything.** *`nandi start` runs supervised Pipecat voice (`--no-voice`:
-      the service) and `nandi autostart on` puts it in the Windows Startup folder
-      (`nandi/health/autostart.py`, no admin rights). Chat starts the same background features
+      the service) and `nandi autostart on` puts `nandi start` in the Windows Startup folder
+      (`nandi/health/autostart.py`, no admin rights; until 2026-12-15 the shortcut ran
+      `nandi voice` unsupervised, and `autostart status` now flags such a shortcut). Chat starts the same background features
       as voice. Several Nandi processes can run at once; one owns the shared jobs (health,
       diagnosis, research, self-improvement, probation) through `data/run/background.lock`
       and another takes over when it exits (`nandi/health/owner.py`); a second voice or
@@ -435,7 +429,7 @@ autonomy level the owner chose. Order: after Phase 2's cloud item, before the §
 ## 8. Honest risks & limits
 
 - **6 GB VRAM caps local intelligence.** Daily tasks and light coding are great locally; hard
-  multi-file reasoning needs the opt-in cloud route or a GPU upgrade.
+  multi-file reasoning is slow on the heavy model, and only a GPU upgrade changes that.
 - **Latency vs quality trade-off** in voice — streaming everywhere is essential.
 - **Full PC control is a real attack surface** — the security model in §5 is non-negotiable.
 - **"Self-learning" is the most over-hyped feature.** Nandi adopts only what it can prove by
@@ -452,8 +446,7 @@ autonomy level the owner chose. Order: after Phase 2's cloud item, before the §
 ---
 
 ## 9. Open items to revisit later (not blocking Phase 1)
-- Exact wake-word engine (openWakeWord vs Porcupine licensing).
-- Which cloud model for the opt-in heavy path.
+- Whether to train a wake-word model (openWakeWord), so recognition needn't run on all speech.
 - ~~Research agent's online policy (Phase 4).~~ Decided: see Phase 4.
 - GPU upgrade decision for stronger local coding.
 - Crypto exchange choice for the trading agent (Binance vs Coinbase vs Kraken) + which has the
@@ -468,7 +461,8 @@ autonomy level the owner chose. Order: after Phase 2's cloud item, before the §
 Decided 2026-12-03: finish every phase first, then come back to these.
 
 - [ ] **Fully multilingual voice: understand and speak any language** (the goal is any
-      language, not only Hindi). Whisper `base.en` is English-only. In the 2026-12-03 session,
+      language, not only Hindi). The recogniser (Parakeet now, Whisper `base.en` then) is
+      English-only. In the 2026-12-03 session,
       Hindi came out as made-up English ("How do you feel about your children's children?"),
       so Nandi answered nonsense. Needs a multilingual Whisper with language detection, replies
       in the language spoken, a TTS voice for each language (Piper has many, e.g. `hi_IN`), and
@@ -509,3 +503,5 @@ Decided 2026-12-03: finish every phase first, then come back to these.
       a reply not yet spoken to the request before it, and save only what was said.
 - [ ] Still to verify on the laptop speakers: `nandi echo-check` (barge-in, Phase 1), and the
       voice-wake scores against the TV or another person (`nandi voice-enroll --check`).
+- [ ] **Voice wake is triggered by other talk** (2026-12-14, see Phase 1). Off for now. Needs
+      a better enrolment or a second signal before turning it back on.

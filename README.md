@@ -43,9 +43,10 @@ with any Python 3.11+. `--help` after any command lists its options.
 | `.venv\Scripts\python -m nandi start` | **Start Nandi.** Voice, with self-healing, research, self-improvement and reminders in the background, restarted if it crashes. |
 | `.venv\Scripts\python -m nandi start --no-voice` | The same without the microphone (the local service; type to it with `nandi chat --remote http://127.0.0.1:8765`). |
 | `.venv\Scripts\python -m nandi autostart on` | Start Nandi (`nandi start`) when you log in to Windows, in a minimized window (`--no-voice` to leave the mic off). |
-| `.venv\Scripts\python -m nandi autostart off` / `status` | Stop starting at login / see whether it does. |
+| `.venv\Scripts\python -m nandi autostart off` / `status` | Stop starting at login / see whether it does (`status` warns about an older shortcut that skips `nandi start`; `autostart on` again fixes it). |
 | `.venv\Scripts\python -m nandi chat` | Type to Nandi instead, with the same background features. In chat: `/help`, `/clear` (forget this conversation), `/exit`. |
 | `.venv\Scripts\python -m nandi voice --engine pipecat` | Voice on its own, not restarted if it crashes (`nandi start` is the usual way). |
+| `.venv\Scripts\python -m nandi voice --engine pipecat --keep-turns` | The same, keeping your turns this run for `nandi stt review` (always: `[stt] keep_turns = true`). |
 | `.venv\Scripts\python -m nandi supervise voice --engine pipecat` | What `nandi start` runs: any Nandi command, restarted if it crashes. |
 | `.venv\Scripts\python -m nandi notifier` | Fire reminders on time (toast and beep) when nothing else of Nandi's runs; voice, chat and `serve` already do it. `--speak` also says them aloud. |
 
@@ -107,7 +108,10 @@ or "take your time" to use the bigger model.
 | `.venv\Scripts\python -m nandi bench compare a.json b.json` | What got better or worse between two runs. |
 | `.venv\Scripts\python -m nandi stt record` | Record a session of your speech test set: 50 prompts read aloud, about 12 minutes (`--count N` for fewer). Four sessions make the set. |
 | `.venv\Scripts\python -m nandi stt record --train` | Record a training session, hands-free: 100 prompts, about ten minutes. Never scored by `nandi bench`. |
-| `.venv\Scripts\python -m nandi stt status` | How far your speech test and training sets have come: prompts recorded, by kind and by place, and minutes of training speech. |
+| `.venv\Scripts\python -m nandi stt record --wake` | Record "Hey Nandi" on its own, said many ways (quickly, quietly, from across the room...), hands-free: 36 takes, about 3 minutes. Teaches the recogniser the name as you say it; `nandi bench` scores how often it would wake Nandi. |
+| `.venv\Scripts\python -m nandi stt status` | How far your speech test and training sets have come: prompts recorded, by kind and by place, your "Hey Nandi" takes, your kept conversation turns (how often Nandi heard you wrong, the words it misses most), and minutes of training speech. |
+| `.venv\Scripts\python -m nandi stt review` | Check the turns Nandi kept from your conversations (`[stt] keep_turns`): each plays, then shows what Nandi heard. Enter if right, type what you said if not, `n` to delete one that wasn't you. Reviewed turns join the test set (a quarter) and training (the rest). |
+| `.venv\Scripts\python -m nandi stt train` | Tune speech recognition to your voice (needs about 20 minutes of training speech, with Nandi stopped). It trains in WSL, scores the result on your test set, and hands it to self-improvement only if it's clearly better. `--dry-run [--from DIR]` tests the pipeline without changing anything; `--epochs N`, `--batch N`, `--no-trial`. |
 
 **Tools, models and development**
 
@@ -189,47 +193,30 @@ next request is a normal one. A request that finds Ollama gone is answered by th
 instead of failing. `start_if_down = false` leaves starting Ollama to you (a remote Ollama is
 never started).
 
-## Voice (Phase 1b)
+## Voice
 
-Nandi's primary interface. The loop is **wake word → speech-to-text → orchestrator →
-text-to-speech**, and it always runs: anything not yet installed falls back to a console
-("sim") stage so you can exercise the flow with no microphone or models.
+Nandi's primary interface, built on [Pipecat](https://github.com/pipecat-ai/pipecat)
+(`nandi start`, or `nandi voice --engine pipecat`): your speech → speech recognition → wake
+check → orchestrator → Nandi's voice, all on this machine. It needs the `pipecat` extra
+(included in `.[all]`); the models download on first use.
 
-```bash
-# Console mode — works right now, no installs, no mic:
-python -m nandi voice --sim
+- **Waking:** say "Hey Nandi" ("Hi Nandi", "Okay Nandi", "Hello Nandi" or just "Nandi" work
+  too; the list is `[voice] wake_phrases`). The phrase is matched in the transcript, so there
+  is no separate wake-word model. Once you have enrolled, your voice alone can wake it as well
+  (see [Waking Nandi with your voice](#waking-nandi-with-your-voice)).
+- **Engines:** NVIDIA's **Parakeet** through sherpa-onnx for recognition (see
+  [Speech recognition](#speech-recognition)) and Kyutai's **Pocket TTS** for Nandi's voice
+  (see [Nandi's voice](#nandis-voice)). Both run on the CPU to keep the GPU free for the LLM.
 
-# Check which real engines are ready:
-python -m nandi voice --check
+**The old voice loop.** `nandi voice` without `--engine pipecat` runs the original loop, kept
+as a fallback. It wakes with openWakeWord on "hey jarvis" (`[voice] wake_word`; there is no
+trained "hey nandi" model), speaks with Piper (`[voice.tts] voice_path`), and replaces any
+stage that isn't installed with a console one. It needs `uv pip install -e ".[voice]"`.
 
-# Full voice (after installing the stack + models below):
-python -m nandi voice
+```powershell
+.venv\Scripts\python -m nandi voice --sim      # console mode: no mic, no models
+.venv\Scripts\python -m nandi voice --check    # which engines are ready
 ```
-
-**To enable real voice:**
-
-```bash
-# 1. Install the audio/ML stack (all have Python 3.14 Windows wheels):
-pip install -e ".[voice]"
-
-# 2. Wake word + STT models download automatically on first run.
-#    TTS needs a Piper voice — download a .onnx (+ .onnx.json) from
-#    https://github.com/rhasspy/piper/releases and set its path in config:
-#       [voice.tts] voice_path = "C:/path/to/en_US-amy-medium.onnx"
-```
-
-Engines (all local/offline): **openWakeWord** (wake word), a speech recogniser (NVIDIA's
-**Parakeet** through sherpa-onnx by default, or **faster-whisper**; see
-[Speech recognition](#speech-recognition)), and a voice (Kyutai's **Pocket TTS** by default
-with the Pipecat engine, or **Kokoro** or **Piper**; see [Nandi's voice](#nandis-voice)). Both run
-on the CPU to keep the GPU free for the LLM. The legacy loop speaks with Piper.
-
-**Honest notes:**
-- The default wake phrase is **"hey_jarvis"** (a pretrained openWakeWord model). A custom
-  **"hey nandi"** phrase needs a small trained model — a later task.
-- STT and TTS run on **CPU** by design (6 GB VRAM is reserved for the model).
-- Real mic/model behaviour (and exact Piper API across versions) is finalized on *your*
-  machine the first time you run `python -m nandi voice` — the sim path is what's verified here.
 
 ### Speech recognition
 
@@ -239,7 +226,7 @@ scored against what was actually said:
 
 | engine | model | words wrong | wait after you stop |
 |---|---|---|---|
-| `sherpa-offline` (default) | Parakeet TDT 0.6B v2, with `hotwords = "Nandi"` | 1.7% | ~0.6 s |
+| `sherpa-offline` (default) | Parakeet TDT 0.6B v2, with "Nandi" as a hotword | 1.7% | ~0.6 s |
 | `sherpa-streaming` | Nemotron speech streaming 0.6B (560 ms) | 5.6% | ~0.16 s |
 | `whisper` | base.en (the old default) | 11.1% | ~0.85 s |
 | `whisper` | large-v3-turbo | 1.1% | ~10.8 s |
@@ -255,7 +242,13 @@ scored against what was actually said:
 - **Hotwords**: `hotwords = "Nandi"` makes the recogniser listen harder for Nandi's name, which
   the wake phrases depend on. On synthetic voices Parakeet heard "Nandi" in 27 of 63 samples
   without it (usually writing "Nandy") and 60 of 63 with it, and never added it to
-  look-alikes such as "Andy". Add other names it
+  look-alikes such as "Andy". The default also lists the whole wake phrases ("Hey Nandi",
+  "Hi Nandi", "Okay Nandi", "Hello Nandi"): said on its own, "Hey" or "Hi" runs into the
+  name and Parakeet writes one blurred word ("Henandy", "I'm indeed"). On 36 real "Hey Nandi"
+  takes (one session, close to the mic) that raised the takes that would wake Nandi from 6 to
+  10 of the 25 it was chosen on, and from 4 to 6 of the 11 held out, with words wrong on
+  everyday clips unchanged. "Okay Nandi" was heard best (5 of 6); "Hi Nandi" is still mostly
+  missed, which tuning (`nandi stt train`) is for. Add other names it
   mishears, comma separated; `hotwords_score` (default 1.5) sets how hard (too high inserts
   them where they weren't said).
 - **App names**: `hotwords_apps = true` (the default) also listens harder for the name of
@@ -265,6 +258,13 @@ scored against what was actually said:
   it opened 131 right, against 128 with only the name as a hotword, with your recorded clips unchanged
   (1.7%). Names unlike any English word (Ollama, PyCharm) still slip; give those a nickname
   in `[apps.allow]` in `config/permissions.toml`.
+- **Short speech heard as nothing**: on a short phrase said alone ("Hey Nandi", "yes"),
+  Parakeet can decide it heard nothing and return an empty turn, so the wake phrase never
+  arrives. `blank_penalty = 1.0` (sherpa only, 0 = off) makes "nothing" less likely. On six
+  "Hey Nandi"s said to the mic (2026-12-15) it cut the empty turns from 5 to 2, with words
+  wrong on the 70 recorded clips unchanged (14.1% → 13.9%). Higher values started inventing
+  words. It is not a complete cure: said fast, "Hey Nandi" can still come out as "Hennandy"
+  or "Hen and the", which no wake phrase matches.
 - **Hindi and Hinglish**: these English models write Hindi words as the nearest English.
   NVIDIA's multilingual Nemotron 3.5 streaming model (`language = "auto"`) does understand
   Hindi, but in a test it also wrote Indian-accented *English* in Devanagari, which Nandi's
@@ -321,6 +321,26 @@ the test still measures speech it never trained on.
   soon as it shows; finish reading and the next one comes. Keys: `r` read it again, `u`
   undo the last take, `s` skip, `p` pause, `q` stop, `Enter` done. Say nothing for 10 s and
   it pauses. A take that was cut off, distorted or silent is redone, not kept.
+- **Checked as you go**, because noise and other talk spoil training (the first session, on
+  2026-12-11, picked up background noise and a conversation, so it was set aside in
+  `data/stt/rejected/`):
+  - Before a session it listens to the room for 3 s, while you stay quiet. It tells you if
+    it hears talking (the TV, people) or loud noise. Fix it and press `Enter` to check again,
+    or `c` to carry on anyway. Sessions marked "noisy" skip this.
+  - A take doesn't end until there has been about enough speech for its sentence, so a cough
+    or a door can't end it before you've read it.
+  - Each take is run through Nandi's recogniser (greedy decoding, about 0.3 s). If what it
+    heard is nothing like the sentence, or there was far more or less speech than the
+    sentence takes, it shows you what it heard. `Enter` reads it again, `k` keeps it (if you
+    read it right: the recogniser is wrong on exactly the words training is for), `s`
+    skips it. Hinglish is checked by length only, since the recogniser is English-only.
+    What it heard is saved with each take (`heard`, `match`, and `kept_despite` when you
+    kept a flagged take).
+  - Tuned on real takes: 0 of the 50 clean test-set takes were flagged, and 17 of the 100
+    spoilt ones. The test set is never checked this way, because there you're never shown
+    what the recogniser heard.
+- **If someone talks to you, press `p` first.** Speech the check can't catch (a few words
+  of yours to someone else, in the middle of a sentence) still ends up in the take.
 - **Read exactly what it says.** If you fluff a word, press `r`: a training take must match
   its text, or it teaches the wrong thing.
 - **Best first**: the order leans on what session 1 got wrong: calling Nandi, Hinglish and
@@ -331,6 +351,101 @@ the test still measures speech it never trained on.
   good amount. Do sessions in different places, as with the test set.
 - **Saved** under `[stt] train_dir` (`data/stt/train/<session>/`), the same layout as the
   test set. `nandi bench` never reads it. Like all of `data/`, it's kept out of git.
+
+#### "Hey Nandi" on its own (`nandi stt record --wake`)
+
+Said alone, "Hey Nandi" is about 0.7 s of speech, and it's the hardest thing Nandi has to
+hear. On six said to the mic (2026-12-15), Parakeet heard nothing at all in five. With
+`[voice.stt] blank_penalty` it still wrote some as "Hennandy", "Hen and the" or "A N and D",
+which no wake phrase matches, so Nandi stayed asleep. Only tuning the model on your voice
+saying the name can fix that.
+
+- **A session**: 36 takes in about 3 minutes, hands-free like a training session. Each shows
+  a wake phrase ("Hey Nandi", "Hi Nandi", "Okay Nandi", "Hello Nandi", "Nandi") and how to say
+  it: the way you usually do, quickly in passing, quietly, louder as if from across the room,
+  slowly, or as a question. "Hey Nandi" comes twice as often. Say it that way once, then
+  stop. Keys: `r` again, `u` undo, `s` skip, `p` pause, `q` stop.
+- **Do several**: sessions can be recorded again and again, and more takes in more places
+  (close, far, with noise) teach it more. Two or three sessions give about 100 takes.
+- **Where they go**: saved under `[stt] wake_dir` (`data/stt/wake/<session>/`). As with
+  conversation turns, a quarter (by a hash of the name) join the test set and the rest
+  join training. `nandi bench` scores the test ones as the kind "Hey Nandi on its own", and
+  reports `stt.wake_pct`: how many the recogniser heard well enough to wake Nandi (your
+  `[voice] wake_phrases`, matched the way Pipecat matches them).
+- **What it can't do on its own**: they're only about a minute of speech, so they don't get
+  you to the 20 minutes `nandi stt train` needs. They go in alongside the training takes.
+
+#### Your real conversations (`[stt] keep_turns`, `nandi stt review`)
+
+Read prompts are cheap speech with the right text known in advance, but people don't talk
+the way they read. Your real conversations with Nandi show the mistakes that matter: your
+pace, your "uh"s, your words and app names, the mic as you actually use it. They also show
+problems tuning can't fix, such as the start of a turn cut off or Nandi's voice leaking in.
+
+- **Keeping turns**: set `[stt] keep_turns = true` in `config/nandi.toml`, or run
+  `nandi voice --engine pipecat --keep-turns` for one session. Each turn is saved exactly as
+  the recogniser got it (16 kHz, with the second of room before you spoke), with what it
+  heard, in `[stt] conversations_dir` (`data/stt/conversations/<session>/`). Only turns Nandi
+  took as you talking to it are kept. Once you've enrolled your voice, that's your voice while
+  it's awake or waking; not the TV, a guest, or anything after "go to sleep". Without a
+  voice profile, it's every turn while Nandi is awake, so delete a guest's turns in review.
+  Like all of `data/`, they stay on this computer and out of git.
+- **Reviewing** (`nandi stt review`): what Nandi heard is the thing being tested, so it
+  can't be the reference text, and training on it would teach the recogniser its own
+  mistakes. Nothing kept is used until you've checked it. Each turn plays, then shows what
+  Nandi heard. Press Enter if it's right, or type what you actually said. Other keys: `r`
+  plays it again, `n` deletes a turn that wasn't you talking to Nandi, `s` skips it for now,
+  `u` undoes the last one, `q` stops. Listen to the whole turn: a wrong word kept here is a
+  wrong word learned. Expect 2-3 minutes of reviewing per minute of your speech.
+- **Where they go**: a quarter of reviewed turns (by a hash of the name, so always the same
+  ones) join the test set that `nandi bench` and `nandi stt train` score, as "conversations
+  with Nandi". The rest join the training takes and count towards the 20 minutes. No turn is
+  both trained on and scored.
+- **What they tell you**: review and `nandi stt status` show how often Nandi heard your words
+  wrong live, and the words it misses most.
+- **How much**: in a 15-minute conversation, maybe 4-6 minutes are you talking. An hour
+  of conversation gives roughly the 20 minutes training needs.
+
+#### Tuning it to your voice (`nandi stt train`)
+
+Once there are about 20 minutes of training speech, stop Nandi and run
+`nandi stt train`. Expect 10-30 minutes in all. What it does:
+
+1. **Splits your takes**: your training recordings, plus the training sides of your reviewed
+   conversation turns and your "Hey Nandi" takes. About a tenth are held back to pick the best epoch. Each take
+   is placed by a hash of its name, so it stays on the same side as you record more. Your
+   test set is never trained on and never used to pick the epoch. It only judges the
+   result.
+2. **Frees the GPU.** It won't start while Nandi is running, and it asks Ollama to unload
+   its chat model. The model loads again the next time it's needed.
+3. **Trains, in WSL.** `nandi/stt/wsl/train_adapter.py` runs in the Ubuntu set up in
+   Phase 0 (`[stt] wsl_distro`, `wsl_python`). It adds a small adapter to Parakeet
+   (1.6M weights; the model's other 600M stay as they are) and trains only that, with
+   bf16 on the GPU. It scores the held-back takes before training and after every epoch,
+   and keeps the best epoch. Then it converts the model to int8 ONNX, the layout Nandi
+   loads, in `models/asr/nandi-tuned-<when>/`, and checks the conversion against PyTorch.
+4. **Judges.** Your test set goes through the model Nandi uses now and the tuned one,
+   both scored by Nandi's own code (as `nandi bench` does), overall and by kind, plus how
+   many "Hey Nandi" test takes would wake Nandi. Clearly better means fewer words wrong
+   (by more than the benchmark's 2-point noise margin) or waking clearly more often (by more
+   than 10 points), with neither clearly worse. Otherwise the tuned one is deleted.
+5. **Adopts.** If it is clearly better, it goes to self-improvement as a setting
+   (`[voice.stt] model` = the new folder) and is tried at once, the way any change is: the
+   whole benchmark with and without it. Then it's adopted (by `[improve] level`), with a
+   snapshot, a switch while Nandi is stopped, and probation that undoes it if real use gets
+   worse. A rejected model is deleted. With `--no-trial`, or with self-improvement off, it
+   only tells you the setting to change.
+
+Options:
+- `--dry-run` does steps 1-4 on any takes, then deletes the model; Nandi is unchanged.
+  `--from <folder>` picks other takes, for a dry run only. For example,
+  `--from data/stt/rejected` uses the first training session, which was set aside because
+  of noise. It's good for testing the pipeline, never for tuning.
+- `--epochs N` and `--batch N` override `[stt] epochs` (8) and `batch` (4). Use
+  `--batch 2` if the GPU runs out of memory.
+
+Each run is recorded in `[stt] runs_dir` (`data/stt/runs/<when>/`): the takes used and held
+back, the full training log, every epoch's score, and both test-set scores.
 
 ### Nandi's voice
 
@@ -453,6 +568,11 @@ Try it with your own voice, someone else's, or a video playing:
 .venv\Scripts\python -m nandi voice-enroll --check
 ```
 
+**If talk that isn't meant for Nandi keeps waking it** (a TV or other people can score like
+you), set `voice_wake = "off"` under `[voice]` in `config/nandi.local.toml` and restart Nandi.
+Then only a wake phrase wakes it. This also turns off "listens only to you": while awake,
+Nandi answers anyone it hears, so say "go to sleep" when you're done.
+
 Settings in `[voice]`:
 - `voice_wake`: `"auto"` turns it on once you've enrolled; `"off"` disables it.
 - `voice_wake_threshold` (default 0.68): lower it if Nandi misses you, raise it if others wake it.
@@ -518,8 +638,9 @@ headphones or muted speakers both report 0, which proves nothing).
 
 ## Tools (Phase 1)
 
-Nandi routes a request to a tool before falling back to the model. Three safe tools ship now
-(all read-only or write only to Nandi's own data — no confirmation needed):
+Nandi first tries to match a request to a tool by its wording; otherwise the model handles the
+turn and may call tools itself. These only read, or write only to Nandi's own data, so they
+need no confirmation:
 
 | Tool          | Say                                            | Notes                                   |
 |---------------|------------------------------------------------|-----------------------------------------|
@@ -537,8 +658,8 @@ To let file lookup search a folder, edit `config/permissions.toml`:
 allow_read = ["C:/Users/you/Documents"]
 ```
 
-Routing is deterministic (keyword matching) so it works offline and the model can never
-trigger a tool on its own — only what *you* say can.
+A tool the model asks for goes through the same checks, confirmation and audit log as one
+matched from your words.
 
 ## PC control (Phase 2)
 
@@ -670,7 +791,7 @@ Switching embedders is safe: existing facts are re-embedded on the next start.
 
 ## Tool-calling evals
 
-`evals/tool_calls.jsonl` holds 70 things a user might say and the tool Nandi should pick
+`evals/tool_calls.jsonl` holds 81 things a user might say and the tool Nandi should pick
 (or none). The eval asks Nandi what it *would* do and scores it. Nothing is executed: the
 tools see only a throwaway folder and a fixed list of apps.
 
@@ -866,7 +987,9 @@ Once a day (from `[improve] daily_at`, when nobody has talked to Nandi for `idle
 
    It runs the tests, and runs the benchmark before and after the change, back to back. If
    you start talking to Nandi, or Nandi exits, the trial stops within a second (with every
-   process it started) and is tried again later.
+   process it started) and is tried again later. A stopped run doesn't count as the day's
+   run: the next quiet moment runs again (the stopped candidate waits an hour, so the next
+   one in line gets its turn), and `nandi improve` says the last run was stopped.
 3. **Decides:** adopts it, proposes it to you with the numbers, or rejects it. Then it tells
    you.
 
@@ -919,7 +1042,7 @@ Every adoption and undo is in the audit log.
 |---|---|
 | tools | The tool-calling eval, plus your own reviewed cases. Pass rate, and decision time. |
 | reply | Five everyday prompts. Time to first words, and to the full reply. |
-| stt | Your speech test set (`nandi stt record`) through the speech recogniser as configured (`[voice.stt]`). Word error rate (overall, and by kind of speech in the report), and speed. |
+| stt | Your speech test set (`nandi stt record`, plus the test-side shares of your reviewed conversation turns and your "Hey Nandi" takes) through the speech recogniser as configured (`[voice.stt]`). Word error rate (overall, and by kind of speech in the report), speed, and how many of the "Hey Nandi" takes would wake Nandi (`stt.wake_pct`). |
 | wake | Your clips, and other people's in `data/bench/others/`, scored against your voice profile. Your lowest score, and the gap to the highest other voice. |
 | memory | Ten facts and questions through the embedder. How many questions find their fact. |
 
@@ -949,9 +1072,11 @@ the last `keep_trials` trial folders (each with its `trial.log`) in `~/.nandi/tr
 
 ```
 nandi/
+  app.py             # builds the orchestrator the same way for chat, voice and the service
+  voice_pipecat.py   # the Pipecat voice pipeline
   config.py          # loads config/nandi.toml (+ optional nandi.local.toml, + NANDI_CONFIG_EXTRA)
   logging_setup.py   # console + JSON file logs (with trace ids)
-  models/            # ModelBackend interface: ollama | mock; failover between them
+  models/            # ModelBackend interface: ollama | mock; failover, heavy model
   memory/            # short-term (conversation) + long-term (vector) memory + embedders
   orchestrator/      # routing + confirmation flow + context assembly + model call
   tools/             # reminders, files, calendar, memory, app launch, commands, file ops, coding agent,
@@ -965,7 +1090,8 @@ nandi/
   mcp_client/        # MCP servers' tools behind the permission gate; `nandi mcp`
   research/          # Phase 4: guarded fetcher, release/feed watchers, proposals; `nandi research`
   improve/           # Phase 6: benchmark, candidates, trials, switchover/undo, probation; `nandi improve`
-  voice/             # wake word / STT / TTS engines + the voice loop (+ console sim)
+  voice/             # STT / TTS engines, wake and echo handling, the old loop (+ console sim)
+  stt/               # your speech test and training sets, "Hey Nandi" takes, kept conversation turns, tuning; `nandi stt`
   service/           # HTTP wrapper around the orchestrator
   client/            # text REPL
 config/              # nandi.toml, permissions.toml
@@ -973,11 +1099,30 @@ evals/               # eval cases
 tests/               # unit tests (run offline, on mock/scripted backends)
 ```
 
+## Code graph
+
+[graphify](https://pypi.org/project/graphifyy/) keeps a graph of the code (which function
+calls what, and how the modules group). It reads the source locally, with no model. Rebuild it
+after changing code:
+
+```powershell
+graphify update .          # add --force after deleting code, or it keeps the old graph
+```
+
+It writes `graphify-out/` (git-ignored): `graph.html` to browse, `GRAPH_REPORT.md` for the
+summary, `graph.json` for queries (`graphify query "how does Nandi wake?"`). Install it once
+with `uv tool install graphifyy`. `graphify hook install` (once per clone) adds git hooks that
+rebuild the graph after each commit and branch switch; `graphify hook uninstall` removes them.
+
 ## Tests
 
 ```bash
 python -m pytest        # needs pip install -e ".[dev]"
 ```
+
+The tests never touch the Nandi you use: `tests/conftest.py` gives each run its own
+temporary Nandi home (`NANDI_HOME`, with a copy of `config/` and empty `data/` and `logs/`),
+so test turns and errors stay out of your telemetry, log, diagnoses and idle check.
 
 ## Config highlights (`config/nandi.toml`)
 

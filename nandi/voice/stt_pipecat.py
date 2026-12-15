@@ -12,7 +12,10 @@ recognisers themselves are in ``asr.py``).
 All three drop a transcript that is only a stock subtitle line or one phrase looped
 (``transcript_filter``), logged as ``dropped transcript``. All three can also check whether
 the speech is your voice (``OwnerCheck``): to wake on it, and, once you have woken Nandi, to
-drop speech in other voices (the TV, other people) so that only you are answered.
+drop speech in other voices (the TV, other people) so that only you are answered. And all
+three can keep your turns (``stt.turns.TurnKeeper``, ``[stt] keep_turns``): the audio as the
+recogniser got it and what it heard, saved after the turn is passed on, for
+``nandi stt review``.
 
 Importing this module needs pipecat (the Python 3.12 venv).
 """
@@ -42,6 +45,7 @@ from pipecat.utils.tracing.service_decorators import traced_stt
 from pipecat.utils.types import assert_given
 
 from ..logging_setup import get_logger
+from ..stt.turns import TurnKeeper
 from .asr import RATE, ASRConfig, SherpaOfflineRecognizer, SherpaStreamingRecognizer
 from .speaker import OWNER
 from .transcript_filter import phantom_reason, weak_segment
@@ -89,6 +93,16 @@ class OwnerCheck:
         return True
 
 
+def _keeping(keeper: TurnKeeper | None, frame: TranscriptionFrame) -> bool:
+    """Whether to keep this turn: asked when it's passed on (who Nandi was listening to
+    then), saved after."""
+    return keeper is not None and keeper.wanted(frame.user_id)
+
+
+async def _keep(keeper: TurnKeeper, audio: bytes, text: str) -> None:
+    await asyncio.to_thread(keeper.save, audio, text)
+
+
 def _drop(text: str) -> bool:
     reason = phantom_reason(text)
     if reason:
@@ -99,9 +113,11 @@ def _drop(text: str) -> bool:
 # -- Whisper ------------------------------------------------------------------------------
 
 class NandiWhisperSTT(WhisperSTTService):
-    def __init__(self, *, owner: OwnerCheck | None = None, **kwargs):
+    def __init__(self, *, owner: OwnerCheck | None = None, keeper: TurnKeeper | None = None,
+                 **kwargs):
         super().__init__(**kwargs)
         self._owner = owner
+        self._keeper = keeper
 
     async def run_stt(self, audio: bytes) -> AsyncGenerator[Frame, None]:
         if not self._model:
@@ -146,8 +162,11 @@ class NandiWhisperSTT(WhisperSTTService):
             check = None
             if not keep:
                 return
+            keep_turn = _keeping(self._keeper, frame)
             await self._handle_transcription(text, True, language)
             yield frame
+            if keep_turn:
+                await _keep(self._keeper, audio, text)
         finally:
             if check is not None and not check.done():
                 check.cancel()
@@ -157,11 +176,12 @@ class NandiWhisperSTT(WhisperSTTService):
 
 class SherpaSegmentedSTT(SegmentedSTTService):
     def __init__(self, *, recognizer: SherpaOfflineRecognizer, owner: OwnerCheck | None = None,
-                 **kwargs):
+                 keeper: TurnKeeper | None = None, **kwargs):
         super().__init__(settings=STTSettings(model=recognizer.cfg.model, language="en"),
                          **kwargs)
         self._rec = recognizer
         self._owner = owner
+        self._keeper = keeper
 
     @property
     def wants_wav_segments(self) -> bool:
@@ -187,8 +207,11 @@ class SherpaSegmentedSTT(SegmentedSTTService):
             check = None
             if not keep:
                 return
+            keep_turn = _keeping(self._keeper, frame)
             await self._handle_transcription(text, True)
             yield frame
+            if keep_turn:
+                await _keep(self._keeper, audio, text)
         finally:
             if check is not None and not check.done():
                 check.cancel()
@@ -203,12 +226,13 @@ class SherpaStreamingSTT(STTService):
     stretches of speech nothing is decoded."""
 
     def __init__(self, *, recognizer: SherpaStreamingRecognizer, owner: OwnerCheck | None = None,
-                 preroll_secs: float = 0.5, **kwargs):
+                 keeper: TurnKeeper | None = None, preroll_secs: float = 0.5, **kwargs):
         super().__init__(settings=STTSettings(model=recognizer.cfg.model,
                                               language=recognizer.cfg.language or None),
                          ttfs_p99_latency=0.5, **kwargs)
         self._rec = recognizer
         self._owner = owner
+        self._keeper = keeper
         self._preroll: deque[bytes] = deque()
         self._preroll_bytes = 0
         self._preroll_max = int(preroll_secs * RATE) * 2
@@ -282,8 +306,11 @@ class SherpaStreamingSTT(STTService):
             check = None
             if not keep:
                 return
+            keep_turn = _keeping(self._keeper, out)
             await self._handle_transcription(text, True)
             await self.push_frame(out)
+            if keep_turn:
+                await _keep(self._keeper, segment, text)
         except Exception as exc:  # noqa: BLE001 - one bad stretch mustn't stop the pipeline
             log.exception("streaming transcription failed")
             await self.push_error(f"{self}: transcription failed: {exc}", exception=exc)
@@ -295,18 +322,20 @@ class SherpaStreamingSTT(STTService):
 # -- choosing one ----------------------------------------------------------------------------
 
 def build_stt(config, owner: OwnerCheck | None = None,
-              app_names: Callable[[], list[str]] | None = None):
+              app_names: Callable[[], list[str]] | None = None,
+              keeper: TurnKeeper | None = None):
     """The speech-to-text service ``[voice.stt]`` asks for. ``app_names`` (Nandi's app index)
-    is listened for harder when ``[voice.stt] hotwords_apps`` is on."""
+    is listened for harder when ``[voice.stt] hotwords_apps`` is on. ``keeper`` keeps your
+    turns for ``nandi stt review``."""
     cfg = ASRConfig.from_config(config)
     if cfg.engine == "whisper":
         return NandiWhisperSTT(
-            owner=owner, device="cpu", compute_type=cfg.compute_type,
+            owner=owner, keeper=keeper, device="cpu", compute_type=cfg.compute_type,
             settings=WhisperSTTService.Settings(model=cfg.model, hotwords=cfg.hotwords or None))
     from .asr import make_recognizer
 
     log.info("loading speech recogniser", extra={"engine": cfg.engine, "model": cfg.model})
     recognizer = make_recognizer(cfg, extra_hotwords=app_names)
     if cfg.streaming:
-        return SherpaStreamingSTT(recognizer=recognizer, owner=owner)
-    return SherpaSegmentedSTT(recognizer=recognizer, owner=owner)
+        return SherpaStreamingSTT(recognizer=recognizer, owner=owner, keeper=keeper)
+    return SherpaSegmentedSTT(recognizer=recognizer, owner=owner, keeper=keeper)

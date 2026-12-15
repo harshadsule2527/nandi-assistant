@@ -118,7 +118,7 @@ def test_a_session_saves_takes_with_what_you_said(tmp_path, monkeypatch):
         "", "", "e", "I said this instead",   # 3: not heard (so again), then edited
         "", "s",                              # 4: skipped
     )
-    rc = record.record_session(config, size=4, mic=_FakeMic([_take(), _take(), _take(), silent,
+    rc = record.record_session(config, checks=False, size=4, mic=_FakeMic([_take(), _take(), _take(), silent,
                                                              _take(), _take()]),
                                ask=answers, keys=lambda: "", names=APPS)
     assert rc == 0
@@ -141,12 +141,12 @@ def test_stopping_early_keeps_what_was_saved_and_the_next_session_carries_on(tmp
     monkeypatch.setattr(record, "SpeechTracker", _FakeTracker)
     config = _config(tmp_path)
     prompts = prompt_set(APPS)
-    record.record_session(config, mic=_FakeMic([_take()]), ask=_answers("", "", "", "q"),
+    record.record_session(config, checks=False, mic=_FakeMic([_take()]), ask=_answers("", "", "", "q"),
                           keys=lambda: "", names=APPS)
-    record.record_session(config, mic=_FakeMic([_take()]), ask=_answers("q"),
+    record.record_session(config, checks=False, mic=_FakeMic([_take()]), ask=_answers("q"),
                           keys=lambda: "", names=APPS)      # quit at the question
     assert record.recorded_ids(record.set_dir(config)) == {prompts[0].id}
-    record.record_session(config, size=1, mic=_FakeMic([_take()]), ask=_answers("", "", ""),
+    record.record_session(config, checks=False, size=1, mic=_FakeMic([_take()]), ask=_answers("", "", ""),
                           keys=lambda: "", names=APPS)
     assert record.recorded_ids(record.set_dir(config)) == {prompts[0].id, prompts[1].id}
 
@@ -156,7 +156,7 @@ def test_status_and_bench_see_the_sessions_and_score_by_kind(tmp_path, monkeypat
 
     monkeypatch.setattr(record, "SpeechTracker", _FakeTracker)
     config = _config(tmp_path)
-    record.record_session(config, size=2, mic=_FakeMic([_take(), _take()]),
+    record.record_session(config, checks=False, size=2, mic=_FakeMic([_take(), _take()]),
                           ask=_answers("", "", "", "", ""), keys=lambda: "", names=APPS)
     old = record.set_dir(config) / "clip-001.wav"                     # from before the test set
     record._write_wav(old, _take())
@@ -195,13 +195,13 @@ def test_cli_has_the_stt_command(monkeypatch):
 # -- scoring --------------------------------------------------------------------------------
 
 def test_scoring_counts_the_same_words_written_differently_as_the_same():
-    from nandi.improve.bench import _normalize_text
+    from nandi.improve.bench import normalize_text
 
-    assert _normalize_text("Remind me at four.") == _normalize_text("remind me at 4")
-    assert _normalize_text("I'll call you later") == _normalize_text("I will call you later")
-    assert _normalize_text("Set a timer for twenty five minutes.") == \
-        _normalize_text("set a timer for 25 minutes")
-    assert _normalize_text("Music chala do, Nandi!") == "music chala do nandi"
+    assert normalize_text("Remind me at four.") == normalize_text("remind me at 4")
+    assert normalize_text("I'll call you later") == normalize_text("I will call you later")
+    assert normalize_text("Set a timer for twenty five minutes.") == \
+        normalize_text("set a timer for 25 minutes")
+    assert normalize_text("Music chala do, Nandi!") == "music chala do nandi"
 
 
 def test_the_report_breaks_word_errors_down_by_kind():
@@ -292,7 +292,7 @@ def test_training_is_hands_free_with_keys_for_again_undo_skip_and_pause(tmp_path
                    (silent, ""),         # 4: nothing said -> paused
                    (_take(), ""),        # 4 saved
                    (_take(), "q")])      # stop
-    rc = record.record_session(config, train=True, mic=mic, ask=_answers("", ""),
+    rc = record.record_session(config, checks=False, train=True, mic=mic, ask=_answers("", ""),
                                keys=lambda: mic.now, names=APPS)
     assert rc == 0
     root = record.train_dir(config)
@@ -311,7 +311,7 @@ def test_training_takes_are_never_scored(tmp_path, monkeypatch):
     monkeypatch.setattr(record, "SpeechTracker", _FakeTracker)
     config = _config(tmp_path)
     mic = _KeyMic([(_take(), ""), (_take(), "q")])
-    record.record_session(config, train=True, mic=mic, ask=_answers(""), keys=lambda: mic.now,
+    record.record_session(config, checks=False, train=True, mic=mic, ask=_answers(""), keys=lambda: mic.now,
                           names=APPS)
     assert record.recorded_ids(record.train_dir(config))
     assert not bench.speech_clips(bench.bench_dir(config) / "speech")
@@ -324,3 +324,134 @@ def test_the_training_folder_is_set_in_config_and_kept_out_of_the_bench():
     config = load_config()
     assert record.train_dir(config) == config.resolve_path("data/stt/train")
     assert bench.bench_dir(config) not in record.train_dir(config).parents
+
+
+# -- checking the room and each training take -----------------------------------------------
+
+def test_the_room_check_hears_talking_and_loud_noise_but_not_a_quiet_room():
+    rng = np.random.default_rng(0)
+    assert record.room_problems(np.zeros(48000, np.float32)) == []
+    assert record.room_problems((rng.standard_normal(48000) * 0.0003).astype(np.float32)) == []
+    loud = record.room_problems((rng.standard_normal(48000) * 0.1).astype(np.float32))
+    assert len(loud) == 1 and "loud" in loud[0]          # noise, but no voice in it
+
+
+@pytest.mark.skipif(not PIPER_VOICE.exists(), reason="needs the Piper voice to make speech")
+def test_the_room_check_hears_a_voice():
+    from piper import PiperVoice
+
+    voice = PiperVoice.load(str(PIPER_VOICE))
+    pcm = b"".join(c.audio_int16_bytes for c in voice.synthesize("I was just saying, the match is on."))
+    audio = np.frombuffer(pcm, np.int16).astype(np.float32) / 32768 * 0.05   # quiet, far off
+    import scipy.signal
+    audio = scipy.signal.resample_poly(audio, 16000, voice.config.sample_rate).astype(np.float32)
+    assert any("talking" in p for p in record.room_problems(audio))
+
+
+def test_a_take_must_be_about_as_long_as_its_sentence():
+    assert record.length_problem("open spotify please", 1.2) == ""
+    assert "more talking" in record.length_problem("open spotify please", 5.0)
+    assert "stopped before" in record.length_problem(
+        "actually can you keep track of how much I am spending", 0.3)
+    assert record.length_problem("", 3.0) == ""
+    assert record.min_speech_secs("hi") == 0.3
+    assert 1.0 < record.min_speech_secs("actually can you keep track of how much I am spending") < 2.0
+
+
+def test_likeness_ignores_wake_words_and_how_numbers_are_written():
+    assert record.likeness("Hey Nandi, set a timer for twenty five minutes.",
+                           "hey nandy set a timer for 25 minutes") >= 90
+    assert record.likeness("Hey Nandi, open notepad", "Hey Nandi. Open Notepad.") == 100
+    assert record.likeness("Hey Nandi, open notepad", "hello and he open notepad") > 70  # misheard wake
+    assert record.likeness("Hey Nandi!", "hello and he") == 100       # nothing to go on
+    assert record.likeness("open notepad", "") == 0
+    assert record.likeness("start terminal", "so i think i think you can not") < record.MIN_MATCH
+
+
+class _FakeRecognizer:
+    def __init__(self, *heard):
+        self.heard, self.calls = list(heard), 0
+
+    def transcribe(self, audio):
+        self.calls += 1
+        return self.heard.pop(0)
+
+
+def test_check_take_flags_other_talk_and_skips_hindi():
+    from nandi.stt.prompts import Prompt
+
+    english = Prompt("x", "apps", "Hey Nandi, start terminal")
+    secs = 1.5
+    assert record.check_take(english, np.zeros(1), secs, _FakeRecognizer("hey nandi start terminal")) \
+        == record.Check("", "hey nandi start terminal", 100)
+    other = record.check_take(english, np.zeros(1), secs, _FakeRecognizer("so i think you can not"))
+    assert "didn't sound like" in other.problem and other.match < record.MIN_MATCH
+    assert "couldn't make out" in record.check_take(english, np.zeros(1), secs, _FakeRecognizer("")).problem
+    hindi, rec = Prompt("y", "hinglish", "kya haal hai"), _FakeRecognizer()
+    assert record.check_take(hindi, np.zeros(1), 0.8, rec) == record.Check() and rec.calls == 0
+    assert "stopped before" in record.check_take(hindi, np.zeros(1), 0.01, rec).problem
+    assert record.check_take(english, np.zeros(1), secs) == record.Check()      # no recogniser
+
+
+def _reading(prompt, per_letter=0.07):
+    """A fake take about as long as reading ``prompt`` takes."""
+    return _take(per_letter * record._letters(prompt.text))
+
+
+def test_a_training_session_checks_the_room_and_each_take(tmp_path, monkeypatch):
+    from nandi.stt.train_prompts import training_prompts
+
+    monkeypatch.setattr(record, "SpeechTracker", _FakeTracker)
+    monkeypatch.setattr(record, "UNCHECKED_KINDS", set())
+    config = _config(tmp_path)
+    train = training_prompts(APPS, record.test_prompts(config, APPS))
+    talking_room = np.full(48000, 0.001, np.float32)      # "speech" to the fake tracker
+    quiet_room = np.zeros(48000, np.float32)
+    mic = _KeyMic([(talking_room, ""), (quiet_room, ""),
+                   (_reading(train[0]), ""),               # 1 heard right: saved
+                   (_reading(train[1]), ""),               # 2 other talk: read it again
+                   (_reading(train[1]), ""),               # 2 heard right: saved
+                   (_reading(train[2]), ""),               # 3 misheard, but you read it right: kept
+                   (_take(0.05), ""),                      # 4 cut off: skipped
+                   (_take(), "q")])
+    rec = _FakeRecognizer(train[0].text, "so i think i think you can not", train[1].text, "")
+    answers = _answers("",                                 # condition: close
+                       "",                                 # room: talking -> check again
+                       "",                                 # 2: read it again
+                       "k",                                # 3: keep it
+                       "s")                                # 4: skip
+    record.record_session(config, train=True, mic=mic, ask=answers, keys=lambda: mic.now,
+                          names=APPS, recognizer=rec)
+    root = record.train_dir(config)
+    assert record.recorded_ids(root) == {train[0].id, train[1].id, train[2].id}
+    [folder] = record.sessions(root)
+    first, kept = (record.clip_meta(folder / f"clip-00{n}.wav") for n in (1, 3))
+    assert first["heard"] == train[0].text and first["match"] == 100 and "kept_despite" not in first
+    assert kept["heard"] == "" and "couldn't make out" in kept["kept_despite"]
+    assert not mic.takes and not rec.heard                  # every take and answer used
+
+
+def test_stopping_at_the_room_check_saves_nothing_and_noisy_sessions_skip_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(record, "SpeechTracker", _FakeTracker)
+    config = _config(tmp_path)
+    loud = np.full(48000, 0.5, np.float32)
+    record.record_session(config, mic=_FakeMic([loud]), ask=_answers("", "q"), keys=lambda: "",
+                          names=APPS)
+    assert not record.sessions(record.set_dir(config))
+    first = prompt_set(APPS)[0]
+    record.record_session(config, size=1, mic=_FakeMic([_reading(first)]),    # no room take
+                          ask=_answers("3", "", ""), keys=lambda: "", names=APPS)
+    [folder] = record.sessions(record.set_dir(config))
+    assert record.session_meta(folder)["condition"] == "noisy"
+    assert "heard" not in record.clip_meta(folder / "clip-001.wav")         # test set: never checked
+
+
+def test_no_recogniser_means_no_check_not_no_session(monkeypatch, capsys):
+    import nandi.voice.asr as asr
+
+    def broken(*a, **k):
+        raise OSError("model folder missing")
+
+    monkeypatch.setattr(asr, "make_recognizer", broken)
+    assert record.load_recognizer(load_config()) is None
+    assert "model folder missing" in capsys.readouterr().out

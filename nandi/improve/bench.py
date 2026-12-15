@@ -53,6 +53,9 @@ METRICS: dict[str, Metric] = {
     "reply.first_ms": Metric("time to first words (ms)", "lower", "speed", 60, 0.20),
     "reply.total_ms": Metric("time to full reply (ms)", "lower", "speed", 150, 0.20),
     "stt.wer": Metric("speech-to-text word errors", "lower", "quality", tol_abs=0.02),
+    # One take more or less in a small set of wake takes is noise (each is several percent).
+    "stt.wake_pct": Metric("\"Hey Nandi\" heard well enough to wake (%)", "higher", "quality",
+                           tol_abs=10.0),
     "stt.ms_per_s": Metric("speech-to-text time per audio second (ms)", "lower", "speed", 20, 0.20),
     "wake.owner_min": Metric("your lowest voice score", "higher", "quality", tol_abs=0.03),
     "wake.margin": Metric("gap between you and other voices", "higher", "quality", tol_abs=0.03),
@@ -361,7 +364,7 @@ def _normalizer():
     return EnglishTextNormalizer()
 
 
-def _normalize_text(text: str) -> str:
+def normalize_text(text: str) -> str:
     normalizer = _normalizer()
     if normalizer is not None:
         return re.sub(r"\s+", " ", normalizer(text)).strip()
@@ -383,8 +386,15 @@ def _app_names(config, cfg):
 
 def run_stt(config, result: BenchResult) -> None:
     """Word errors and speed of the speech recogniser ``[voice.stt]`` configures (the same
-    code the voice pipeline runs, see ``voice/asr.py``), on your recorded clips."""
-    clips = speech_clips(bench_dir(config) / "speech")
+    code the voice pipeline runs, see ``voice/asr.py``), on your recorded clips, plus the
+    test-side shares of your reviewed conversation turns (``stt/turns.py``) and of your
+    "Hey Nandi" takes (``stt/wake.py``). For those, also ``stt.wake_pct``: how many it heard
+    well enough to wake Nandi."""
+    from ..stt import wake
+    from ..stt.turns import test_clips
+
+    wake_clips = wake.test_clips(config)
+    clips = speech_clips(bench_dir(config) / "speech") + test_clips(config) + wake_clips
     if not clips:
         result.skipped["stt"] = "no recorded clips yet (record some with: nandi stt record)"
         return
@@ -397,19 +407,26 @@ def run_stt(config, result: BenchResult) -> None:
     except ImportError as exc:
         result.skipped["stt"] = f"missing package: {exc.name}"
         return
-    refs, hyps, audio_secs, spent = [], [], 0.0, 0.0
+    refs, hyps, heard, audio_secs, spent = [], [], [], 0.0, 0.0
     for path, ref in clips:
         audio = _load_audio(path)
         start = time.perf_counter()
         text = recognizer.transcribe(audio)
         spent += time.perf_counter() - start
         audio_secs += len(audio) / 16000
-        refs.append(_normalize_text(ref))
-        hyps.append(_normalize_text(text))
+        refs.append(normalize_text(ref))
+        hyps.append(normalize_text(text))
+        heard.append(text)
     result.info["stt_model"] = cfg.model if cfg.engine == "whisper" else f"{cfg.engine}:{Path(cfg.model).name}"
     result.metrics["stt.wer"] = round(float(jiwer.wer(refs, hyps)), 4)
     result.metrics["stt.ms_per_s"] = round(1000 * spent / max(audio_secs, 1e-6), 1)
     result.samples["stt.wer"] = result.samples["stt.ms_per_s"] = len(clips)
+    if wake_clips:
+        phrases = wake.wake_phrases(config)
+        # As heard, not normalised: the live wake check sees the recogniser's own text.
+        woke = sum(wake.wakes(h, phrases) for h in heard[len(clips) - len(wake_clips):])
+        result.metrics["stt.wake_pct"] = round(100 * woke / len(wake_clips), 1)
+        result.samples["stt.wake_pct"] = len(wake_clips)
     result.details["stt"] = [{"clip": f"{p.parent.name}/{p.name}", "heard": h}
                              for (p, _), h in zip(clips, hyps)]
     kinds: dict[str, tuple[list, list]] = {}

@@ -221,6 +221,7 @@ class Prompt:
     id: str
     kind: str
     text: str
+    note: str = ""     # how to say it, shown with the text ("quickly, in passing"); not said
 
 
 def _id(kind: str, text: str) -> str:

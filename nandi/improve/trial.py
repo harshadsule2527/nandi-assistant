@@ -199,6 +199,7 @@ class TrialRunner:
             else:
                 trial.decision, trial.reason = "reject", f"unknown kind {c.kind}"
         except Stopped:
+            trial.stopped = True
             trial.decision = "wait"
             trial.reason = ("stopped part-way (you started talking to Nandi, or Nandi exited); "
                             "tried again later")
@@ -236,6 +237,7 @@ class TrialRunner:
 
     def _interrupted(self, trial: Trial) -> bool:
         if self._stopped():
+            trial.stopped = True
             trial.decision, trial.reason = "wait", "you started talking to Nandi; tried again later"
             return True
         return False

@@ -59,6 +59,22 @@ def test_config_reads_the_engine_and_resolves_sherpa_models():
     assert ASRConfig.from_config(_config(engine="sherpa-streaming", model="m")).streaming
 
 
+def test_blank_penalty_reaches_sherpa_with_and_without_hotwords(tmp_path):
+    """Live, 2026-12-15: "Hey Nandi" said alone came back empty 5 times in 6 until the blank
+    (sherpa's "heard nothing") was penalised; the penalty applies to beam and greedy search."""
+    from nandi.voice.asr import _hotwords
+
+    assert ASRConfig.from_config(_config(engine="sherpa-offline", model="m",
+                                         blank_penalty=1.0)).blank_penalty == 1.0
+    tokens = _model_folder(tmp_path / "m") / "tokens.txt"
+    _, beam = _hotwords(ASRConfig("sherpa-offline", "m", hotwords="Nandi", blank_penalty=1.0),
+                        str(tokens), None)
+    assert beam == {"decoding_method": "modified_beam_search", "hotwords_score": 1.5,
+                    "blank_penalty": 1.0}
+    _, greedy = _hotwords(ASRConfig("sherpa-offline", "m", blank_penalty=0.5), str(tokens), None)
+    assert greedy == {"blank_penalty": 0.5}
+
+
 def test_config_refuses_an_unknown_engine():
     with pytest.raises(ValueError, match="engine"):
         ASRConfig.from_config(_config(engine="siri"))

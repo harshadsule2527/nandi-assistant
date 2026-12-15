@@ -121,6 +121,8 @@ class Trial:
     ts: float = field(default_factory=time.time)
     id: int | None = None
     retry_at: float | None = None                 # decision "wait": when to try again (not stored)
+    stopped: bool = False                         # stopped part-way: you talked to Nandi, or it
+                                                  # exited (not stored); the run doesn't count
 
 
 @dataclass

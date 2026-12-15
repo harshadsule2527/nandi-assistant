@@ -21,6 +21,16 @@ last is saved; keys do the rest (r again, u undo the last one, s skip, p pause, 
 done). Fluffed a word? Press r and read it again: a training take must be exactly what the
 text says. Saved the same way under ``[stt] train_dir`` (``data/stt/train``), which
 ``nandi bench`` never reads, so nothing trained on is ever scored.
+
+Bad audio is caught while you record, not afterwards (see "checking" below). Before a session,
+the room is listened to for 3 s: talking (the TV, people) or loud noise is pointed out before
+you start. A take doesn't end until there has been about enough speech for its sentence, so a
+cough or a door can't end it early. And each training take is run through Nandi's own
+recogniser: if what it heard is nothing like the sentence (someone else talking, you talking to
+someone, loud noise), or there was far more or less speech than the sentence takes, you're told
+what it heard and read it again, or press k to keep it if it was right (the recogniser is
+wrong on exactly the words training is for). The test set is never checked this way: there you
+are never shown what the recogniser heard (above).
 """
 
 from __future__ import annotations
@@ -28,6 +38,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -53,6 +64,23 @@ MAX_SECS = 15.0        # a take stops here whatever happens
 QUIET_SECS = 1.2       # this much quiet after speech ends a take
 WAIT_SECS = 10.0       # nothing said for this long: stop and say so
 MIN_SPEECH_SECS = 0.4  # a take with less speech than this is redone
+
+# Checking (see the module notes). Set from two real sessions on 2026-12-14: a clean one (the
+# test set's first 50) and a training session spoilt by background noise and talk.
+ROOM_SECS = 3.0           # the room is listened to this long before a session
+ROOM_VOICE_SECS = 0.3     # this much speech while you're quiet: the TV or someone is talking
+ROOM_LOUD_DB = -40.0      # louder than this (RMS, dB full scale) while you're quiet: a loud fan,
+                          # music, traffic. Echo cancellation silences a normal room (-80 dB).
+SECS_PER_LETTER = (0.035, 0.15)  # speech per letter of the sentence. Clean takes: 0.054-0.124.
+                          # Below: it stopped before the sentence was in (spoilt takes had 0.3 s
+                          # of speech for 57 letters). Above (plus 1 s): more talking than the
+                          # sentence ("open spotify please" with 5 s of speech).
+MIN_MATCH = 35            # how like the sentence the recogniser's words must be, 0-100
+                          # (rapidfuzz ratio, wake words left out). Clean takes scored 41 and
+                          # up; takes of other talk and noise, mostly under 35.
+WAKE_WORDS = frozenset({"hey", "hi", "hello", "okay", "ok", "nandi", "leo"})  # often misheard,
+                          # and what training is for: never a reason to redo a take
+UNCHECKED_KINDS = {"hinglish"}   # Parakeet is English-only: Hindi comes out as made-up English
 
 
 # -- listening for the end of a take -----------------------------------------------------
@@ -125,17 +153,117 @@ def trim(audio: np.ndarray, rate: int = RATE, pad_secs: float = 1.0,
 
 
 def problems(audio: np.ndarray, rate: int = RATE, max_secs: float = MAX_SECS,
-             tracker: SpeechTracker | None = None) -> list[str]:
-    """What's wrong with a take, in words (empty if nothing)."""
+             tracker: SpeechTracker | None = None,
+             min_speech: float = MIN_SPEECH_SECS) -> list[str]:
+    """What's wrong with a take, in words (empty if nothing). ``min_speech``: less speech
+    than this is "didn't hear you" (lower for a take of one short phrase)."""
     out = []
     speech = (tracker or SpeechTracker(rate).update(audio)).speech_secs
-    if speech < MIN_SPEECH_SECS:
+    if speech < min_speech:
         out.append("I didn't hear you (check the mic, or speak up)")
     elif len(audio) >= (max_secs - 0.1) * rate:
         out.append(f"it ran to the {max_secs:.0f} s limit; was the whole sentence in?")
     if len(audio) and np.mean(np.abs(audio) > 0.99) > 0.002:
         out.append("it was too loud and distorted (move back a little)")
     return out
+
+
+# -- checking the room and each take --------------------------------------------------------
+
+def _dbfs(audio: np.ndarray) -> float:
+    return float(20 * np.log10(np.sqrt(np.mean(np.square(audio, dtype=np.float64))) + 1e-9))
+
+
+def room_problems(audio: np.ndarray, rate: int = RATE,
+                  tracker: SpeechTracker | None = None) -> list[str]:
+    """What's wrong with the room, from a few seconds of it while you stay quiet."""
+    out = []
+    if (tracker or SpeechTracker(rate).update(audio)).speech_secs >= ROOM_VOICE_SECS:
+        out.append("I can hear talking: the TV, music with words, or people nearby")
+    if len(audio) and _dbfs(audio) > ROOM_LOUD_DB:
+        out.append("it's loud: a fan, music or traffic close to the mic")
+    return out
+
+
+def _letters(text: str) -> int:
+    return sum(ch.isalpha() for ch in text)
+
+
+def min_speech_secs(text: str) -> float:
+    """About the least speech reading ``text`` takes: a take isn't over before this."""
+    return max(0.3, SECS_PER_LETTER[0] * _letters(text))
+
+
+def length_problem(text: str, speech_secs: float) -> str:
+    """Whether a take has far less or far more speech than reading ``text`` takes ("" if
+    not). Works for any language, without the recogniser."""
+    letters = _letters(text)
+    if not letters:
+        return ""
+    low, high = SECS_PER_LETTER
+    if speech_secs < low * letters:
+        return "it stopped before the whole sentence was in"
+    if speech_secs > high * letters + 1.0:
+        return "there was much more talking than the sentence"
+    return ""
+
+
+def likeness(sentence: str, heard: str) -> int:
+    """How like ``sentence`` the recogniser's ``heard`` is, 0-100: letters in common, with
+    "four"/"4" and the like counted the same and wake words left out."""
+    from rapidfuzz import fuzz
+
+    from ..improve.bench import normalize_text
+
+    said = [w for w in normalize_text(sentence).split() if w not in WAKE_WORDS]
+    got = [w for w in normalize_text(heard).split() if w not in WAKE_WORDS]
+    if not said:
+        return 100                              # only wake words: nothing to go on
+    return round(fuzz.ratio(" ".join(said), " ".join(got)))
+
+
+@dataclass(frozen=True)
+class Check:
+    """What checking a take found: ``problem`` ("" if none), and what the recogniser
+    ``heard`` and its ``match`` to the sentence (None when it wasn't run)."""
+    problem: str = ""
+    heard: str | None = None
+    match: int | None = None
+
+
+def check_take(prompt: Prompt, audio: np.ndarray, speech_secs: float, recognizer=None) -> Check:
+    """Check a training take against its sentence: its length, and with ``recognizer``
+    (anything with ``transcribe(audio) -> str``) whether the words are like the sentence."""
+    problem = length_problem(prompt.text, speech_secs)
+    if recognizer is None or prompt.kind in UNCHECKED_KINDS:
+        return Check(problem)
+    heard = recognizer.transcribe(audio).strip()
+    match = likeness(prompt.text, heard)
+    if not problem and match < MIN_MATCH:
+        problem = ("I couldn't make out any words" if not heard else
+                   "that didn't sound like the sentence")
+    return Check(problem, heard, match)
+
+
+def load_recognizer(config):
+    """Nandi's own speech recogniser (``[voice.stt]``) for checking takes, without hotwords;
+    None, with a note, if it can't be loaded.
+
+    Without hotwords sherpa decodes greedily, not by beam search: on the spoilt training
+    session that was twice as fast (about 0.3 s a take against 0.56 s) and gave words where
+    beam search often gave none, so 11 takes that matched their sentence weren't flagged as
+    "no words" (measured 2026-12-14). A check only needs the gist, not the app names."""
+    import dataclasses
+
+    try:
+        from ..voice.asr import ASRConfig, make_recognizer
+
+        cfg = dataclasses.replace(ASRConfig.from_config(config), hotwords="", hotwords_apps=False)
+        return make_recognizer(cfg)
+    except (ImportError, OSError, RuntimeError, ValueError) as exc:
+        log.warning("stt take check off", extra={"error": str(exc)})
+        print(f"(Can't check takes against their sentences: {exc}. Listen out for noise yourself.)")
+        return None
 
 
 def _keys() -> str:
@@ -219,6 +347,23 @@ def _write_wav(path: Path, audio: np.ndarray) -> None:
     soundfile.write(str(path), np.clip(audio, -1.0, 1.0), RATE, subtype="PCM_16")
 
 
+def new_session_folder(root: Path, meta: dict) -> Path:
+    """A new ``<root>/s<when>/`` folder with ``session.json`` (``created`` plus ``meta``).
+    Never two sessions in one folder: a second one in the same second gets ``-2``."""
+    root.mkdir(parents=True, exist_ok=True)
+    stamp, n = time.strftime("s%Y%m%d-%H%M%S"), 1
+    while True:
+        folder = root / (stamp if n == 1 else f"{stamp}-{n}")
+        try:
+            folder.mkdir()
+            break
+        except FileExistsError:
+            n += 1
+    (folder / "session.json").write_text(json.dumps(
+        {"created": time.strftime("%Y-%m-%dT%H:%M:%S"), **meta}, indent=1), encoding="utf-8")
+    return folder
+
+
 # -- a session ------------------------------------------------------------------------------
 
 class _Session:
@@ -228,20 +373,11 @@ class _Session:
         self.saved = 0
 
     def save(self, prompt: Prompt, audio: np.ndarray, said: str,
-             speech_secs: float | None = None) -> Path:
+             speech_secs: float | None = None, notes: dict | None = None) -> Path:
+        """Save a take. ``notes`` go into its ``.json`` too (a training take's check)."""
         if self.folder is None:                  # created with its first clip
-            self.root.mkdir(parents=True, exist_ok=True)
-            stamp, n = time.strftime("s%Y%m%d-%H%M%S"), 1
-            while True:                          # never two sessions in one folder
-                self.folder = self.root / (stamp if n == 1 else f"{stamp}-{n}")
-                try:
-                    self.folder.mkdir()
-                    break
-                except FileExistsError:
-                    n += 1
-            (self.folder / "session.json").write_text(json.dumps({
-                "set": self.which, "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                "condition": self.condition, "mic": self.mic_kind}, indent=1), encoding="utf-8")
+            self.folder = new_session_folder(self.root, {
+                "set": self.which, "condition": self.condition, "mic": self.mic_kind})
         self.saved += 1
         wav = self.folder / f"clip-{self.saved:03d}.wav"
         _write_wav(wav, audio)
@@ -249,8 +385,8 @@ class _Session:
         wav.with_suffix(".json").write_text(json.dumps({
             "prompt_id": prompt.id, "kind": prompt.kind, "prompt": prompt.text,
             "said_as_written": said == prompt.text, "secs": round(len(audio) / RATE, 2),
-            "speech_secs": round(speech_secs if speech_secs is not None else len(audio) / RATE, 2)},
-            indent=1), encoding="utf-8")
+            "speech_secs": round(speech_secs if speech_secs is not None else len(audio) / RATE, 2),
+            **(notes or {})}, indent=1), encoding="utf-8")
         return wav
 
     def undo(self) -> bool:
@@ -291,12 +427,35 @@ def _open_mic(config, mic):
     return kind, _Mic(config)
 
 
+def _check_room(m, ask: Callable[[str], str]) -> bool:
+    """Listen to the room before a session until it's quiet or you carry on anyway; False if
+    you'd rather stop."""
+    while True:
+        print(f"\nChecking the room: stay quiet for {ROOM_SECS:.0f} seconds...")
+        audio = m.record(lambda _so_far: False, max_secs=ROOM_SECS)
+        issues = room_problems(audio)
+        if not issues:
+            print("  The room is quiet.")
+            return True
+        for issue in issues:
+            print(f"  {issue[0].upper() + issue[1:]}.")
+        answer = ask("  Make it quieter, then Enter = check again | c = carry on anyway | "
+                     "q = stop: ").strip().lower()
+        if answer == "q":
+            return False
+        if answer == "c":
+            return True
+
+
 def record_session(config, size: int | None = None, *, train: bool = False, mic=None,
                    ask: Callable[[str], str] = input, keys: Callable[[], str] = _keys,
-                   names: list[str] | None = None) -> int:
+                   names: list[str] | None = None, checks: bool = True,
+                   recognizer=None) -> int:
     """Record one session of the test set, or with ``train`` of the training set. ``mic``,
     ``ask``, ``keys`` and ``names`` are for tests (the mic, questions on the console, keys
-    pressed while recording, app names)."""
+    pressed while recording, app names), as are ``checks`` (False: no room check, and
+    training takes aren't checked) and ``recognizer`` (instead of Nandi's own, for checking
+    training takes)."""
     names = app_names(config) if names is None else names
     root = train_dir(config) if train else set_dir(config)
     test = test_prompts(config, names)
@@ -315,8 +474,9 @@ def record_session(config, size: int | None = None, *, train: bool = False, mic=
         print(f"This session: {len(todo)} prompts, about {round(len(todo) * 6 / 60)} minutes, "
               "hands-free: each prompt is listening as soon as it shows, and the next comes "
               "when you finish. Read exactly what it says; if you fluff a word, press r and read "
-              "it again.\n  Keys: r again | u undo the last one | s skip | p pause | q stop | "
-              "Enter done")
+              "it again. If someone talks to you, press p first. Each take is checked: if it "
+              "doesn't sound like the sentence, you're asked before it's kept.\n  Keys: r again "
+              "| u undo the last one | s skip | p pause | q stop | Enter done")
     else:
         print(f"This session: {len(todo)} prompts, about {round(len(todo) * 14 / 60)} minutes. "
               "Read each one in your normal voice, the way you'd say it to Nandi. Saved takes are "
@@ -324,11 +484,20 @@ def record_session(config, size: int | None = None, *, train: bool = False, mic=
     condition = _choose_condition(ask, suggested)
     if condition is None:
         return 0
+    if train and checks and recognizer is None:
+        print("Loading the speech recogniser, to check each take...")
+        recognizer = load_recognizer(config)
     mic_kind, mic_cm = _open_mic(config, mic)
     session = _Session(root, condition, mic_kind, "train" if train else "test")
     try:
         with mic_cm as m:
-            (_train_loop if train else _test_loop)(m, todo, session, ask, keys)
+            # A noisy session is noisy on purpose; any other should start in a quiet room.
+            if checks and condition != "noisy" and not _check_room(m, ask):
+                raise KeyboardInterrupt
+            if train:
+                _train_loop(m, todo, session, ask, keys, checks, recognizer)
+            else:
+                _test_loop(m, todo, session, ask, keys)
     except KeyboardInterrupt:
         print("\nStopped.")
     where = f" in {session.folder}" if session.folder else ""
@@ -339,10 +508,11 @@ def record_session(config, size: int | None = None, *, train: bool = False, mic=
     return 0
 
 
-def _take(m, keys: Callable[[], str], ends: str) -> tuple[np.ndarray, SpeechTracker, str]:
-    """One take: until you've spoken and gone quiet, nothing is said for ``WAIT_SECS``, or
-    a key in ``ends`` is pressed (returned, "" if none)."""
-    tracker, pressed = SpeechTracker(), []
+def _take(m, keys: Callable[[], str], ends: str,
+          text: str = "") -> tuple[np.ndarray, SpeechTracker, str]:
+    """One take of ``text``: until you've spoken about enough for it and gone quiet, nothing
+    is said for ``WAIT_SECS``, or a key in ``ends`` is pressed (returned, "" if none)."""
+    tracker, pressed, least = SpeechTracker(), [], min_speech_secs(text)
 
     def done(audio: np.ndarray) -> bool:
         tracker.update(audio)
@@ -352,7 +522,7 @@ def _take(m, keys: Callable[[], str], ends: str) -> tuple[np.ndarray, SpeechTrac
             return True
         if len(audio) >= WAIT_SECS * RATE and tracker.speech_secs == 0:
             return True                        # nothing said: stop waiting
-        return tracker.finished()
+        return tracker.finished(min_speech_secs=least)   # a cough alone doesn't end it
 
     audio = m.record(done, max_secs=MAX_SECS)
     tracker.update(audio)
@@ -367,7 +537,7 @@ def _test_loop(m, todo: list[Prompt], session: _Session, ask, keys) -> None:
             if start == "q":
                 raise KeyboardInterrupt
             print("  ...recording (it stops when you do, or press Enter)")
-            audio, tracker, _ = _take(m, keys, "\n")
+            audio, tracker, _ = _take(m, keys, "\n", prompt.text)
             issues = problems(audio, tracker=tracker)
             if issues and issues[0].startswith("I didn't hear"):
                 print(f"  {issues[0]}. Again.")
@@ -391,13 +561,17 @@ def _test_loop(m, todo: list[Prompt], session: _Session, ask, keys) -> None:
             break
 
 
-def _train_loop(m, todo: list[Prompt], session: _Session, ask, keys) -> None:
-    """Hands-free: keep what was read cleanly, redo the rest, without a question per take."""
+def _train_loop(m, todo: list[Prompt], session: _Session, ask, keys, checks: bool = True,
+                recognizer=None, min_speech: float = MIN_SPEECH_SECS) -> None:
+    """Hands-free: keep what was read cleanly, redo the rest, without a question per take
+    (only when its check finds a problem, see ``check_take``; none without ``checks``).
+    A prompt's ``note`` (how to say it) is shown with it and kept in the take's notes."""
     i, saved_at = 0, []                        # saved_at: index of each take saved, for undo
     while i < len(todo):
         prompt = todo[i]
-        print(f"\n[{i + 1}/{len(todo)}]  {prompt.text}")
-        audio, tracker, key = _take(m, keys, "\nrusqp")
+        how = f"   ({prompt.note})" if prompt.note else ""
+        print(f"\n[{i + 1}/{len(todo)}]  {prompt.text}{how}")
+        audio, tracker, key = _take(m, keys, "\nrusqp", prompt.text)
         if key == "q":
             raise KeyboardInterrupt
         if key == "r":
@@ -416,11 +590,31 @@ def _train_loop(m, todo: list[Prompt], session: _Session, ask, keys) -> None:
             if ask(f"  {why}. Enter = carry on, q = stop: ").strip().lower() == "q":
                 raise KeyboardInterrupt
             continue
-        issues = problems(audio, tracker=tracker)
+        issues = problems(audio, tracker=tracker, min_speech=min_speech)
         if issues:                             # cut off, too quiet or distorted: not training data
             print(f"  {issues[0][0].upper() + issues[0][1:]}. Again:")
             continue
-        session.save(prompt, trim(audio, tracker=tracker), prompt.text, tracker.speech_secs)
+        clip = trim(audio, tracker=tracker)
+        check = check_take(prompt, clip, tracker.speech_secs, recognizer) if checks else Check()
+        if check.problem:
+            heard = f' I heard: "{check.heard}"' if check.heard else ""
+            print(f"  {check.problem[0].upper() + check.problem[1:]}.{heard}")
+            answer = ask("  Someone talking, or noise? Enter = read it again | k = keep it, I read "
+                         "it right | s = skip | q = stop: ").strip().lower()
+            if answer == "q":
+                raise KeyboardInterrupt
+            if answer == "s":
+                i += 1
+                continue
+            if answer != "k":
+                print("  Again:")
+                continue
+        notes = {} if check.heard is None else {"heard": check.heard, "match": check.match}
+        if check.problem:
+            notes["kept_despite"] = check.problem   # you said it was right
+        if prompt.note:
+            notes["how"] = prompt.note
+        session.save(prompt, clip, prompt.text, tracker.speech_secs, notes)
         saved_at.append(i)
         i += 1
 
@@ -438,7 +632,8 @@ def _minutes(root: Path) -> float:
 
 def status(config, names: list[str] | None = None) -> int:
     """How far the test and training sets have come: takes per kind and per place, what's
-    left, and (training) minutes of speech against the goals."""
+    left, your "Hey Nandi" takes (``wake.summary``), your kept conversation turns
+    (``turns.summary``), and (training) minutes of speech, theirs included, against the goals."""
     names = app_names(config) if names is None else names
     root = set_dir(config)
     test = test_prompts(config, names)
@@ -450,10 +645,26 @@ def status(config, names: list[str] | None = None) -> int:
     print(f"  Next: nandi stt record   ({min(left, SESSION_SIZE)} prompts)" if left else
           "  Complete. Score the recogniser on it: nandi bench --suite stt")
 
+    # "Hey Nandi" takes (stt/wake.py): part test set, part training.
+    from . import wake
+
+    wroot = wake.wake_dir(config)
+    print(f"\n{wake.KIND} ({wroot}):")
+    print("\n".join(wake.summary(wroot)))
+
+    # Kept turns of your conversations (stt/turns.py): part test set, part training.
+    from .turns import conversations_dir, summary, training_minutes
+
+    croot = conversations_dir(config)
+    talk = summary(croot)
+    if talk:
+        print(f"\nYour conversations with Nandi ({croot}):")
+        print("\n".join(talk))
+
     troot = train_dir(config)
     print()
     _set_status(f"Training set ({troot})", troot, training_prompts(names, test), counts=False)
-    minutes = _minutes(troot)
+    minutes = _minutes(troot) + training_minutes(config)
     first, good = TRAIN_GOALS
     if minutes < first:
         goal = f"{first} minutes to try a first tuning"
@@ -461,8 +672,11 @@ def status(config, names: list[str] | None = None) -> int:
         goal = f"enough for a first tuning; {good} minutes is a good amount"
     else:
         goal = "a good amount"
-    print(f"  {minutes:.1f} minutes of speech: {goal}")
+    print(f"  {minutes:.1f} minutes of speech for training"
+          f"{' (with your reviewed conversations)' if talk else ''}: {goal}")
     print(f"  Next: nandi stt record --train   ({TRAIN_SESSION_SIZE} prompts, about ten minutes)")
+    if minutes >= first:
+        print("  Ready to tune: nandi stt train   (with Nandi stopped; it's adopted only if better)")
     return 0
 
 

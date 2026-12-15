@@ -19,6 +19,11 @@ Hotwords (sherpa only): ``[voice.stt] hotwords`` ("Nandi"), plus, with ``hotword
 names of the apps Nandi can open, are listened for harder (``HotwordSource``). They are handed
 to sherpa-onnx with each stretch of speech, so a newly installed app is listened for from
 the next sentence on, without reloading the model.
+
+Blank penalty (sherpa only, ``[voice.stt] blank_penalty``): a transducer writes a "blank"
+(nothing) for each moment it doesn't hear a word, and on a short burst of speech alone in
+silence ("Hey Nandi", "yes") Parakeet's blanks can win outright, so the whole turn comes back
+empty. Subtracting a little from the blank's score lets the words through.
 """
 
 from __future__ import annotations
@@ -50,6 +55,7 @@ class ASRConfig:
     hotwords: str = ""              # comma separated words to listen harder for ("Nandi")
     hotwords_score: float = 1.5     # sherpa: how much harder (too high inserts them wrongly)
     hotwords_apps: bool = False     # sherpa: also the names of the apps Nandi can open
+    blank_penalty: float = 0.0      # sherpa: less "heard nothing" on short speech (0 = off)
     compute_type: str = "int8"
     tail_secs: float = 0.8          # streaming: silence fed after speech to flush the last words
 
@@ -67,6 +73,7 @@ class ASRConfig:
                    language=str(get("language", "en") or ""), hotwords=str(get("hotwords", "") or ""),
                    hotwords_score=float(get("hotwords_score", 1.5)),
                    hotwords_apps=bool(get("hotwords_apps", True)),
+                   blank_penalty=float(get("blank_penalty", 0.0)),
                    compute_type=str(get("compute_type", "int8")),
                    tail_secs=float(get("tail_secs", 0.8)))
 
@@ -211,11 +218,12 @@ class HotwordSource:
 def _hotwords(cfg: "ASRConfig", tokens: str,
               extra: Callable[[], Iterable[str]] | None) -> tuple[HotwordSource, dict]:
     """The recogniser's hotword source, and the options to build it with (beam search and
-    the boost when there are hotwords, sherpa's faster greedy search when there are none)."""
+    the boost when there are hotwords, sherpa's faster greedy search when there are none),
+    with the blank penalty either way."""
     source = HotwordSource(cfg.hotwords, tokens, extra if cfg.hotwords_apps else None)
     options = ({"decoding_method": "modified_beam_search", "hotwords_score": cfg.hotwords_score}
                if source.active else {})
-    return source, options
+    return source, {**options, "blank_penalty": cfg.blank_penalty}
 
 
 def _create_stream(rec, hotwords: HotwordSource):

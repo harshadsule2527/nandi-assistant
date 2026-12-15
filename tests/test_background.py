@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -297,3 +298,31 @@ def test_autostart_shortcut_runs_nandi_start(tmp_path):
     assert found[1].endswith("-m nandi start")
     assert autostart.disable(folder=tmp_path) and autostart.status(folder=tmp_path) is None
     assert not autostart.disable(folder=tmp_path)
+
+
+def test_nandi_autostart_on_makes_the_shortcut_run_nandi_start(entry, monkeypatch, capsys):
+    """Through the CLI: the shortcut must run `nandi start` (supervised), not `nandi voice`,
+    which isn't restarted if it crashes and never switches over to adopted improvements."""
+    from nandi.health import autostart
+
+    monkeypatch.setattr(autostart.os, "name", "nt")
+    made = []
+    monkeypatch.setattr(autostart, "enable", lambda args: made.append(args) or Path("Nandi.lnk"))
+    assert entry._main(["autostart", "on"]) == 0
+    assert entry._main(["autostart", "on", "--no-voice"]) == 0
+    assert made == [["start"], ["start", "--no-voice"]]
+
+
+def test_autostart_status_flags_a_shortcut_that_skips_nandi_start(monkeypatch, capsys):
+    from nandi.health import autostart
+
+    monkeypatch.setattr(autostart.os, "name", "nt")
+    old = r"C:\nandi\.venv\Scripts\python.exe -m nandi voice --engine pipecat"
+    monkeypatch.setattr(autostart, "status", lambda folder=None: (Path("Nandi.lnk"), old))
+    assert autostart.command("status", ["start"]) == 0
+    assert "Fix it with: python -m nandi autostart on" in capsys.readouterr().out
+    monkeypatch.setattr(autostart, "status",
+                        lambda folder=None: (Path("Nandi.lnk"), r"C:\py.exe -m nandi start --no-voice"))
+    assert autostart.command("status", ["start"]) == 0
+    assert "Fix it" not in capsys.readouterr().out
+    assert not autostart.runs_nandi_start(r"C:\py.exe -m nandi starter")

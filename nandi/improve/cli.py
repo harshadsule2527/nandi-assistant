@@ -7,7 +7,7 @@ import time
 
 from .adopt import mark_rollback, open_store, other_runtimes, stage, switchover
 from .bench import METRICS, BenchResult, Verdict, _fmt
-from .cycle import improve_enabled, improve_level, run_scheduled
+from .cycle import STOPPED, improve_enabled, improve_level, run_scheduled
 from .store import ImproveStore
 
 _ENABLE_HINT = ("Self-improvement is off. Turn it on with [improve] enabled = true in "
@@ -46,8 +46,10 @@ def improve_list(config, include_all: bool = False) -> int:
     finally:
         store.close()
     state = "on" if improve_enabled(config) else "off"
+    stopped = bool(last and str(last["kind"]).endswith(STOPPED))
     print(f"Self-improvement is {state} (level {improve_level(config)}). Last run: "
-          f"{_when(last['ts']) if last else 'never'}.")
+          f"{_when(last['ts']) if last else 'never'}"
+          f"{' (stopped when you started talking; it runs again at the next quiet moment)' if stopped else ''}.")
     if not improve_enabled(config):
         print(_ENABLE_HINT)
     if new_cases:

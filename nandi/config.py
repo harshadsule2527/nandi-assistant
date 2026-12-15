@@ -102,9 +102,10 @@ rms_threshold = 500
 engine = "sherpa-offline"
 model = "models/asr/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
 threads = 4
-hotwords = "Nandi"
+hotwords = "Nandi, Hey Nandi, Hi Nandi, Okay Nandi, Hello Nandi"
 hotwords_apps = true
 hotwords_score = 1.5
+blank_penalty = 1.0
 compute_type = "int8"
 language = "en"
 tail_secs = 0.6
@@ -237,6 +238,19 @@ db_path = "data/improve.db"
 
 [stt]
 train_dir = "data/stt/train"
+keep_turns = false
+conversations_dir = "data/stt/conversations"
+wake_dir = "data/stt/wake"
+runs_dir = "data/stt/runs"
+models_dir = "models/asr"
+wsl_distro = "Ubuntu-24.04"
+wsl_python = "~/leo-stt/.venv/bin/python"
+wsl_work = "~/leo-stt/runs"
+epochs = 8
+batch = 4
+lr = 0.0005
+adapter_dim = 32
+min_free_gb = 4.5
 
 [bench]
 dir = "data/bench"

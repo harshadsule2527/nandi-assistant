@@ -16,6 +16,9 @@ process (a cross-process lock decides which):
   wait for the daily run. At most one such run with trials every ``mistake_gap_mins``.
 
 A trial stops within a second of you starting to talk to Nandi, and is tried again later.
+A run stopped that way doesn't count as the day's run (or the quiet-moment run): it is
+recorded as ``daily-stopped`` (``mistakes-stopped``), and the next quiet moment runs again,
+starting with a candidate that is due (the stopped one waits an hour).
 
 Every 15 minutes, separately, adopted changes in probation are checked (``watch``) and a
 supervised, idle Nandi restarts when a switch is waiting.
@@ -38,6 +41,7 @@ log = get_logger("nandi.improve.cycle")
 
 MAX_ATTEMPTS = 5
 DAILY, MISTAKES = "daily", "mistakes"
+STOPPED = "-stopped"    # a run's kind suffix when you talking to Nandi stopped it part-way
 
 
 def improve_enabled(config) -> bool:
@@ -54,6 +58,7 @@ class CycleReport:
     new_cases: int = 0
     tried: list[tuple[Candidate, Trial]] = field(default_factory=list)
     note: str = ""
+    stopped: bool = False    # stopped part-way: it doesn't count as this mode's run
 
     def adopted(self) -> list[tuple[Candidate, Trial]]:
         return [(c, t) for c, t in self.tried if t.decision == "adopt"]
@@ -111,17 +116,26 @@ class Cycle:
             due = sorted(due, key=lambda c: (c.owner_reason is not None, c.id))
             for c in due[:limit]:
                 if not self.keep_going():
-                    report.note = "stopped: you started talking to Nandi"
+                    report.stopped = True
                     break
                 trial = self.try_candidate(c)
                 if trial is not None:
                     report.tried.append((c, trial))
+                # A trial, or the coding agent writing a fix (no trial then), stopped part-way.
+                if (trial is not None and trial.stopped) or (trial is None and not self.keep_going()):
+                    report.stopped = True
+                    break
+            if report.stopped:
+                report.note = "stopped: you started talking to Nandi; runs again at the next quiet moment"
             self._prune()
-            # An idle-gap run that found nothing to do leaves no record (it runs often).
-            if mode == DAILY or report.tried or report.new_cases:
-                self.store.add_run(len(report.tried), report.note, kind=mode)
+            # An idle-gap run that found nothing to do leaves no record (it runs often). A
+            # stopped run is recorded under its own kind, so it isn't taken for this mode's run.
+            if mode == DAILY or report.tried or report.new_cases or report.stopped:
+                self.store.add_run(len(report.tried), report.note,
+                                   kind=mode + STOPPED if report.stopped else mode)
         log.info("improvement cycle", extra={"mode": mode, "new_candidates": report.new_candidates,
                                              "new_cases": report.new_cases,
+                                             "stopped": report.stopped,
                                              "tried": [(c.key, t.decision) for c, t in report.tried]})
         return report
 
@@ -272,16 +286,8 @@ def run_scheduled(config, notify=None, now: float | None = None, telemetry=None,
     idle = float(i("idle_mins", 15))
     store = open_store(config)
     try:
-        try:
-            from filelock import FileLock, Timeout
-        except ImportError:
-            log.warning('self-improvement needs filelock (pip install -e ".[ops]")')
-            return None
-        lock = FileLock(str(store.path) + ".lock", timeout=0)
-        try:
-            lock.acquire()
-        except Timeout:
-            log.info("self-improvement already running in another Nandi process")
+        lock = _cycle_lock(store)
+        if lock is None:
             return None
         try:
             last = store.last_run(mode)
@@ -306,6 +312,55 @@ def run_scheduled(config, notify=None, now: float | None = None, telemetry=None,
     if message is not None and notify is not None:
         notify("Nandi self-improvement", message[0], spoken=message[1])
     return report
+
+
+def _cycle_lock(store: ImproveStore):
+    """The cross-process lock only one cycle (or ``try_now``) holds at a time, acquired; None
+    if another process holds it, or filelock is missing."""
+    try:
+        from filelock import FileLock, Timeout
+    except ImportError:
+        log.warning('self-improvement needs filelock (pip install -e ".[ops]")')
+        return None
+    lock = FileLock(str(store.path) + ".lock", timeout=0)
+    try:
+        lock.acquire()
+    except Timeout:
+        log.info("self-improvement already running in another Nandi process")
+        return None
+    return lock
+
+
+class Busy(RuntimeError):
+    """Another Nandi process is running a self-improvement cycle."""
+
+
+def try_now(config, candidate: Candidate, telemetry=None) -> tuple[Candidate, Trial | None]:
+    """Remember ``candidate`` and try it now, as the daily cycle would (benchmark with and
+    without it, then adopt, propose or reject it by ``[improve] level``), for a change you
+    just made, such as ``nandi stt train``'s tuned speech model. Returns the candidate as
+    stored and its trial. Raises ``Busy`` if a cycle is running elsewhere, ``ValueError`` if
+    the same change was seen before."""
+    from ..observability import telemetry_store
+
+    store = open_store(config)
+    try:
+        lock = _cycle_lock(store)
+        if lock is None:
+            raise Busy("another Nandi process is running a self-improvement cycle")
+        try:
+            cid = store.add_candidate(candidate)
+            if cid is None:
+                raise ValueError(f"already known: {candidate.key}")
+            stored = store.candidate(cid)
+            cycle = Cycle(config, store, telemetry=telemetry if telemetry is not None
+                          else telemetry_store())
+            trial = cycle.try_candidate(stored)
+            return store.candidate(cid), trial
+        finally:
+            lock.release()
+    finally:
+        store.close()
 
 
 def watch_tick(config, notify=None, telemetry=None) -> None:

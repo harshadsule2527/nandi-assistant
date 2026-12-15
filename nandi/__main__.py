@@ -14,7 +14,7 @@
     python -m nandi research        # updates to what Nandi is built on (run | show | apply ...)
     python -m nandi improve         # what Nandi tried, adopted, proposes (run | show | adopt ...)
     python -m nandi bench           # measure Nandi's quality and speed (record | compare)
-    python -m nandi stt record      # read prompts for the speech test set (--train | status)
+    python -m nandi stt record      # read prompts for the speech test set (--train | --wake | status | review | train)
     python -m nandi mcp             # MCP servers and their tools (what Nandi may use)
     python -m nandi version
 """
@@ -113,6 +113,9 @@ def _main(argv: list[str] | None = None) -> int:
     p_voice.add_argument("--sim", action="store_true", help="legacy only: console mode, no mic/models")
     p_voice.add_argument("--real", action="store_true", help="legacy only: force real engines")
     p_voice.add_argument("--check", action="store_true", help="legacy only: report engine readiness and exit")
+    p_voice.add_argument("--keep-turns", action="store_true",
+                         help="pipecat only: keep your turns this run for nandi stt review "
+                              "(always: [stt] keep_turns = true)")
 
     p_echo = sub.add_parser("echo-check",
                             help="Pipecat voice: check Nandi doesn't hear itself on the speakers")
@@ -194,13 +197,26 @@ def _main(argv: list[str] | None = None) -> int:
     p_bench.add_argument("--count", type=int, default=None, help="record: how many sentences")
 
     p_stt = sub.add_parser(
-        "stt", help="your speech test set: record a session, or see how far it has come (record | status)",
-        description="nandi stt record [--train] [--count N]  |  nandi stt status")
-    p_stt.add_argument("action", nargs="?", default="status", choices=["record", "status"])
+        "stt", help="tune speech recognition to your voice: record takes, see progress, review "
+                    "kept conversation turns, train (record | status | review | train)",
+        description="nandi stt record [--train | --wake] [--count N]  |  nandi stt status  |  "
+                    "nandi stt review  |  nandi stt train [--dry-run [--from DIR]] [--epochs N] [--batch N] [--no-trial]")
+    p_stt.add_argument("action", nargs="?", default="status", choices=["record", "status", "review", "train"])
     p_stt.add_argument("--count", type=int, default=None,
                        help="record: prompts in this session (default 50, or 100 with --train)")
     p_stt.add_argument("--train", action="store_true",
                        help="record: the training set, hands-free (never scored by nandi bench)")
+    p_stt.add_argument("--wake", action="store_true",
+                       help="record: \"Hey Nandi\" on its own, said many ways, hands-free (36 takes, "
+                            "about 3 minutes): teaches the recogniser the name as you say it")
+    p_stt.add_argument("--dry-run", action="store_true",
+                       help="train: train, convert and score, then delete the model (Nandi unchanged)")
+    p_stt.add_argument("--from", dest="source", default=None,
+                       help="train --dry-run: take the takes from this folder of sessions")
+    p_stt.add_argument("--epochs", type=int, default=None, help="train: passes over the takes")
+    p_stt.add_argument("--batch", type=int, default=None, help="train: takes per step (GPU memory)")
+    p_stt.add_argument("--no-trial", action="store_true",
+                       help="train: if it's better, don't hand it to self-improvement; say how to switch")
 
     p_diag = sub.add_parser(
         "diagnose", help="diagnose recent failures: likely cause and fix (run | list | show | fix)",
@@ -263,7 +279,9 @@ def _main(argv: list[str] | None = None) -> int:
     if args.command == "autostart":
         from .health import autostart
 
-        return autostart.command(args.action, START_NO_VOICE if args.no_voice else START_VOICE)
+        # The shortcut runs `nandi start` (supervised: restarted if it crashes, and switched over
+        # to adopted improvements), never the bare voice or service command.
+        return autostart.command(args.action, ["start", "--no-voice"] if args.no_voice else ["start"])
 
     if args.command == "chat":
         from .client import run_text_chat
@@ -311,7 +329,7 @@ def _main(argv: list[str] | None = None) -> int:
         notifier = start_reminder_notifier(config)
         healing = start_self_healing(config, notifier)
         try:
-            run_pipecat_voice(config, announcer)
+            run_pipecat_voice(config, announcer, keep_turns=args.keep_turns)
         except ImportError as exc:
             print("Pipecat/voice deps aren't in this interpreter "
                   f"({exc}).\nRun it from the 3.12 venv:\n"
@@ -428,7 +446,20 @@ def _main(argv: list[str] | None = None) -> int:
         from .stt import record as stt_record
 
         if args.action == "record":
+            if args.wake:
+                if args.train:
+                    print("--wake and --train are separate sessions: choose one.")
+                    return 2
+                from .stt.wake import record_session as record_wake
+                return record_wake(config, args.count)
             return stt_record.record_session(config, args.count, train=args.train)
+        if args.action == "review":
+            from .stt.turns import review
+            return review(config)
+        if args.action == "train":
+            from .stt.train import train as stt_train
+            return stt_train(config, dry_run=args.dry_run, source=args.source, epochs=args.epochs,
+                             batch=args.batch, trial=not args.no_trial)
         return stt_record.status(config)
 
     if args.command == "mcp":

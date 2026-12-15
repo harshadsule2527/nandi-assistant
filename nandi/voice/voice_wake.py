@@ -67,6 +67,15 @@ class VoiceWakeStrategy(WakePhraseUserTurnStartStrategy):
         return self._voice and not self._voice_paused and self.state == _WakeState.IDLE
 
     @property
+    def awake(self) -> bool:
+        return self.state == _WakeState.AWAKE
+
+    def addressed(self, mine: bool) -> bool:
+        """Whether speech arriving now counts as said to Nandi: it's awake, or this is your
+        voice and your voice alone wakes it. (Which turns are kept for review.)"""
+        return self.awake or (mine and self.listening_for_voice)
+
+    @property
     def voice_paused(self) -> bool:
         return self._voice_paused
 
