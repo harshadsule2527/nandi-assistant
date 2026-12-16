@@ -29,6 +29,26 @@ def test_whole_utterance_no(text):
     assert _yes_no(text) == "no"
 
 
+@pytest.mark.parametrize("text", ["haan", "Haan ji.", "haan, kar do", "Han.", "Hanji", "theek hai",
+                                  "kar do na", "bilkul", "zaroor", "ho", "chalega", "हाँ", "हाँ जी।",
+                                  "ठीक है", "कर दो"])
+def test_hinglish_yes(text):
+    assert _yes_no(text) == "yes"
+
+
+@pytest.mark.parametrize("text", ["nahi", "Nahin yaar.", "mat karo", "nahi, mat karo", "rehne do", "na",
+                                  "ruko", "nako", "cancel karo", "nahi karna", "नहीं", "मत करो",
+                                  "रहने दो"])
+def test_hinglish_no(text):
+    assert _yes_no(text) == "no"
+
+
+@pytest.mark.parametrize("text", ["ji", "acha", "haan nahi", "kya hai", "ho sakta hai kal",
+                                  "haan, aur wo file bhi delete karo", "जी"])
+def test_unclear_hinglish_is_not_an_answer(text):
+    assert _yes_no(text) is None
+
+
 @pytest.mark.parametrize("text", ["Okay, what about my reminders instead",
                                   "sure but first tell me what it does",
                                   "yes and also delete the other one", "no wait", "yes no", ""])

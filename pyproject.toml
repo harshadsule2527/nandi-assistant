@@ -94,6 +94,18 @@ ops = [
     "apscheduler>=3.10,<4",
     "filelock>=3.12",
 ]
+# Monitoring dashboard (Phase 7): `nandi dashboard`, a page on 127.0.0.1 with live updates
+# (Server-Sent Events) over the local telemetry store. It only reads, except that what you
+# type in it is passed on to Nandi's own service (`nandi serve`); resource samples (psutil, and
+# GPU memory through NVML when there's an NVIDIA GPU). Nothing is sent anywhere; the page's
+# files are built ahead and committed, so running it needs no Node.
+dashboard = [
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "sse-starlette>=2.0",
+    "psutil>=5.9",
+    "nvidia-ml-py>=12",
+]
 # MCP client: tools from Model Context Protocol servers, behind Nandi's permission gate.
 mcp = [
     "mcp>=1.10,<2",
@@ -129,7 +141,7 @@ dev = [
     "pytest",
 ]
 all = [
-    "nandi-assistant[pipecat,memory,reminders,control,system,vision,usage,privacy,ops,mcp,research,web,improve,dev]",
+    "nandi-assistant[pipecat,memory,reminders,control,system,vision,usage,privacy,ops,dashboard,mcp,research,web,improve,dev]",
 ]
 
 [project.scripts]

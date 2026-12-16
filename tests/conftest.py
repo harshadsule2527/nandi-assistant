@@ -67,7 +67,9 @@ def _close_files_in(home: Path) -> None:
     try:
         from nandi import observability
         from nandi.observability import tracing
+        from nandi.observability.events import stop_events
 
+        stop_events()    # the dashboard event writer, before its store closes
         if tracing._provider is not None:   # flush pending spans before their store closes
             tracing._provider.shutdown()
             tracing.install_provider(None)

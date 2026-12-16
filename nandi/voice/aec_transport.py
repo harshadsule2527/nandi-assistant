@@ -27,7 +27,7 @@ PLAY_AHEAD_SECS = 0.15
 
 class EchoCancellingAudioTransport(BaseTransport):
     def __init__(self, canceller: EchoCanceller, *, input_device=None, output_device=None,
-                 fixed_delay_ms: int = 0, sd=None):
+                 fixed_delay_ms: int = 0, sd=None, recovery: dict | None = None):
         super().__init__()
         self._params = TransportParams(audio_in_enabled=True, audio_out_enabled=True,
                                        audio_in_sample_rate=APM_RATE,
@@ -38,6 +38,22 @@ class EchoCancellingAudioTransport(BaseTransport):
                                   device_rate=canceller.rate, input_device=input_device,
                                   output_device=output_device, fixed_delay_ms=fixed_delay_ms,
                                   sd=sd)
+        # Reopen the devices when a headset is unplugged or the mic dies (device_recovery);
+        # ``recovery`` is MicRecovery's keyword arguments, None to turn it off.
+        self.recovery = None
+        if recovery is not None:
+            from .device_recovery import MicRecovery
+            self.recovery = MicRecovery(self.device, **recovery)
+
+    def start_device(self) -> None:
+        self.device.start()
+        if self.recovery is not None:
+            self.recovery.start()
+
+    def stop_device(self) -> None:
+        if self.recovery is not None:
+            self.recovery.stop()      # first: a deliberate stop isn't a lost device
+        self.device.stop()
 
     def _on_mic(self, audio: bytes) -> None:
         if self._input is not None:
@@ -65,7 +81,7 @@ class _Input(BaseInputTransport):
         if self.sample_rate != APM_RATE:
             raise ValueError(f"mic audio must be {APM_RATE} Hz, the pipeline asked for {self.sample_rate}")
         self._loop = self.get_event_loop()
-        self._transport.device.start()
+        self._transport.start_device()
         await self.set_transport_ready(frame)
 
     def deliver(self, audio: bytes) -> None:
@@ -82,7 +98,7 @@ class _Input(BaseInputTransport):
     async def cleanup(self):
         self._loop = None
         await super().cleanup()
-        self._transport.device.stop()
+        self._transport.stop_device()
 
 
 class _Output(BaseOutputTransport):
@@ -95,7 +111,7 @@ class _Output(BaseOutputTransport):
         if self.sample_rate != self._transport.device.device_rate:
             raise ValueError(f"speaker audio must be {self._transport.device.device_rate} Hz, "
                              f"the pipeline asked for {self.sample_rate}")
-        self._transport.device.start()
+        self._transport.start_device()
         await self.set_transport_ready(frame)
 
     async def write_audio_frame(self, frame: OutputAudioRawFrame) -> bool:
@@ -114,7 +130,7 @@ class _Output(BaseOutputTransport):
 
     async def cleanup(self):
         await super().cleanup()
-        self._transport.device.stop()
+        self._transport.stop_device()
 
 
 __all__ = ["DEVICE_RATE", "EchoCancellingAudioTransport", "PLAY_AHEAD_SECS"]

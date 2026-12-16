@@ -139,6 +139,10 @@ HINGLISH_FIXED = [
     "Baarish hogi kya aaj?", "Chai bana leta hoon.", "Mummy ka phone aaya tha.",
     "Paise transfer karne hain.", "Kal subah jaldi uthna hai.", "Nandi, chup ho jao.",
     "Nandi, so jao.", "Nandi, utho.", "Nandi, sun rahe ho?", "Kya kar rahe ho, Nandi?",
+    # Answers to "Should I ...?" (the orchestrator's _yes_no): an English model hears
+    # "kar do" as "Cardew" and "bilkul" as "Bill Cole" until it has learnt them.
+    "Haan, kar do.", "Haan ji.", "Haan, theek hai.", "Bilkul, kar do.", "Zaroor.",
+    "Nahi, mat karo.", "Rehne do.", "Nahi yaar, cancel karo.", "Ho, kar.", "Nako.",
 ]
 HINGLISH_TEMPLATES = ["{app} khol do.", "{app} band karo.", "{app} chalu karo.", "Zara {app} kholna."]
 HINGLISH_TIMES = ["subah saat baje", "shaam paanch baje", "raat nau baje", "kal subah",

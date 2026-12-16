@@ -15,7 +15,8 @@ classification and agent dispatch here without touching clients or models.
 Confirmation flow: when a tool's action class is on the confirmation list,
 Nandi asks "Should I ...? Say yes or no." and parks the action per session. The
 next turn resolves it: yes runs it, no cancels it, anything else drops it and
-is handled as a normal turn. Parked actions expire after
+is handled as a normal turn. Yes and no can be English, Hinglish ("haan, kar do",
+"mat karo"), Hindi in Devanagari or Marathi ("ho", "nako"): see ``_yes_no``. Parked actions expire after
 ``[tools] confirm_timeout_secs``. Every tool action is written to the audit log.
 
 Heavy model: a turn that starts (or ends) with "think hard", "take your time" or
@@ -41,7 +42,7 @@ from typing import Callable, Iterator
 
 from ..logging_setup import get_logger
 from ..memory import MemoryStore
-from ..observability import mark_error, set_attributes, span, traced_iter
+from ..observability import emit_event, mark_error, set_attributes, span, traced_iter
 from ..models.base import Message, ModelBackend, ToolCall
 from ..tools.base import Tool
 
@@ -188,12 +189,30 @@ class _AgentUnavailable(Exception):
 
 # A confirmation must be the WHOLE utterance ("yes", "okay, go ahead"), never
 # just its first word: "Okay, what about my reminders" is not a yes.
-_YES_RE = re.compile(
-    r"(?:(?:yes|yeah|yep|yup|sure|ok|okay|confirm|confirmed|do it|go ahead|go for it)\s*)+")
-_NO_RE = re.compile(
-    r"(?:(?:no|nope|nah|cancel it|cancel|stop|don'?t do it|do not do it|don'?t|do not"
-    r"|never\s?mind|abort)\s*)+")
-_ANSWER_FILLER = {"please", "nandi", "thanks", "thank", "you", "then", "just", "now"}
+# Answers to "Should I ...?": English, Hinglish (Hindi in Latin letters, as speech
+# recognition writes it), Hindi in Devanagari, and Marathi's ho / nako.
+_YES_WORDS = (
+    r"yes|yeah|yep|yup|sure|ok|okay|confirm|confirmed|do it|go ahead|go for it"
+    r"|haa+n?|han|haanji|hanji|theek hai|thik hai|theek|thik|sahi hai|bilkul"
+    r"|zaroor|zarur|jaroor|jarur|chalega|chalo|kar do|kardo|kar de|karde"
+    r"|karo|kar dijiye|kijiye|ho jaye|hojaye|ho|hoy|kar"
+    r"|हाँ|हां|हा|ठीक है|ठीक|बिल्कुल|ज़रूर|जरूर|कर दो|करो|कर दीजिए|चलेगा|हो"
+)
+_NO_WORDS = (
+    r"no|nope|nah|cancel it|cancel|stop|don'?t do it|do not do it|don'?t|do not|never\s?mind|abort"
+    r"|nahi|nahin|nai|nahi ji|na|naa|mat|rehne do|rahne do|rehne de|ruko|ruk|ruk jao|bas"
+    r"|band karo|cancel karo|cancel kar do|nako|nako karu"
+    r"|नहीं|नही|ना|मत|रहने दो|रुको|बस|नको"
+)
+# Not answers on their own: "acha" ("oh, I see") and "ji?" ("pardon?"). "ji" is polite
+# filler around a real answer ("haan ji", "nahi ji").
+# "mat karo", "nahi karna": a "do" after a no is still a no.
+_YES_RE = re.compile(r"(?:(?:" + _YES_WORDS + r")\s*)+")
+_NO_RE = re.compile(r"(?:(?:" + _NO_WORDS + r")(?:\s+(?:kar(?:o|na|en|ein|iye|ijiye|e)?|करो|करना|कीजिए))?\s*)+")
+_ANSWER_FILLER = {"please", "nandi", "thanks", "thank", "you", "then", "just", "now",
+                  "yaar", "yar", "bhai", "abhi", "plz", "pls", "na", "ji", "जी"}
+# Letters kept when reading an answer: a-z and Devanagari (U+0900-U+097F).
+_ANSWER_CHARS = re.compile(r"[^a-z'\u0900-\u097f ]+")
 
 
 def _stream_words(text: str) -> Iterator[str]:
@@ -204,8 +223,10 @@ def _stream_words(text: str) -> Iterator[str]:
 
 def _yes_no(text: str) -> str | None:
     """'yes' / 'no' if ``text`` answers a confirmation question, else None."""
-    words = re.sub(r"[^a-z' ]+", " ", text.lower().replace("’", "'")).split()
-    t = " ".join(w for w in words if w not in _ANSWER_FILLER)
+    words = _ANSWER_CHARS.sub(" ", text.lower().replace("’", "'")).replace("।", " ").split()
+    kept = [w for w in words if w not in _ANSWER_FILLER]
+    # "na" is a filler at the end of Hinglish ("kar do na") but a no on its own.
+    t = " ".join(kept) if kept else " ".join(words)
     if _YES_RE.fullmatch(t):
         return "yes"
     if _NO_RE.fullmatch(t):
@@ -253,6 +274,7 @@ class Orchestrator:
         self.ltm = ltm
         self.audit = audit
         self.confirm_timeout = float(config.get("tools", "confirm_timeout_secs", default=60))
+        self.keep_request_text = bool(config.get("dashboard", "keep_request_text", default=True))
         self._pending: dict[str, _Pending] = {}
         self.persona = config.get("app", "persona", default="You are Nandi, a helpful assistant.")
         self.context_turns = int(config.get("memory", "context_turns", default=12))
@@ -366,9 +388,12 @@ class Orchestrator:
         ``TurnInterrupted``. Without it, a tool the model chose while you were
         interrupting still ran a moment later.
         """
+        attrs = {"nandi.session": session, "nandi.input_chars": len(user_text)}
+        if self.keep_request_text:
+            # What was asked, so a trace can show it (redacted when stored; first 200 characters).
+            attrs["nandi.request"] = user_text[:200]
         return traced_iter("nandi.turn",
-                           self._turn(user_text, session, extra_system, cancelled or _never),
-                           **{"nandi.session": session, "nandi.input_chars": len(user_text)})
+                           self._turn(user_text, session, extra_system, cancelled or _never), **attrs)
 
     def _turn(self, user_text: str, session: str, extra_system: str | None,
               cancelled: Callable[[], bool] = _never) -> Iterator[str]:
@@ -411,6 +436,9 @@ class Orchestrator:
             else:
                 log.warning("heavy model %s isn't pulled (run: ollama pull %s); using the resident model",
                             self.heavy.model, self.heavy.model)
+                emit_event("model.heavy_fallback", self.heavy.model, status="warning",
+                           summary=f"heavy model {self.heavy.model} isn't pulled; used the resident model",
+                           details={"reason": "not pulled"})
                 yield HEAVY_MISSING
         if model_opts is None:
             yield from self._model_turn(user_text, session, extra_system, None, cancelled)
@@ -430,6 +458,9 @@ class Orchestrator:
                         self.heavy.model, exc)
             mark_error(f"heavy model failed: {exc}")
             set_attributes(**{"nandi.heavy_fallback": True})
+            emit_event("model.heavy_fallback", self.heavy.model, status="error",
+                       summary=f"heavy model {self.heavy.model} failed before answering; used the "
+                               "resident model", details={"reason": str(exc)[:300]})
             yield HEAVY_FAILED
             yield from self._model_turn(user_text, session, extra_system, None, cancelled)
             return

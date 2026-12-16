@@ -11,8 +11,12 @@ Starts one background scheduler that runs:
     failing check followed by a diagnosis (one notification with the cause and the fix);
   * the idle review: at the next quiet moment after something went wrong while you talked
     to Nandi, a diagnosis of it, and (self-improvement on) a try at fixing it (``idle``);
-  * telemetry cleanup, daily (keeps ``[observability] retention_days`` of spans);
+  * telemetry cleanup, daily (keeps ``[observability] retention_days`` of spans, events,
+    logs and resource samples, and ``[dashboard] info_log_days`` of INFO logs);
+  * resource samples for the dashboard, every ``[dashboard] resource_secs``: CPU and memory
+    of each Nandi process, GPU, and the models Ollama has loaded;
   * the app usage sampler, every ``[usage] interval_secs``, and its daily cleanup;
+  * the morning brief at ``[brief] at``, when set;
   * the research agent (Phase 4) and the self-improvement cycle and probation watch
     (Phase 6), when turned on.
 """
@@ -184,6 +188,8 @@ def start_self_healing(config, notifier=None) -> SelfHealing:
         owner = BackgroundOwner.from_config(config)
         owner.held()           # the first Nandi to start owns the shared jobs; others wait their turn
         healing.owner = owner
+        from ..observability import set_owner_probe
+        set_owner_probe(owner.owns)   # the dashboard shows which process runs the shared jobs
         shared = owner.guard   # jobs only the owning Nandi process runs
         if w("enabled", True):
             sched.every("watchdog", float(w("interval_secs", 30)), watchdog.tick)
@@ -196,14 +202,25 @@ def start_self_healing(config, notifier=None) -> SelfHealing:
                 except ValueError as exc:
                     log.error("bad [health] cron entry %r: %s", expr, exc)
         if store is not None:
-            keep = float(config.get("observability", "retention_days", default=7))
-            prune = shared(lambda: store.prune(span_days=keep, health_days=max(keep, 30)))
+            keep = float(config.get("observability", "retention_days", default=30))
+            info_keep = float(config.get("dashboard", "info_log_days", default=7))
+            prune = shared(lambda: store.prune(span_days=keep, health_days=max(keep, 30),
+                                               info_log_days=min(info_keep, keep)))
             sched.cron("telemetry-prune", "17 3 * * *", prune)
             sched.once("telemetry-prune-startup", 60, prune)
+            if config.get("dashboard", "enabled", default=True):
+                from ..observability.samplers import ResourceSampler
+                sampler = ResourceSampler(store, ollama_host=config.get("models", "ollama", "host",
+                                                                         default="http://localhost:11434"))
+                sched.every("dashboard-resources", float(config.get("dashboard", "resource_secs", default=30)),
+                            shared(sampler.sample), first_in=15)
         from ..usage.tracker import schedule_usage
         # App usage: which app is in front, every few seconds (only this owning process
         # counts, so two open Nandis don't double it).
         schedule_usage(config, sched, shared)
+        from ..tools.morning_brief import schedule_brief
+        # [brief] at = "HH:MM": the morning brief every day at that time.
+        schedule_brief(config, sched, shared, _notify)
         from .idle import schedule_idle_review
         # Something went wrong while you talked: diagnose it (and, self-improvement on, try
         # a fix) at the next quiet moment, not at tomorrow's run.

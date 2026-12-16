@@ -56,6 +56,13 @@ class BackgroundOwner:
             log.info("this Nandi process now runs the background jobs")
             return True
 
+    def owns(self) -> bool:
+        """True when this process holds the lock now. Unlike ``held`` it never takes the lock,
+        so the dashboard heartbeat can report ownership without changing it."""
+        if self._lock is None:
+            return True
+        return bool(self._lock.is_locked)
+
     def guard(self, fn: Callable[[], object]) -> Callable[[], object]:
         """``fn`` as a job that only runs in the owning process."""
         def run():

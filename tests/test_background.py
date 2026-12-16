@@ -229,7 +229,7 @@ def entry(tmp_path, monkeypatch):
     import nandi.__main__ as entry
 
     monkeypatch.setattr(entry, "load_config", lambda: _config(tmp_path))
-    monkeypatch.setattr(entry, "_init_logging", lambda config, service="nandi": None)
+    monkeypatch.setattr(entry, "_init_logging", lambda config, service="nandi", **kw: None)
     return entry
 
 

@@ -33,6 +33,11 @@ def build_orchestrator(config) -> Orchestrator:
     if manager is not None:
         # A provider, not a fixed list: a server that reconnects later still gets its tools offered.
         registry.add_provider(McpToolset(manager, int(config.get("mcp", "max_result_chars", default=4000))))
+    # The dashboard's capability list (and the resource sampler re-checks it for MCP tools).
+    from .observability import telemetry_store
+    from .observability.samplers import publish_capabilities, watch_registry
+    watch_registry(registry)
+    publish_capabilities(telemetry_store(), registry, force=True)
     permissions = load_permissions(config)
     orch = Orchestrator(config, backend, memory, registry=registry,
                         permissions=permissions, ltm=ltm, audit=AuditLog(db_path),

@@ -153,6 +153,11 @@ def install_provider(provider) -> None:
     _tracer = provider.get_tracer("nandi") if provider is not None else None
 
 
+def current_provider():
+    """Nandi's tracer provider (None when tracing is off), to add span processors to."""
+    return _provider
+
+
 def flush(timeout_millis: int = 5000) -> None:
     if _provider is not None:
         _provider.force_flush(timeout_millis)

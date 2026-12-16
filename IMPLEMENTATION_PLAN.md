@@ -140,6 +140,10 @@ Target: **< 800 ms to first spoken word**, via streaming at every stage.
 - **Built on OpenTelemetry** (`ops` extra), exporting to a local SQLite store instead of a
   collector, so it stays offline. Metrics are derived from spans. Moving to a home server
   later only means adding an OTLP exporter.
+- **Dashboard (Phase 7, planned):** `nandi dashboard` is its own local process. It reads
+  `telemetry.db` (spans plus new events, logs, heartbeats, capabilities and resources
+  tables) and pushes updates to the browser over Server-Sent Events, so it keeps working
+  when Nandi is down.
 
 ### 4.7 Scheduler
 - Local cron-like scheduler to trigger self-healing checks and (Phase 4) research runs at
@@ -303,6 +307,26 @@ remembers context — fully offline.
       secrets said in words and long random tokens (hex left alone: git hashes, trace ids).
       Idea from OpenUltron's analytics redaction. Not retroactive; STT training turns are
       left as said.
+- [x] Mic recovery (2026-12-15, `nandi/voice/device_recovery.py`, `DeviceAudio.reopen`):
+      an unplugged headset, a Bluetooth drop or waking from sleep reopens the mic and
+      speakers on the Windows defaults instead of leaving Nandi deaf. Triggers: Core Audio
+      device events (pycaw `MMNotificationClient`), or no mic blocks for 3 s / a stream that
+      stopped. PortAudio reads the device list once, so a reopen re-initializes it
+      (`sd._terminate/_initialize`); reopens are serialized (two at once would reset PortAudio
+      under each other). No mic: says so once, retries 2/3/5/10 s. Live: a killed mic
+      stream came back in 1.5 s; a reopen takes ~0.7 s. Not covered: the PyAudio fallback
+      without echo cancellation. Physical unplugging still to be confirmed by the user.
+- [x] Morning brief (2026-12-15, `nandi/tools/morning_brief.py`): "good morning" (before
+      noon), "brief me", "what does my day look like": today's calendar, reminders due
+      today, yesterday's screen time and, with `[web]` on, the headlines; each part only
+      when it has something. `python -m nandi brief`; `[brief] at` delivers it daily as a
+      notification. Eval placement (3 runs per case): after calendar_read, nothing got worse.
+- [x] Hinglish yes/no (2026-12-15, `_yes_no` in the orchestrator): "haan, kar do",
+      "theek hai", "mat karo", "rehne do", Devanagari, Marathi "ho" / "nako". "acha" and
+      "ji" alone aren't yes. Limit: the English Parakeet model hears "haan", "nahi", "nako"
+      but turns "kar do" / "bilkul" / "theek hai" into English sound-alikes (tested with
+      Nandi's own voice); hotwords helped some words and broke "haan", so not used. The
+      answers were added to the Hinglish STT training prompts: the fine-tune is the fix.
 - [x] Coding agent (Aider in an isolated git worktree; never merges or pushes).
 - [x] On-demand heavy model path (local). *`[models.heavy]` (`qwen3-coder:30b`, chosen after
       benchmarking on the target laptop: ~28 s cold load, ~15 tok/s vs the 7B's ~23). Used
@@ -473,8 +497,392 @@ autonomy level the owner chose. Order: after Phase 2's cloud item, before the §
       by a Nandi that stopped is tried again. Tests: `tests/test_background.py` (13) and 4 more
       in `tests/test_improve.py`.*
 
+### Phase 7 — Observability dashboard (planned 2026-12-15)
+
+**Goal.** One local page that answers, within seconds of opening it: what is Nandi doing
+right now, which capabilities exist and which are running, how well they perform, which
+services are up, what failed and why, how long things take, and which models are in use.
+It is an operations and debugging tool. It does not replace voice as the primary interface
+(§1), and it is not the companion overlay (see "Later").
+
+**Rules for this phase.**
+1. **Real data only.** Every number comes from runtime instrumentation or a named data
+   source. No mock data and no hard-coded statuses in the dashboard. A service with no
+   recent data shows **Unknown** (or **Not instrumented**), never healthy by default.
+2. **Monitoring never hurts Nandi.** All new writes go through bounded, non-blocking queues
+   (like the existing `BatchSpanProcessor`). When a queue is full, events are dropped and
+   counted, never waited on. A failure in monitoring code is logged and swallowed. Measure
+   turn latency with and without the new instrumentation, and keep the difference under
+   ~5 ms per turn.
+3. **The dashboard is its own process.** `nandi dashboard` reads the local stores and keeps
+   working when Nandi, Ollama or a dependency is down, so it can show that they are down.
+4. **Local and offline.** It binds to `127.0.0.1` only. All frontend libraries are bundled
+   (no CDN, no web fonts from the internet). Nothing is sent anywhere (§1, no online or paid
+   services).
+5. **No secrets.** Everything stored is already redacted by `nandi/redact.py` (logs, audit
+   log, memory, spans). The dashboard API also redacts again on the way out. The service
+   token is never shown.
+6. **Build on what exists.** Reuse the OpenTelemetry spans, `TelemetryStore`, health checks,
+   the audit log, diagnoses and the background owner. Extend them; don't rewrite them.
+
+**What already exists (audit 2026-12-15).**
+- Traces: OpenTelemetry spans in `data/telemetry.db` for `nandi.turn` (with `nandi.intent`:
+  confirm / tool / agent / chat, and the heavy-model flags), `nandi.model` (backend, model,
+  `nandi.first_chunk_ms` = time to first token, `nandi.chunks`, `nandi.cancelled`),
+  `nandi.tool`, `nandi.memory.recall`, `nandi.http.chat`, the health, diagnosis, snapshot,
+  watchdog, improve and research spans, plus Pipecat's STT / TTS / turn spans (metrics on).
+- Logs: JSON lines in `logs/nandi.log` with trace and span ids. They rotate at 2 MB × 5,
+  which is only a few days of history.
+- Audit log (`audit_log` in `data/nandi.db`): every tool action with status, ok and a
+  redacted message.
+- Health: 8 checks (Ollama + model, database, MCP, config, disk, turn errors, latency,
+  watchdog components), stored in `health_checks`, every `[health] interval_secs` (300 s).
+- Diagnoses (`diagnoses` table): cause, confidence and fix steps for failures.
+- Capabilities: the tool registry (about 19 built-in tools) plus MCP tools.
+- Redaction everywhere (`nandi/redact.py`).
+
+**Gaps this phase closes.**
+- No "running now" view: spans are stored only when they finish.
+- No token counts: Ollama's last chunk has `prompt_eval_count` / `eval_count` /
+  `eval_duration`, and Nandi drops them.
+- Model fallback (`FailoverBackend`) and mic recovery (`device_recovery`) only write log
+  lines, not events.
+- Turn spans don't say what was asked (the request text isn't kept), so a trace can't show
+  the original request.
+- History: spans are kept 7 days and the logs only a few days. A 30-day view needs more.
+- Health coverage: nothing checks the vision model, the audio devices, the scheduler jobs
+  (usage sampler, morning brief, research, improve), the reminder notifier, the embedding
+  model or the voice model files. Outages can take up to 5 minutes to show.
+- Liveness: nothing says "this Nandi process is alive" between health runs.
+- No live channel: the HTTP service answers whole requests only, and refuses browser pages.
+
+**Architecture (decided).**
+
+```
+ Nandi processes (voice / service / notifier)          nandi dashboard (own process)
+ ┌──────────────────────────────────────────┐          ┌───────────────────────────────┐
+ │ spans (OTel) ─► BatchSpanProcessor ──────┼─► spans  │ FastAPI + uvicorn, 127.0.0.1  │
+ │ span starts  ─► event queue ─────────────┼─► events │  read-only SQLite connections │
+ │ logs         ─► QueueHandler ────────────┼─► logs   │  tails events/logs by rowid   │
+ │ health, failover, mic, alerts ───────────┼─► events │  ─► SSE stream to the browser │
+ │ heartbeat (every 10 s) ──────────────────┼─► procs  │  REST for history and detail  │
+ │ capability snapshot (at start) ──────────┼─► caps   │  static UI (bundled assets)   │
+ └──────────────────────────────────────────┘          └───────────────────────────────┘
+                     data/telemetry.db (WAL; several writers, one reader)
+```
+
+- **Transport: SQLite as the bus, SSE to the browser.** Nandi already has several
+  processes writing `telemetry.db` in WAL mode, so new tables there need no new IPC and
+  survive restarts. The dashboard server tails new rows by `rowid` (one indexed query
+  about every 0.5 s, on the server only) and pushes them to the browser over Server-Sent
+  Events (`sse-starlette`). Event ids are rowids, so a reconnecting browser sends
+  `Last-Event-ID` and gets what it missed. The browser reconnects with backoff. If the SSE
+  stream is down, the page falls back to refreshing every 15 s and says it's not live. SSE
+  instead of WebSockets because the flow is one-way, and SSE has the resume behaviour built
+  in.
+- **Server:** FastAPI + uvicorn (already installed through `mcp` / Pipecat; add them to a
+  new `dashboard` extra). Read-only API: overview, activity, traces/{id}, capabilities and
+  their history, services and their history, logs (filters), errors/{id}, models,
+  analytics?window=1h|24h|7d|30d, alerts, stream.
+- **Access:** `127.0.0.1` only. The `Host` header is checked (as in `nandi/service/server.py`).
+  `nandi dashboard` opens the browser with a one-time code, swapped for an `HttpOnly`,
+  `SameSite=Strict` session cookie. Only the dashboard's own origin is accepted. The API
+  is read-only in this phase, with one exception added in the redesign (2026-12-16):
+  `POST /api/chat` passes what the owner types to Nandi's own service (`nandi serve`,
+  `[dashboard] service_url`), with the service token read server-side. It needs the session
+  cookie, a JSON body and an `X-Nandi-Dashboard` header; every other write is refused.
+- **Frontend:** TypeScript, built with Vite. *(Built without Preact: plain TypeScript
+  modules render each view, so there is no runtime dependency at all.)* The built files are committed under
+  `nandi/dashboard/static/`, so running Nandi never needs Node, only changing the UI does.
+  uPlot for the time-series charts in Trends, and hand-drawn SVG / canvas for the Line
+  and the Score (see "Design direction"), which no chart library draws. No CSS framework
+  and no component kit: Nandi's own design tokens. `nandi dashboard --window` shows it in
+  a pywebview window (Edge WebView2) instead of the browser.
+
+**Design direction (owner's rule: nothing ordinary).** The owner rejected a common
+dashboard look. This is not the usual template: a sidebar, a row of KPI number cards,
+identical rounded panels, a neon accent on black. The design comes from what Nandi is: a
+voice assistant whose work is a rhythm of turns (you speak, it hears, thinks, acts,
+speaks). Every visual choice below was checked against "would this look the same in any
+SaaS dashboard?" and changed if it would. Draft, to be approved on a clickable mockup
+before D4 starts.
+
+- **The one bold element: the Line.** A full-width live band across the top of every
+  page, the last 15 minutes by default (zoom out to a day). Four lanes, in a turn's
+  order: *hear* (STT), *think* (memory recall + model), *act* (tools), *speak* (TTS).
+  Each turn draws its real spans as segments in those lanes, so a glance shows what
+  Nandi is doing now (the right edge), how long things take (segment widths), gaps,
+  and where something failed (a notch in the lane, never a red flood). Lane position is
+  the main encoding and each lane is labelled, so colour is never the only cue. This
+  replaces the "big numbers on top" hero: the answer to "is Nandi OK?" is the rhythm
+  itself, plus one sentence.
+- **Health as one sentence, not a grid of tiles.** Under the Line: "Listening. All 11
+  services answer. 1 alert: the vision model is missing." Every clause is a link to its
+  detail. Unknown is said in words ("the notifier hasn't reported for 12 minutes"),
+  never shown as green.
+- **Traces as a score.** A turn's detail page reads like a line of music: your words on
+  top, Nandi's reply on the bottom, the steps between them on the same four lanes and
+  the same time axis as the Line, so the two views read the same way. Expanding a step
+  shows its attributes, linked log lines and errors. Not the usual waterfall of grey
+  bars.
+- **Services as a real map, kept secondary.** Nandi's core in the middle, its real
+  dependencies around it (Ollama and its three models, the SQLite stores, MCP servers,
+  audio devices, scheduler jobs), drawn from the health data. A connection carries a
+  short pulse when it's used. Only one per service, never decorative.
+- **Errors as case files.** A failure opens one page with what happened, where (file
+  and line), the affected turn, the impact (did you get a reply, was a fallback used),
+  and the cause and fix from `diagnoses`. Calm: a critical mark and an icon + label,
+  with text in the normal ink.
+- **Navigation by asking, not a sidebar.** Five views (Now, Traces, Capabilities,
+  Services, Trends) in a thin top bar, plus a command box (`/` or Ctrl+K) that takes an
+  execution id, a tool name or "errors today". Keyboard-first.
+- **Motion: one moment.** On load the Line draws in once. After that, only the live
+  edge moves, and only while Nandi is working. Nothing else animates on its own.
+  `prefers-reduced-motion` stops both. Motion otherwise only answers a click (expand,
+  open).
+- **Colour.** Night `#141B2D` (page), Dusk `#1C2540` (raised areas), Rule `#2C3657`
+  (lines), Moon `#E6E9F5` (text), Haze `#9AA3C2` (secondary text). No separate accent
+  hue: the live edge and focus use Moon. Lane colours, validated with the dataviz
+  skill's `validate_palette.js` in dark mode on Night (adjacent pairs, every check
+  passes; worst CVD ΔE 15.1, normal-vision 19.4, all ≥ 4.6:1 contrast): hear `#e24d8b`,
+  think `#338ced`, act `#00a888`, speak `#9887ef`. This order matters: blue next to
+  violet, or aqua next to rose, fails. Status colours are reserved and never used for
+  lanes: good `#0aac23`, warning `#fbb315`, serious `#f18a59`, critical `#dc3c3d`
+  (critical is 3.9:1, fine for marks but not for text, so status text stays in Moon
+  with an icon).
+- **Type.** Fonts already on Windows, so nothing is downloaded and it works offline:
+  Bahnschrift (a DIN-style instrument face with tabular figures) for headings, numbers,
+  times and axis labels; Segoe UI Variable Text for body text; Nirmala UI as the
+  fallback for Devanagari in transcripts; Cascadia Mono only for log lines. Body text is
+  15 px, labels 12.5–13 px and the main numbers 24–40 px. (Anek was the first choice,
+  but the v1 mockup showed it can't be relied on without bundling a web font.)
+- **Words.** Plain, in the interface's voice: "Ollama stopped answering at 14:02. Turns
+  used the fallback reply for 3 minutes." Not "ERROR: upstream unavailable".
+- **Quality floor.** Readable down to a laptop at 1280 px (a phone layout is
+  secondary), visible keyboard focus, a table view for every chart, no information in
+  colour alone.
+
+**Data added to `telemetry.db`.**
+- `events`: kind, ts, process, trace_id / span_id, name, status, summary, and redacted JSON
+  details. Kinds: span start (from a `SpanProcessor.on_start`), health status change,
+  model fallback / back, mic reopen / no mic, alert opened / resolved, process start / stop.
+- `logs`: ts, level, logger, process, trace_id, span_id, message, exception (redacted).
+  Written by a stdlib `QueueHandler` / `QueueListener`. WARNING and above are always
+  stored; INFO is stored up to `[dashboard] log_level`, and DEBUG only when asked. The JSON
+  file log stays as it is (diagnosis reads it).
+- `processes`: one row per Nandi process (pid, command, started, last heartbeat, owner of
+  background jobs, version / git commit). A heartbeat older than 3 intervals = down.
+- `capabilities`: name, description, the functions offered to the model, confirmation
+  class, source (built-in / MCP server), enabled or disabled and why. Written at start and
+  whenever MCP tools change.
+- `resources`: CPU and RAM of each Nandi process (psutil), GPU memory and use (NVML via
+  `nvidia-ml-py`, optional), and which models Ollama has loaded (`/api/ps`). Sampled every
+  30 s by the background owner.
+- New span attributes: `nandi.tokens.in`, `nandi.tokens.out`, `nandi.tokens_per_sec` on
+  `nandi.model`; on `nandi.turn` the route, the session, and a request summary (redacted,
+  first 200 characters; `[dashboard] keep_request_text = false` turns it off).
+- Retention: `[observability] retention_days` default 30 (spans, events, logs,
+  resources), INFO logs 7 days. The prune job already exists.
+
+**Status rules (shown in the UI exactly as defined here).**
+- **Capability:** *Executing* (a start event with no end yet), *Failed* (its last run
+  failed), *Disabled* (turned off by config, permissions or `[apps] deny`, with the reason),
+  *Idle* (otherwise), *Never used* (no runs in the window). Success rate, average and p95
+  time, and last run come from `nandi.tool` spans and the audit log.
+- **Service:** *Online*, *Degraded* (a WARN check, or slow responses), *Offline* (FAIL or
+  unreachable), *Unknown* (no result newer than 2 check intervals). Uptime is computed from
+  the `health_checks` history.
+- **Nandi itself:** *Running* (fresh heartbeat), *Not responding* (stale heartbeat, process
+  alive), *Stopped*.
+
+**Steps.**
+- [x] **D1 — Instrumentation.** *(done 2026-12-15)* The `events`, `logs`, `processes`, `capabilities` and
+      `resources` tables, with a schema version and migration in `TelemetryStore`.
+      Span-start events. The log `QueueHandler`. Token counts from Ollama. Model fallback,
+      heavy-model fallback and mic recovery events. Heartbeats. The request summary.
+      Retention. Tests: a full queue drops instead of blocking; a missing or locked DB
+      doesn't break a turn; nothing unredacted reaches the new tables; turn latency
+      overhead stays under the 5 ms target.
+- [ ] **D2 — Health coverage.** New checks: the vision model is present in Ollama,
+      audio input/output devices (from `device_recovery` state), scheduler jobs (last run,
+      next run, missed runs), the reminder notifier, the embedding model, the STT / TTS
+      model files, and the web / research sources only when `[web]` is on (otherwise *Not
+      enabled*). A cheap fast probe of Ollama (`/api/version`, every `[dashboard]
+      probe_secs`, default 15 s) so an outage shows within seconds. A *Unknown* state
+      for stale results. Each check reports response time, last success, last failure and
+      the failure reason.
+- [x] **D3 — Dashboard server.** *(done 2026-12-16; also `/api/services/{name}`,
+      `/api/system` (does `nandi serve` answer?) and `POST /api/chat`)* `nandi dashboard [--port 8766] [--window]`: the
+      `nandi/dashboard/` package, the read-only API, the SSE stream with resume, sign-in by
+      one-time code, Host / Origin checks. Tests: it starts and serves with Nandi stopped,
+      with `telemetry.db` missing, and with a locked DB; no secret leaves the API.
+      Document the command in the README.
+- [x] **D4a — Design mockup, approved before D4.** A clickable mockup of Now (the Line +
+      the health sentence), a trace Score and an error case file, filled with a real
+      recorded session from `telemetry.db` (no invented numbers). The owner approves or
+      redirects it. Made with the frontend-design and dataviz skills, and critiqued
+      against the generic-dashboard checklist (sidebar, KPI cards, identical panels, neon
+      accent, monospace labels, eyebrow labels) before it's shown.
+      *v1 built 2026-12-15 and rejected by the owner as beginner-level: flat navy
+      space, small flat text, faint outlined boxes on the Line, no real instruments, a
+      font that never loaded, and it was judged from a 600 px preview. v2 rebuilt the
+      same day, waiting for the owner's verdict. It keeps the data model, lanes and case
+      file, and adds:
+      depth (layered panels and lit backgrounds);
+      a Vitals ring with one arc per health check;
+      a "Who is using Ollama" strip, where amber marks time shared with a background job;
+      first-word bars against the 5 s threshold;
+      "Running now" with live timers;
+      a services map with moving lines while a model works;
+      a health rail above the Line;
+      lanes that grow to fit stacked tracks.
+      Lesson: the owner wants a rich, premium instrument, not austere minimalism, and
+      every view must be checked at 1440×900.
+      v3 (same day, after "good, now fine-tune it, interactive but not messy"):
+      the Nandi logo in the header and at the centre of the services map;
+      a scrubber under the header for the whole replay, which you can click or drag;
+      drag across the Line to zoom into a stretch of time, with "Reset zoom";
+      click a lane's name to show only that lane;
+      hovering any turn lights it up in every panel and dims the rest;
+      keyboard shortcuts (Space, ←/→, N/P, 1–3, [ ], Esc, ?);
+      the legend moved under the Line;
+      the unbuilt views were removed from the navigation. v1 is kept beside it as `mockup.v1.html`.
+      Files:
+      `data/design/dashboard-mockup/mockup.html` (git-ignored; it holds real transcripts).
+      It replays 15 Dec 10:46–10:55 at 1–40× speed, with 2-minute, 5-minute and whole-window zoom
+      and a Ctrl+K box. `export_replay.py` beside it re-exports the data and rebuilds the
+      page. Things the mockup taught:
+      (1) overlapping work needs stacked tracks inside a lane (two turns and a background
+      job ran at once);
+      (2) the Line needs zoom, because a few busy minutes get squeezed;
+      (3) a model call reads best as an outline while waiting for the first word, then
+      filled while writing;
+      (4) the 5-minute health check showed Ollama down 10:47–10:52, but the log says it
+      was answering again at 10:47:08 (this is D2's fast probe);
+      (5) the turn that failed at 10:53 overlapped the research agent's
+      `qwen3-coder:30b` calls on the same Ollama, which Nandi's own diagnosis didn't
+      mention. The case file's "Also on Ollama at the time" section is what showed this.
+      (6) "time waiting while shared" must be a union of intervals, or two turns waiting
+      at once double-count it.*
+- [ ] **Logo (draft 2026-12-15, `data/design/logo/index.html`).** Nandi's head seen
+      from the front:
+      ears open to the sound waves coming in, after the temple custom of whispering
+      wishes into Nandi's ear, which he carries to Shiva;
+      horns rising like Shiva's crescent;
+      the tripundra on the forehead;
+      a temple bell at the neck.
+      v2 (the owner asked for a hologram like OpenUltron's live particle orb): Nandi's head
+      is drawn in about 11,000 points of light. They are rendered with WebGL2 and additive
+      light, with a soft halo pass and a 2D-canvas fallback, above a turning projector ring.
+      The light moves differently in each voice state and takes that state's
+      dashboard lane colour:
+      - resting: breathes;
+      - heard its name: bursts and re-forms;
+      - listening (rose): streams flow into the ears;
+      - thinking (blue): specks spiral into the tripundra;
+      - working (teal): a crescent circles the horns, and the three lines light up in turn;
+      - speaking (violet): the bell swings and sends out ripples;
+      - something broke (red): glitch tears.
+      The head turns toward the pointer. Reduced motion starts it still, and picking a
+      state is the owner asking for motion. Same shape and story as v1; only the technique
+      is borrowed, not Ultron's look or code. v1, SVG only, is in `index.v1.html`. The line
+      mark stays for small sizes (favicon, tray, header) because points of light blur
+      below about 160 px. For D4, move it into the Vite app (raw WebGL2 or vendored
+      three.js). Its states then read the real bus events (`stt`/`turn`/`nandi.model`/
+      `nandi.tool`/`tts` spans) instead of the demo tour, and the voice level comes from
+      the mic meter. The owner approved v2 for now (2026-12-15) and plans more changes later.
+- [x] **D4 — Core UI.** *(done 2026-12-16, then redesigned the same day.)* The first build
+      followed the mockup; the owner judged it "another generic, AI-generated dashboard" and
+      asked for a complete redesign around the approved hologram. The redesign:
+      - **The hologram is the page's centre.** The logo v2 is ported faithfully to
+        `ui/src/holo.ts` (same points, shaders and per-state motion) and driven by the live
+        state, derived in `ui/src/live.ts` from running spans: `nandi.tool` → working,
+        `tts` → speaking (a wake acknowledgement → heard its name), a running turn →
+        thinking, `stt` or the seconds after a wake → listening, a turn that just failed or
+        a critical issue → error, no live process → greyed "Not running". The page sits on
+        the hologram's own void, so the projection has no frame.
+      - **One persistent presence column** (hologram, state sentence, a box to type to
+        Nandi, the microphone): centre stage on the home page between "What Nandi relies
+        on" and "Right now", docked on the left on every other page, a strip on tablets.
+      - **Plain-words operations** (`ui/src/ops.ts`): each request as its real steps
+        (asked → understood as → recalled → model → tool → said / failed).
+      - **System** grouped by what each part is for, with state (Healthy / Degraded /
+        Unavailable / Connecting / Unknown, shape + word), what it affects, when it was
+        checked and how to fix it. **Issues**: what, where, when, impact, automatic
+        recovery seen in the log, what to do; the top bar always shows the count.
+      - No cards, gradients or glow: hairlines on the void; the six state lights are the
+        only saturated colour. Responsive at 1280 / 1100 / 700 px. Reduced motion holds
+        the hologram still (state changes still show), with an *Animate* switch.
+      Known gap, shown as such rather than invented: no "needs setup" data for
+      capabilities. (The mic level and the mute, gaps at first, were added the same day:
+      see "Voice levels and mute" below.)
+      As first specified: Now (the Line, the health sentence, what's running and the live activity feed (time,
+      execution id, task, capability, status, duration). Traces: the Score for each
+      turn's real steps (memory recall → model → tool → model → reply, plus STT / TTS for
+      voice), each step expandable to its attributes, errors and linked log lines.
+      Capabilities list and detail page. Services map, list and detail page with
+      history. Logs with filters (time, component, level, capability, execution id).
+      The command box. Screenshot each view and critique it before calling it done.)
+- [x] **Voice levels and mute (2026-12-16).** The voice process serves its live levels and
+      the mic mute on 127.0.0.1 (`nandi/voice/control.py`: an OS-chosen port and a per-run
+      token in `data/run/voice.json`, local Host only, no web pages). Not in
+      `telemetry.db`: ten samples a second would grow it forever. Levels are measured where
+      the sound really is: the mic after echo cancellation and the half-duplex gate
+      (`MicGate`), Nandi's voice as the output transport writes it to the speakers. The
+      mute replaces mic audio with silence of the same length, so wake-word detection and
+      speech recognition get nothing while VAD timing is kept; it is saved in
+      `data/run/mic_muted.json` and survives restarts. The dashboard follows voice's
+      `/stream` in one thread (`nandi/dashboard/voice.py`), relays it as
+      `/api/voice/stream`, and passes the mute through `POST /api/voice/mute` (guarded like
+      `/api/chat`). The page shows only what voice reports: the hologram's listening and
+      speaking motion follows the real levels (the drawn rhythm when voice doesn't report),
+      a meter by the mic line, and a Mute button that changes only once voice confirms.
+      `python -m nandi mic on|off|status` does the same from the command line, or sets how
+      the next voice run starts. Events `mic.muted` / `mic.unmuted` go to the activity
+      feed. Pipecat voice only (the old voice loop has no control channel).
+- [ ] **D5 — Models, analytics and resources.** Which model is loaded where, calls, tokens
+      in / out, time to first token, tokens per second, failures, timeouts, fallback
+      events and heavy-model use. Analytics for 1 h / 24 h / 7 d / 30 d: tasks, success
+      rate, time per task, per capability, model latency, errors over time, service
+      uptime, CPU / RAM / GPU. Computed by SQL over spans. An hourly rollup table is added
+      only if the 30-day queries turn out slow.
+- [ ] **D6 — Alerts.** Rules in `[dashboard.alerts]` (thresholds: latency, error rate,
+      repeated failures of one capability, a service offline, a model fallback, a stale
+      heartbeat, a stopped background job). Evaluated by the background owner, so they
+      work without the dashboard open, and stored in an `alerts` table (opened /
+      resolved). Notified through the existing notifier, without duplicating the
+      `[health] notify` notifications. Shown in the dashboard with severity and time. A
+      "Nandi stopped" alert can't come from Nandi itself: the dashboard raises it from the
+      heartbeat when it's open.
+- [ ] **D7 — Error detail and failure testing.** The error page joins what happened (the
+      span and its error), where (component, file and line from the stack trace in the
+      log), the affected turn or job, the impact (did the user get a reply, was a
+      fallback used), and the cause and fix from `diagnoses` when one exists, or a
+      "Diagnose" pointer to `nandi diagnose` when not. Failure scenarios tested end to
+      end: Ollama stopped, model timeout, out of GPU memory, an MCP server dead, a tool
+      that raises, the DB locked, the mic unplugged, Nandi killed, and the dashboard
+      restarted mid-stream.
+- [ ] Docs: README commands and config, this plan, and `tests/test_dashboard*.py`.
+
+**Left out on purpose.**
+- API cost, rate limits and per-provider endpoint panels: every model runs locally on
+  Ollama, so cost is always 0 and there are no rate limits. The models page says "local"
+  once instead of showing empty or invented numbers.
+- Separate "intent detection → planning → capability selection" stages: Nandi doesn't
+  have those as steps (the fast path matches a phrase, otherwise the model picks a tool
+  through function calling). The trace shows the real steps and the `nandi.intent` /
+  route attributes.
+- App usage (`data/app_usage.db`): it's about the owner, not Nandi's health. It is not part
+  of this dashboard.
+- Controls (restart a component, disable a tool, run a check now): not in this phase.
+  When added, they go through the same permission gate and audit log as every other
+  action.
+
 ### Later — "server" evolution
 - [ ] Move core service to a home server; desktop/phone/room-mics become clients.
+- [ ] **Companion overlay.** A small always-on-top window: listening / thinking / speaking
+      state, the live transcript, what Nandi is doing, confirm / cancel buttons for risky
+      actions, and a typing fallback. It uses the event stream built in Phase 7.
 
 ---
 

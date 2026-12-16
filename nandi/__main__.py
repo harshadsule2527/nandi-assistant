@@ -28,16 +28,20 @@ from .config import load_config
 from .logging_setup import setup_logging
 
 
-def _init_logging(config, service: str = "nandi") -> None:
+def _init_logging(config, service: str = "nandi", live: bool = False, tracing: bool = True) -> None:
+    """Logging, and (``tracing``) telemetry; ``live`` also feeds the dashboard (long-running
+    processes only)."""
     setup_logging(
         level=config.get("logging", "level", default="INFO"),
         log_dir=config.resolve_path(config.get("logging", "dir", default="logs")),
         console_level=config.get("logging", "console_level", default="WARNING"),
     )
+    if not tracing:
+        return
     from .observability import setup_observability
 
     try:
-        setup_observability(config, service_name=service)
+        setup_observability(config, service_name=service, live=live)
     except Exception:  # noqa: BLE001 - telemetry problems must never stop Nandi starting
         import logging
 
@@ -141,6 +145,8 @@ def _main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("health", help="run Nandi's health checks now (exit code 1 if any fail)")
 
+    sub.add_parser("brief", help="your morning brief: today's calendar, reminders, yesterday's PC time, news")
+
     p_usage = sub.add_parser("usage", help="which apps you used and for how long (today, last week, ...)")
     p_usage.add_argument("period", nargs="*", help="today (default), yesterday, this week, last 7 days, monday, ...")
     p_usage.add_argument("--app", help="just this app, e.g. chrome")
@@ -237,6 +243,22 @@ def _main(argv: list[str] | None = None) -> int:
                            description="e.g. nandi supervise serve | nandi supervise voice --engine pipecat")
     p_sup.add_argument("nandi_args", nargs=argparse.REMAINDER, help="the nandi command to keep running")
 
+    p_dash = sub.add_parser(
+        "dashboard", help="open the local monitoring dashboard in your browser",
+        description="Runs the monitoring page on http://127.0.0.1 (its own process, so it works while "
+                    "Nandi is stopped) and opens it, signed in. It only reads Nandi's data, except what "
+                    "you type to Nandi and the mic mute. Running it again while it runs just opens the "
+                    "browser.")
+    p_dash.add_argument("--port", type=int, default=None, help="port (default [dashboard] port, 8766)")
+    p_dash.add_argument("--no-browser", action="store_true", help="print the link instead of opening it")
+
+    p_mic = sub.add_parser(
+        "mic", help="mute or unmute the microphone of the running voice (on | off | status)",
+        description="off: Nandi hears nothing (its mic audio is replaced with silence) until you turn it "
+                    "on again; it stays muted across restarts. Works while voice runs, or sets how the "
+                    "next voice run starts. The dashboard has the same switch.")
+    p_mic.add_argument("action", choices=["on", "off", "status"])
+
     sub.add_parser("version", help="print version")
 
     args = parser.parse_args(argv)
@@ -253,8 +275,11 @@ def _main(argv: list[str] | None = None) -> int:
     service = args.command
     if args.command == "voice":
         service = f"voice-{args.engine}"
-    _init_logging(config, service=f"nandi-{service}")
-    if args.command not in ("supervise", "start", "autostart"):
+    # The dashboard and `nandi mic` are tools, not Nandi: they don't trace themselves or count as a Nandi process.
+    _init_logging(config, service=f"nandi-{service}", live=args.command in _RUNTIMES,
+                  tracing=args.command not in ("dashboard", "mic"))
+    # Nor do they run Nandi: a self-improvement switch needn't wait for them.
+    if args.command not in ("supervise", "start", "autostart", "dashboard", "mic"):
         from .improve.adopt import register_runtime
 
         register_runtime(config)   # a self-improvement switch waits while Nandi runs
@@ -374,9 +399,21 @@ def _main(argv: list[str] | None = None) -> int:
             notifier.stop()
         return 0
 
+    if args.command == "mic":
+        from .voice.control import mic_command
+        return mic_command(config, args.action)
+
+    if args.command == "dashboard":
+        from .dashboard import run_dashboard
+        return run_dashboard(config, port=args.port, open_browser=not args.no_browser)
+
     if args.command == "health":
         from .health.cli import run_health
         return run_health(config)
+
+    if args.command == "brief":
+        from .tools.morning_brief import run_brief_cli
+        return run_brief_cli(config)
 
     if args.command == "usage":
         from .usage.cli import run_usage

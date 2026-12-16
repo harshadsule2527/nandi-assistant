@@ -136,7 +136,18 @@ poll_seconds = 15
 [observability]
 enabled = true
 db_path = "data/telemetry.db"
-retention_days = 7
+retention_days = 30
+
+[dashboard]
+enabled = true
+port = 8766
+heartbeat_secs = 10
+resource_secs = 30
+log_level = "INFO"
+info_log_days = 7
+keep_request_text = true
+queue_size = 5000
+service_url = "http://127.0.0.1:8765"
 
 [health]
 enabled = true

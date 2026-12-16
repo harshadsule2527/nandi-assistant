@@ -51,6 +51,10 @@ with any Python 3.11+. `--help` after any command lists its options.
 | `.venv\Scripts\python -m nandi supervise voice --engine pipecat` | What `nandi start` runs: any Nandi command, restarted if it crashes. |
 | `.venv\Scripts\python -m nandi usage` | Which apps you used today and for how long. Any period works: `usage yesterday`, `usage last week`, `usage last 7 days --app chrome`. |
 | `.venv\Scripts\python -m nandi usage --clear` | Delete all recorded app usage (asks first). |
+| `.venv\Scripts\python -m nandi brief` | Your morning brief: today's calendar, reminders still to come, yesterday's PC time and, with `[web]` on, the headlines. |
+| `.venv\Scripts\python -m nandi dashboard` | **See what Nandi is doing.** Opens a local page (127.0.0.1:8766) with Nandi's hologram, what it's doing now, what it relies on and whether that works, every request step by step, its capabilities, issues and logs. Type to Nandi there too (needs `nandi serve` or `nandi start`). See [Dashboard](#dashboard-phase-7). |
+| `.venv\Scripts\python -m nandi mic off` / `on` / `status` | Mute the microphone of the running voice (Nandi hears nothing until `mic on`, even across restarts), turn it back on, or see which. With voice stopped, sets how it starts next. The dashboard has the same switch. |
+| `.venv\Scripts\python -m nandi dashboard --no-browser` / `--port 8767` | The same, printing the sign-in link instead of opening it / on another port. Running it again while it runs prints the link of the one already open. |
 | `.venv\Scripts\python -m nandi notifier` | Fire reminders on time (toast and beep) when nothing else of Nandi's runs; voice, chat and `serve` already do it. `--speak` also says them aloud. |
 
 **Voice setup and checks**
@@ -617,6 +621,18 @@ on its own that isn't one of those is dropped, and logged as `not an interruptio
 Parakeet or Whisper the words come once you pause, so an interruption lands then rather than on your
 first syllable. While Nandi is quiet, your turn still starts as soon as you speak.
 
+### When the mic changes (unplugging a headset)
+
+With echo cancellation on, Nandi reopens the mic and speakers by itself when a headset is
+unplugged or plugged in, a Bluetooth headset drops or connects, or the PC wakes from sleep,
+instead of going deaf. It notices from Windows' own device events, or from the mic sending no
+sound for `[voice] mic_stall_secs` (3) seconds. It then opens the current Windows default
+devices; reopening takes under a second. You get a notification and a console line naming
+the mic it's listening on now, at most one a minute. If there's no mic at all, it says so
+once ("I've lost the microphone") and keeps trying every few seconds until you connect one.
+Set `[voice] mic_recovery = false` to turn it off. Without echo cancellation (the PyAudio
+fallback) the mic isn't reopened: restart Nandi after changing devices.
+
 ### When Nandi thinks you've finished (end of turn)
 
 After `vad_stop_secs` of silence (default 0.4 s), Pipecat's Smart Turn model (a small model
@@ -711,7 +727,14 @@ allow = ["git status", "ipconfig"]             # whole-word prefixes: not "git p
 
 **Confirmation:** for any action class in `[confirmation] require_for`, Nandi asks *"Should I
 …? Say yes or no."* Answer yes/no (typed or spoken); saying anything else drops the action,
-and it expires after `[tools] confirm_timeout_secs` (default 60s).
+and it expires after `[tools] confirm_timeout_secs` (default 60s). Hinglish, Hindi and
+Marathi answers count too: "haan", "haan ji, kar do", "theek hai", "bilkul", "हाँ", "ho" for
+yes; "nahi", "mat karo", "rehne do", "nahi yaar, cancel karo", "नहीं", "nako" for no. "acha"
+and "ji" on their own aren't taken as yes (they can mean "I see" or "pardon?"). Typed, these
+always work. Spoken, they depend on the speech recognizer, which is an English model: it hears
+"haan", "nahi" and "nako" correctly, but "kar do" can come out as "Cardew" and "bilkul" as
+"Bill Cole", and then the action is dropped (never run). Recording the Hinglish prompts in
+`nandi stt record` and fine-tuning teaches it these answers.
 
 **Safety rules enforced in code:** nothing is overwritten (copy/move refuse an existing
 destination); delete sends to the **Recycle Bin** (needs `pip install -e ".[control]"`);
@@ -769,6 +792,23 @@ the whole vision model on the GPU (Ollama's own split left a quarter on the CPU,
 took over a minute), and `num_ctx = 4096` is enough for a full-HD screenshot while leaving
 GPU memory for other apps. Needs `uv pip install -e ".[vision]"` and
 `ollama pull qwen3-vl:4b-instruct` once.
+
+## Morning brief
+
+Say "good morning" (before noon), "brief me", "give me my morning brief" or "what does my
+day look like?" for one short summary of your day:
+
+> Good morning. It's Tuesday, 15 December. You have 2 things on your calendar: Mom's birthday
+> and Standup at 10 am. Reminders today: pay rent at 6 pm. 1 reminder has no time set.
+> Yesterday you were on the PC for 4 hours, mostly Google Chrome and Visual Studio Code.
+> In the news: ...
+
+Each part is said only when it has something: today's events from your `.ics` calendar
+(`[calendar] ics_path`), reminders still due today, yesterday's screen time (app usage) and,
+when `[web] enabled = true`, the top `[brief] news_items` headlines (offline, the rest still
+comes). Choose the parts with `[brief] sections`. After noon "good morning" is just a greeting.
+The same in a terminal: `python -m nandi brief`. With `[brief] at = "08:30"` it arrives every
+day at that time as a notification, spoken when voice is running.
 
 ## App usage
 
@@ -897,7 +937,7 @@ Switching embedders is safe: existing facts are re-embedded on the next start.
 
 ## Tool-calling evals
 
-`evals/tool_calls.jsonl` holds 112 things a user might say and the tool Nandi should pick
+`evals/tool_calls.jsonl` holds 117 things a user might say and the tool Nandi should pick
 (or none). The eval asks Nandi what it *would* do and scores it. Nothing is executed: the
 tools see only a throwaway folder and a fixed list of apps.
 
@@ -1174,6 +1214,48 @@ agent (`[research] enabled`); model and setting trials work offline.
 Records are kept in `data/improve.db`, adoption undo files in `data/improve/adoptions/`, and
 the last `keep_trials` trial folders (each with its `trial.log`) in `~/.nandi/trials`.
 
+## Dashboard (Phase 7)
+
+`python -m nandi dashboard` opens a page on `http://127.0.0.1:8766` that shows what Nandi is
+doing, live, from its own telemetry (`data/telemetry.db`). Nothing leaves the machine: the
+server listens on 127.0.0.1 only, refuses other sites, and signs your browser in with a
+one-time link. Install it with `pip install -e ".[dashboard]"` (FastAPI, uvicorn,
+sse-starlette, psutil). It runs fine with Nandi stopped; it then says so.
+
+- **Nandi** (home): the hologram in the middle shows Nandi's state, each in its own
+  movement and light: resting, heard its name, listening, thinking, working (a tool is
+  running), speaking, and something failed; it greys out when Nandi isn't running. Under it:
+  what it is doing in one sentence, a box to type to it, and the microphone. Left: everything
+  it relies on and whether that works. Right: the request it's on, step by step, and what
+  happened before. Below: its capabilities and the last 15 minutes on four lanes (hear,
+  think, act, speak).
+- **Activity**: the four lanes over any window (15 min to 24 h), zoom by dragging, click a
+  moment to look back; every request and background job in plain words, each opening to its
+  steps and then to every span, attribute and log line; who shared Ollama; time to first word.
+- **Capabilities**, **System** (each part with its state, what it affects, when it was
+  checked and how to fix it), **Logs** (filters), **Issues** (what's wrong, where, since when,
+  the impact, any automatic recovery, what to do). `Ctrl K` finds anything; `?` lists keys.
+
+**Your voice and the mute.** While voice runs, the hologram's listening and speaking motion
+follows the real sound (your voice as Nandi hears it, after echo cancellation, and Nandi's own
+voice as it plays), and a meter sits by the microphone line. **Mute** (or `M`) makes Nandi hear
+nothing: its mic audio is replaced with silence, so neither the wake word nor speech
+recognition gets anything. The button changes only once voice confirms, and the mute stays
+across restarts until you unmute (here, or `python -m nandi mic on`). The levels and the mute
+travel over a small server inside the voice process (127.0.0.1, a per-run token in
+`data/run/voice.json`, `[voice] control`); they are never stored. When voice isn't running,
+or is an older one without it, the page says so and the hologram falls back to a drawn rhythm.
+
+What it doesn't show, because Nandi doesn't report it yet: whether a capability needs setup
+(shown as "not reported"). Parts with no recent result say **Unknown**, never Healthy. With your system set to reduce motion, the hologram
+holds still (state changes still show); *Animate* under it turns motion on.
+
+Typing works through Nandi's service: the dashboard server passes what you type to `POST
+/chat` on `[dashboard] service_url` with the token from `data/service.token`, as session
+`dashboard`; the page never sees the token. Changing the page needs Node: `cd
+nandi/dashboard/ui`, `npm install`, `npm run build` (writes `nandi/dashboard/static/`, which
+is committed, so running the dashboard never needs Node).
+
 ## Layout
 
 ```
@@ -1190,7 +1272,8 @@ nandi/
                      # volume / media / brightness / lock (system_control.py),
                      # "what's on my screen" with a local vision model (screen_read.py),
                      # "what apps did I use today" (app_usage.py),
-                     # "click Save" in app windows through UI Automation (desktop_click.py)
+                     # "click Save" in app windows through UI Automation (desktop_click.py),
+                     # "good morning" / "brief me" (morning_brief.py)
   windows.py         # top-level windows: which program owns one, its friendly name, z-order
   usage/             # app usage: the foreground-app sampler and its store, periods, `nandi usage`
   evals/             # tool-calling eval runner (cases live in evals/tool_calls.jsonl)
@@ -1203,9 +1286,13 @@ nandi/
   mcp_client/        # MCP servers' tools behind the permission gate; `nandi mcp`
   research/          # Phase 4: guarded fetcher, release/feed watchers, proposals; `nandi research`
   improve/           # Phase 6: benchmark, candidates, trials, switchover/undo, probation; `nandi improve`
-  voice/             # STT / TTS engines, wake and echo handling, the old loop (+ console sim)
+  voice/             # STT / TTS engines, wake and echo handling, mic recovery, levels and mute for the
+                     # dashboard (control.py, `nandi mic`), the old loop (+ console sim)
   stt/               # your speech test and training sets, "Hey Nandi" takes, kept conversation turns, tuning; `nandi stt`
   service/           # HTTP wrapper around the orchestrator
+  dashboard/         # Phase 7: `nandi dashboard` server (data.py queries, server.py API + SSE, service.py
+                     # types to `nandi serve`, voice.py relays levels and the mute), ui/ (TypeScript + Vite
+                     # source), static/ (the built page)
   client/            # text REPL
 config/              # nandi.toml, permissions.toml
 evals/               # eval cases
@@ -1252,8 +1339,13 @@ so test turns and errors stay out of your telemetry, log, diagnoses and idle che
   "volume up" / "brightness down" go (`system_step_percent`).
 - `[vision]` — screen reading: the local vision model, how long it stays loaded, the
   screenshot size, and keeping it all on the GPU.
+- `[brief]` — the morning brief: which parts, how many headlines, and a daily time.
 - `[usage]` — app usage: on/off, how often to look, when you count as idle, how many days
   to keep, apps never to count, and renaming apps (`[usage.names]`).
+- `[voice] control` — serve live sound levels and the mic mute to the dashboard (default on).
+- `[dashboard]` — the local dashboard's port, the address of Nandi's service it types to
+  (`service_url`), heartbeats, resource sampling, how long info logs are kept, and whether
+  traces show what you asked (`keep_request_text`).
 - `[web] enabled = false` — internet access (search, news, page reading), **off by default**;
   also the browser and profile that "open <site>" uses.
 - `[improve]` / `[bench]` — self-improvement: on/off, autonomy level, schedule, supply-chain

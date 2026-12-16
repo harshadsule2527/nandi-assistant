@@ -84,6 +84,15 @@ ignore = []                              # apps never counted, by name or progra
 # [usage.names]                          # rename apps: program file name = what to call it
 # "agy" = "Antigravity"
 
+[brief]
+# Morning brief ("good morning", "brief me", "what does my day look like?", python -m nandi brief):
+# today's calendar, reminders still to come, yesterday's time on the PC and, when [web] is
+# enabled, the top headlines. "Good morning" gives it only before noon.
+sections = ["calendar", "reminders", "usage", "news"]   # drop any you don't want
+news_items = 3
+at = ""                                  # "08:30" = every day at that time, as a notification
+                                         # (spoken when voice is running); "" = only when you ask
+
 [agent]
 # Model-driven tool calling: for anything the fixed phrases don't catch, the
 # model decides whether to answer or to use tools (open apps/files, write
@@ -137,6 +146,12 @@ noise_suppression = true                 # also clean background noise from the 
 # can't hear itself (no interrupting on speakers). false = full duplex, for headphones only.
 half_duplex = true
 half_duplex_tail_secs = 0.5              # keep the mic muted this long after Nandi stops (room echo)
+# Mic recovery (with echo cancellation): when a headset is unplugged, a Bluetooth headset
+# drops or connects, or the PC wakes from sleep, reopen the mic and speakers (the Windows
+# defaults) instead of going deaf. You get a notification saying which mic it's on now.
+mic_recovery = true
+mic_stall_secs = 3                       # no sound blocks from the mic for this long = it's gone
+control = true                           # serve live levels and the mic mute to the dashboard (127.0.0.1, per-run token)
 vad_stop_secs = 0.4                      # Pipecat: silence before your speech counts as finished. Smart Turn (a
                                          # small model) then judges whether the sentence is complete and waits up
                                          # to 3 s more if not, so this needn't cover pauses. Lower = Nandi replies
@@ -278,7 +293,22 @@ poll_seconds = 15
 # and the health checks read them. Needs pip install -e ".[ops]" (off without it).
 enabled = true
 db_path = "data/telemetry.db"
-retention_days = 7                       # spans older than this are deleted daily
+retention_days = 30                      # spans, events, logs and resource samples older than this are deleted daily
+
+[dashboard]
+# The local monitoring page (python -m nandi dashboard), a separate process that reads
+# data/telemetry.db and serves http://127.0.0.1:<port> only. Every Nandi process feeds it
+# through a bounded, non-blocking queue: when the queue is full, data is dropped and
+# counted, never waited on. Nothing is sent anywhere.
+enabled = true                           # false: no events, logs, heartbeat or resource samples
+port = 8766
+heartbeat_secs = 10                      # "Nandi stopped" shows after 3 missed heartbeats
+resource_secs = 30                       # CPU, memory, GPU and loaded models
+log_level = "INFO"                       # lowest level kept in the dashboard (WARNING and up always are)
+info_log_days = 7                        # INFO and DEBUG rows are kept this long
+keep_request_text = true                 # show what you asked in traces (redacted, first 200 characters)
+queue_size = 5000
+service_url = "http://127.0.0.1:8765"     # Nandi's service (python -m nandi serve): the command box types to it
 
 [health]
 # Health checks (Ollama, database, disk, failing turns, latency), run in the background

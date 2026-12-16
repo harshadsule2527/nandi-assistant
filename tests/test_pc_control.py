@@ -137,6 +137,26 @@ def test_no_cancels_and_other_text_supersedes():
             _close(orch)
 
 
+
+def test_hinglish_answers_to_should_i(monkeypatch):
+    pytest.importorskip("send2trash")
+    import nandi.tools.file_ops as file_ops
+    trashed = []
+    monkeypatch.setattr(file_ops, "_trash", lambda p: trashed.append(p))
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        work, perms = _file_env(tmp)
+        orch = _orch(tmp, perms, [FileOpsTool(perms)])
+        try:
+            orch.handle("delete notes.txt", "s")
+            assert orch.handle("mat karo yaar", "s") == "Okay, cancelled."
+            assert trashed == []
+            orch.handle("delete notes.txt", "s")
+            assert "Recycle Bin" in orch.handle("haan, kar do", "s")
+            assert trashed == [(work / "notes.txt").resolve()]
+        finally:
+            _close(orch)
+
 def test_confirmation_expires():
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)

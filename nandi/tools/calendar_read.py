@@ -67,8 +67,18 @@ def _parse_ics(text: str) -> list[dict]:
                 cur["summary"] = val.strip()
             elif key == "DTSTART":
                 cur["start"] = _parse_dt(val)
+                cur["all_day"] = len(val.strip()) == 8      # a date with no time: all day
             elif key == "DTEND":
                 cur["end"] = _parse_dt(val)
+    return events
+
+
+def events_between(ics_path: str, first: date, last: date) -> list[dict]:
+    """Events starting on the days ``first``..``last``, in time order (also used by the
+    morning brief). Raises OSError if the file can't be read."""
+    text = Path(ics_path).read_text(encoding="utf-8", errors="ignore")
+    events = [e for e in _parse_ics(text) if e.get("start") and first <= e["start"].date() <= last]
+    events.sort(key=lambda e: e["start"])
     return events
 
 
@@ -108,15 +118,11 @@ class CalendarReadTool(Tool):
                 "No calendar is configured. Export an .ics file from your calendar "
                 "and set [calendar] ics_path in config/nandi.toml.",
             )
+        start_day, end_day = self._window_bounds(args.get("window", "today"))
         try:
-            text = Path(self.ics_path).read_text(encoding="utf-8", errors="ignore")
+            events = events_between(self.ics_path, start_day, end_day)
         except OSError as exc:
             return ToolResult(False, f"Couldn't read the calendar file: {exc}")
-
-        start_day, end_day = self._window_bounds(args.get("window", "today"))
-        events = [e for e in _parse_ics(text)
-                  if e.get("start") and start_day <= e["start"].date() <= end_day]
-        events.sort(key=lambda e: e["start"])
 
         label = args.get("window", "today")
         if not events:

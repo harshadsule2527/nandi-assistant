@@ -127,3 +127,8 @@
 {"id": "clk-5", "category": "click", "say": "accept the cookie popup in edge", "tool": "desktop_click", "args": {"action": "click", "target": "accept"}}
 {"id": "clk-6", "category": "click", "say": "switch to the Library tab in Spotify", "tool": "desktop_click", "args": {"target": "library", "app": "spotify"}}
 {"id": "clk-7", "category": "chat", "say": "how do I right click on a laptop touchpad", "tool": null}
+{"id": "brf-1", "category": "brief", "say": "brief me", "tool": "morning_brief"}
+{"id": "brf-2", "category": "brief", "say": "what does my day look like", "tool": "morning_brief"}
+{"id": "brf-3", "category": "brief", "say": "catch me up on my day before I start work", "tool": "morning_brief"}
+{"id": "brf-4", "category": "brief", "say": "anything I should know about today?", "tool": "morning_brief"}
+{"id": "brf-5", "category": "chat", "say": "what's a good morning routine for focus", "tool": null}

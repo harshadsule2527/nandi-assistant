@@ -3,7 +3,7 @@
 Phase 1 safe tools: reminders, file lookup (permitted dirs only), calendar
 read (local .ics), remember/recall. Phase 2 PC-control tools: open any
 installed app, volume / media / brightness / lock (system_control), screen reading
-with a local vision model (screen_read), app usage (app_usage), desktop clicks (desktop_click), open files, write-and-open documents, command runner, file ops
+with a local vision model (screen_read), app usage (app_usage), the morning brief (morning_brief), desktop clicks (desktop_click), open files, write-and-open documents, command runner, file ops
 and the coding agent (drives Aider), all bounded by config/permissions.toml
 and confirmed per its ``[confirmation] require_for`` list. Each tool can be
 reached by its phrase pattern or by the model through function calling.
@@ -63,13 +63,26 @@ def build_registry(config, ltm=None) -> ToolRegistry:
         pass
     apps = AppIndex(aliases=perms.allowed_apps(), deny=perms.denied_apps())
 
+    from .web import OpenWebsiteTool, WebSettings, WebTool
+    web = WebSettings.from_config(config)
+    web_tool = WebTool(web)
+    usage_store = None
+    if sys.platform == "win32":
+        from ..usage.tracker import UsageSettings, UsageStore
+        usage = UsageSettings.from_config(config)
+        usage_store = UsageStore(UsageSettings.db_path(config)) if usage.enabled else None
+    ics_path = config.get("calendar", "ics_path", default="")
+
     registry = ToolRegistry()
     registry.register(RemindersTool(store))
     registry.register(FileLookupTool(perms))
-    registry.register(CalendarReadTool(ics_path=config.get("calendar", "ics_path", default="")))
-    from .web import OpenWebsiteTool, WebSettings, WebTool
-    web = WebSettings.from_config(config)
-    registry.register(WebTool(web))             # news fast path; search/read only when [web] enabled
+    registry.register(CalendarReadTool(ics_path=ics_path))
+    from .morning_brief import BriefSettings, MorningBriefTool
+    # "Good morning" / "what does my day look like": calendar, reminders, yesterday's PC
+    # time and the news, from the tools around it.
+    registry.register(MorningBriefTool(BriefSettings.from_config(config), reminders=store,
+                                       ics_path=ics_path, web=web_tool, usage=usage_store))
+    registry.register(web_tool)                 # news fast path; search/read only when [web] enabled
     registry.register(OpenWebsiteTool(web))     # before files and apps: "open youtube.com", "... in chrome"
     from .screen_read import ScreenReadTool, VisionSettings
     if VisionSettings.from_config(config).enabled:
@@ -78,16 +91,13 @@ def build_registry(config, ltm=None) -> ToolRegistry:
         # text in this window" called it 3/3; next to the system controls, 0/3.
         registry.register(ScreenReadTool.from_config(config))
     if sys.platform == "win32":  # which app is in front: Windows APIs
-        from ..usage.tracker import UsageSettings, UsageStore
         from .app_usage import AppUsageTool
-        usage = UsageSettings.from_config(config)
         # Registered even when tracking is off, so "what apps did I use?" gets "it's off",
         # not a made-up answer from the model. Placed by the eval again (3 runs per case,
         # 2026-12-15): here, nothing got worse, and "show me which programs are running"
         # (3/3) and a reminder case (0/3 -> 3/3) got better; next to the system controls,
         # that command request was never run (0/3).
-        store_u = UsageStore(UsageSettings.db_path(config)) if usage.enabled else None
-        registry.register(AppUsageTool(store_u, enabled=usage.enabled))
+        registry.register(AppUsageTool(usage_store, enabled=usage.enabled))
         from .desktop_click import DesktopClickTool
         # "Click Save", "what can I click in Chrome": Windows UI Automation. Eval (3 runs per
         # case, 2026-12-15): in every position it made qwen2.5:7b answer "I already paid the

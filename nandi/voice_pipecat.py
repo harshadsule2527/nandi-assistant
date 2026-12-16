@@ -333,17 +333,71 @@ def _build_half_duplex_gate(tail_secs: float = 0.5):
     return HalfDuplexGate()
 
 
-def _audio_io(config):
+def _build_mic_gate(meter):
+    """Measure the mic for the dashboard, and make the mute real.
+
+    Placed last among the mic stages (after echo cancellation and the half-duplex gate), so
+    the level is what Nandi actually hears. While ``meter.muted``, every mic frame is replaced
+    with silence of the same length: wake-word detection and speech recognition get nothing,
+    while the pipeline keeps its timing (VAD and turn detection still see audio arrive).
+    """
+    from pipecat.frames.frames import Frame, InputAudioRawFrame
+    from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+
+    from .voice.control import level_of
+
+    class MicGate(FrameProcessor):
+        async def process_frame(self, frame: "Frame", direction: "FrameDirection"):
+            await super().process_frame(frame, direction)
+            if direction == FrameDirection.DOWNSTREAM and isinstance(frame, InputAudioRawFrame):
+                if meter.muted:
+                    frame = InputAudioRawFrame(audio=bytes(len(frame.audio)),
+                                               sample_rate=frame.sample_rate,
+                                               num_channels=frame.num_channels)
+                else:
+                    meter.mic(level_of(frame.audio))
+            await self.push_frame(frame, direction)
+
+    return MicGate()
+
+
+def _meter_speaker(output, meter) -> None:
+    """Measure Nandi's voice as it goes to the speakers, for the dashboard.
+
+    Pipecat hands each audio frame to the output transport's ``write_audio_frame`` when it is
+    about to play (the echo-cancelling transport keeps at most ``PLAY_AHEAD_SECS`` queued; the
+    local one writes blocking), so measuring there keeps the level in step with what you
+    hear. Frames queued earlier in the pipeline would run ahead of the sound.
+    """
+    from .voice.control import level_of
+
+    write = output.write_audio_frame
+
+    async def write_audio_frame(frame):
+        meter.speaker(level_of(frame.audio))
+        return await write(frame)
+
+    output.write_audio_frame = write_audio_frame
+
+
+def _audio_io(config, meter=None):
     """The mic/speaker transport and the stages that start the pipeline: its input, then
-    (without echo cancellation) a gate that mutes the mic while Nandi speaks."""
+    (without echo cancellation) a gate that mutes the mic while Nandi speaks, then (with a
+    ``meter``) the level meter and the dashboard's mute."""
     from pipecat.transports.local.audio import LocalAudioTransport, LocalAudioTransportParams
 
     echo = setup_echo_cancellation(config)
     if echo is not None:
         # Mic and speakers driven together so Nandi's voice is removed in step with playback.
         from .voice.aec_transport import EchoCancellingAudioTransport
+        recovery = None
+        if config.get("voice", "mic_recovery", default=True):
+            from .scheduler.notify import deliver
+            recovery = {"stall_secs": float(config.get("voice", "mic_stall_secs", default=3)),
+                        "notify": lambda title, text, spoken: deliver(title, text, spoken=spoken)}
         transport = EchoCancellingAudioTransport(
-            echo, fixed_delay_ms=int(config.get("voice", "echo_delay_ms", default=0)))
+            echo, fixed_delay_ms=int(config.get("voice", "echo_delay_ms", default=0)),
+            recovery=recovery)
     else:
         transport = LocalAudioTransport(
             LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True))
@@ -356,6 +410,9 @@ def _audio_io(config):
               flush=True)
         stages.append(_build_half_duplex_gate(
             float(config.get("voice", "half_duplex_tail_secs", default=0.5))))
+    if meter is not None:
+        stages.append(_build_mic_gate(meter))
+        _meter_speaker(transport.output(), meter)
     return transport, stages
 
 
@@ -449,7 +506,13 @@ async def _run(config, announcer: VoiceAnnouncer | None = None, keep_turns: bool
     except Exception as exc:  # noqa: BLE001
         log.debug("model warmup failed: %s", exc)
 
-    transport, mic_stages = _audio_io(config)
+    # Live levels and the mic mute, served to the dashboard (nandi/voice/control.py).
+    from .voice.control import MuteStore, VoiceMeter, mute_file, start_control
+    meter = VoiceMeter(MuteStore(mute_file(config)))
+    transport, mic_stages = _audio_io(config, meter)
+    if meter.muted:
+        print("[microphone muted: Nandi hears nothing. Unmute from the dashboard or with "
+              "python -m nandi mic on]", flush=True)
 
     wake_phrases = [str(p) for p in config.get("voice", "wake_phrases", default=[]) or []]
     # Wake on your voice (any words) once you've enrolled; needs a wake gate to open.
@@ -563,7 +626,12 @@ async def _run(config, announcer: VoiceAnnouncer | None = None, keep_turns: bool
               'follow-ups. Ctrl+C to stop.')
     else:
         print('Nandi (Pipecat) ready. Just start talking. Ctrl+C to stop.')
-    await _run_workers(worker, announcer)
+    control = start_control(config, meter)
+    try:
+        await _run_workers(worker, announcer)
+    finally:
+        if control is not None:
+            control.stop()
 
 
 def run_pipecat_voice(config=None, announcer: VoiceAnnouncer | None = None,

@@ -5,6 +5,9 @@
 * Metrics: computed from those spans (``TelemetryStore.operation_stats``).
 * Logs: JSON log lines carry the ``trace_id`` / ``span_id`` of the span that
   was current, so a log line can be joined to its trace.
+* Dashboard data (Phase 7): span starts, state changes, log records, a heartbeat,
+  the capabilities on offer and resource samples, through a non-blocking queue
+  (``nandi.observability.events``).
 
 This is the input to self-healing: health checks read error rates and
 latencies from here, and every health run is recorded here too.
@@ -24,9 +27,11 @@ from .tracing import (
     traced_iter,
 )
 from .tracing import enabled as tracing_enabled
+from .events import emit_event, event_sink, record_resource, set_owner_probe
 
 __all__ = [
-    "OperationStats", "SpanRecord", "TelemetryStore", "current_ids", "flush", "mark_error",
+    "OperationStats", "SpanRecord", "TelemetryStore", "current_ids", "emit_event", "event_sink",
+    "flush", "mark_error", "record_resource", "set_owner_probe",
     "open_store", "set_attributes", "setup_observability", "span", "telemetry_store",
     "traced_iter", "tracing_enabled",
 ]
@@ -43,11 +48,14 @@ def open_store(config) -> TelemetryStore:
     return TelemetryStore(store_path(config))
 
 
-def setup_observability(config, service_name: str = "nandi") -> TelemetryStore | None:
+def setup_observability(config, service_name: str = "nandi", live: bool = False) -> TelemetryStore | None:
     """Open the store and start tracing, once per process.
 
     ``service_name`` tells processes apart in the data (``nandi-serve``,
-    ``nandi-voice``, ...). Returns None when ``[observability] enabled`` is false.
+    ``nandi-voice``, ...). ``live`` (the long-running processes: voice, chat, ``serve``,
+    the notifier) also starts the dashboard feed: span starts, logs and a heartbeat. One-shot
+    commands only store their finished spans. Returns None when ``[observability] enabled``
+    is false.
     """
     global _store
     if _store is not None:
@@ -58,6 +66,11 @@ def setup_observability(config, service_name: str = "nandi") -> TelemetryStore |
     setup_tracing(store, service_name=service_name)
     set_trace_id_provider(current_ids)
     _store = store
+    if live and config.get("dashboard", "enabled", default=True):
+        from .events import start_events
+        from .tracing import current_provider
+
+        start_events(store, config, service_name, provider=current_provider())
     return store
 
 

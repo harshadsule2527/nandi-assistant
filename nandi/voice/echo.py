@@ -27,6 +27,7 @@ the device delay PortAudio reports as a hint.
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable
 
 import numpy as np
@@ -167,6 +168,10 @@ class DeviceAudio:
         self._state_lock = threading.Lock()
         self.callback_errors = 0
         self.underruns = 0      # speaker blocks that ran out of audio mid-reply
+        self.last_mic = 0.0     # time.monotonic() of the last mic block (device_recovery)
+        # One reopen at a time: two would reset PortAudio under each other (it crashes).
+        self._reopen_lock = threading.Lock()
+        self.reopening = False
 
     # -- control (any thread) --------------------------------------------------------
 
@@ -192,8 +197,9 @@ class DeviceAudio:
             out.start()
             inp.start()
             self._streams = [out, inp]
+            self.last_mic = time.monotonic()
             log.info("audio devices open with echo cancellation",
-                     extra={"rate": self.device_rate, "block": self._block})
+                     extra={"rate": self.device_rate, "block": self._block, **self.device_names()})
 
     def stop(self) -> None:
         with self._state_lock:
@@ -204,6 +210,55 @@ class DeviceAudio:
                 stream.close()
             except Exception:  # noqa: BLE001 - closing a device that already went away
                 log.debug("closing audio stream failed", exc_info=True)
+
+    def streams_active(self) -> bool:
+        """False when a stream has stopped on its own (its device went away)."""
+        with self._state_lock:
+            return bool(self._streams) and all(getattr(s, "active", True) for s in self._streams)
+
+    def device_names(self) -> dict:
+        """{"mic": name, "speakers": name} of the devices in use (or the defaults)."""
+        names = {}
+        for key, kind, device in (("mic", "input", self._devices[0]),
+                                  ("speakers", "output", self._devices[1])):
+            try:
+                names[key] = str(self._sd.query_devices(device, kind=kind)["name"])
+            except Exception:  # noqa: BLE001 - no such device right now
+                names[key] = ""
+        return names
+
+    def reopen(self) -> dict:
+        """Close both streams, have PortAudio list the devices again (it reads the list
+        once, so a headset plugged in later is invisible until then), and open the
+        configured devices, or the current Windows defaults, again. Returns
+        ``device_names()``; raises if no device can be opened (nothing is left open)."""
+        with self._reopen_lock:
+            self.reopening = True
+            try:
+                return self._reopen()
+            finally:
+                self.reopening = False
+
+    def _reopen(self) -> dict:
+        self.stop()
+        self.clear()
+        refresh = getattr(self._sd, "_terminate", None), getattr(self._sd, "_initialize", None)
+        if all(refresh):
+            try:
+                refresh[0]()
+            finally:
+                refresh[1]()
+        try:
+            self.start()
+        except Exception:
+            if self._devices == (None, None):
+                raise
+            # A named device that's gone: the defaults are better than no mic at all.
+            log.warning("configured audio devices unavailable; using the Windows defaults",
+                        extra={"devices": list(self._devices)})
+            self._devices = (None, None)
+            self.start()
+        return self.device_names()
 
     def play(self, audio: bytes) -> None:
         with self._play_lock:
@@ -240,6 +295,7 @@ class DeviceAudio:
             self._callback_failed("speaker")
 
     def _mic_callback(self, indata, frames, time_info, status) -> None:
+        self.last_mic = time.monotonic()
         try:
             if not self._fixed_delay_ms:
                 delay = (_seconds(time_info, "currentTime")

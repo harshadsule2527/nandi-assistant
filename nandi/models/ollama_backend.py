@@ -14,6 +14,7 @@ import urllib.request
 from typing import Iterator
 
 from ..logging_setup import get_logger
+from ..observability import set_attributes
 from .base import Message, ModelBackend, ToolCall
 from .hosts import LocalEndpoint
 
@@ -219,6 +220,7 @@ class OllamaBackend(ModelBackend):
                                 args = {}
                         yield ToolCall(fn.get("name", ""), args if isinstance(args, dict) else {})
                     if obj.get("done"):
+                        _record_usage(obj)
                         break
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")
@@ -229,3 +231,16 @@ class OllamaBackend(ModelBackend):
                    f"ollama pull {model}")
             log.error(msg)
             raise RuntimeError(msg) from exc
+
+
+def _record_usage(done: dict) -> None:
+    """Token counts and speed from Ollama's last chunk, on the current ``nandi.model`` span
+    (the dashboard's model view). Ollama reports durations in nanoseconds."""
+    tokens_in, tokens_out = done.get("prompt_eval_count"), done.get("eval_count")
+    eval_ns, load_ns = done.get("eval_duration") or 0, done.get("load_duration") or 0
+    attrs = {"nandi.tokens.in": tokens_in, "nandi.tokens.out": tokens_out}
+    if tokens_out and eval_ns:
+        attrs["nandi.tokens_per_sec"] = round(tokens_out / (eval_ns / 1e9), 1)
+    if load_ns:
+        attrs["nandi.load_ms"] = round(load_ns / 1e6, 1)
+    set_attributes(**attrs)

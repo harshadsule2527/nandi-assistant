@@ -21,6 +21,7 @@ import urllib.error
 from typing import Callable, Iterator
 
 from ..logging_setup import get_logger
+from ..observability import emit_event
 from .base import Message, ModelBackend, ToolCall
 
 log = get_logger("nandi.models.failover")
@@ -88,10 +89,18 @@ class FailoverBackend(ModelBackend):
         if up:
             log.warning("%s is answering again: back to real answers (%s)",
                         self.primary.name, getattr(self.primary, "model", ""))
+            emit_event("model.back", self.primary.name, status="ok", trace_id="", span_id="",
+                       summary=f"{self.primary.name} is answering again",
+                       details={"model": getattr(self.primary, "model", None)})
         else:
             log.warning("%s stopped answering (%s): using the %s fallback until it's back "
                         "(checking every %.0f s)", self.primary.name, why, self.fallback.name,
                         self.probe_secs)
+            emit_event("model.fallback", self.primary.name, status="error", trace_id="", span_id="",
+                       summary=f"{self.primary.name} stopped answering ({why}); using the "
+                               f"{self.fallback.name} fallback",
+                       details={"model": getattr(self.primary, "model", None),
+                                "fallback": self.fallback.name, "reason": why})
         if self.on_change is not None:
             try:
                 self.on_change(up)

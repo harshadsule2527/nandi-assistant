@@ -153,6 +153,7 @@ def sandbox_orchestrator(config, backend, workdir: Path):
     from ..tools.screen_read import ScreenReadTool, VisionSettings
     from ..tools.system_control import SystemControlTool
     from ..tools.app_usage import AppUsageTool
+    from ..tools.morning_brief import BriefSettings, MorningBriefTool
     from ..tools.desktop_click import DesktopClickTool
     from ..usage.tracker import UsageStore
     from ..tools.web import OpenWebsiteTool, WebSettings, WebTool
@@ -175,6 +176,7 @@ def sandbox_orchestrator(config, backend, workdir: Path):
         RemindersTool(ReminderStore(workdir / "reminders.db")),
         FileLookupTool(perms),
         CalendarReadTool(ics_path=""),
+        MorningBriefTool(BriefSettings()),  # previewed only: reads nothing
         # Internet on, so the model is offered its tools (the eval only previews: nothing is fetched).
         WebTool(WebSettings(enabled=True)),
         OpenWebsiteTool(WebSettings(), finder=lambda b: f"sandbox:{b}", profiles=lambda b: {}),

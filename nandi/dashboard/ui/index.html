@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<title>Nandi</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+</head>
+<body>
+<!-- The Nandi line mark (data/design/logo): for small sizes, where points of light would blur. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <linearGradient id="iri-static" x1="0" y1="0" x2="200" y2="200" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#ff6fa8"/><stop offset="0.32" stop-color="#5aa8ff"/><stop offset="0.62" stop-color="#3ff0c8"/><stop offset="1" stop-color="#b3a4ff"/>
+  </linearGradient>
+  <symbol id="nandi-small" viewBox="0 0 200 200">
+    <path d="M82 62 C66 58 52 44 57 20 C61 36 71 47 88 55"/><path d="M118 62 C134 58 148 44 143 20 C139 36 129 47 112 55"/>
+    <path d="M80 72 C68 64 50 64 36 74 C48 84 66 84 81 80"/><path d="M120 72 C132 64 150 64 164 74 C152 84 134 84 119 80"/>
+    <path d="M76 64 Q100 52 124 64 L120 98 Q116 114 117 128 Q117 147 100 148 Q83 147 83 128 Q84 114 80 98 Z"/>
+    <path d="M90 71 H110"/><path d="M95 155 Q95 165 90 170 H110 Q105 165 105 155 Q100 151 95 155 Z"/>
+  </symbol>
+</defs></svg>
+
+<a class="skip" href="#view">Skip to the page</a>
+<header class="bar">
+  <a class="brand" href="#/" aria-label="Nandi, home">
+    <svg width="30" height="30" viewBox="20 10 160 175" aria-hidden="true"><use href="#nandi-small" width="200" height="200" fill="none" stroke="url(#iri-static)" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <span><b>Nandi</b><i lang="sa">नन्दी</i></span>
+  </a>
+  <nav class="nav" aria-label="Pages">
+    <a href="#/" data-view="home">Nandi</a>
+    <a href="#/activity" data-view="activity">Activity</a>
+    <a href="#/capabilities" data-view="capabilities">Capabilities</a>
+    <a href="#/system" data-view="system">System</a>
+    <a href="#/logs" data-view="logs">Logs</a>
+  </nav>
+  <div class="bar-right">
+    <a class="issues-btn" id="issues-btn" href="#/issues" data-n="0">Checking…</a>
+    <span class="link" id="link" title="The dashboard's connection to its server"></span>
+    <button class="find" id="ask-open" type="button"><span>Find</span><kbd>Ctrl K</kbd></button>
+    <button class="find keys-btn" id="keys-open" type="button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts"><kbd>?</kbd></button>
+  </div>
+</header>
+
+<div class="shell" id="shell" data-layout="centre">
+  <aside class="presence" id="presence" aria-label="Nandi now" data-state="rest">
+    <div class="stage" id="stage">
+      <canvas id="holo" role="img" aria-label="Nandi's hologram, showing what it's doing"></canvas>
+      <button type="button" class="motion" id="motion" aria-pressed="true">Hold still</button>
+    </div>
+    <div class="caption" aria-live="polite">
+      <p class="word"><span id="state-word">Connecting</span><span class="since" id="state-since"></span></p>
+      <p class="line" id="state-line">Reading Nandi's telemetry…</p>
+      <a class="more" id="state-open" href="#/" hidden>Open this request</a>
+    </div>
+    <form class="ask-nandi" id="ask-nandi" autocomplete="off">
+      <label class="vh" for="ask-input-nandi">Type to Nandi</label>
+      <input id="ask-input-nandi" maxlength="4000" placeholder="Checking whether Nandi's service is up…" disabled>
+      <button id="ask-send" type="submit" disabled>Send</button>
+    </form>
+    <p class="ask-note" id="ask-note"></p>
+    <div class="mic" id="mic" data-mic="unknown">
+      <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="4.5" y="1" width="5" height="8" rx="2.5" fill="currentColor"/><path d="M2.5 6.5 a4.5 4.5 0 0 0 9 0 M7 11 V13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path class="slash" d="M1.5 1.5 L12.5 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      <span id="mic-text">Microphone: checking…</span>
+      <span class="meter" id="mic-meter" role="meter" aria-label="Your voice, as Nandi hears it" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" title="Your voice, as Nandi hears it (measured by the voice process)" hidden><i></i></span>
+      <button type="button" class="mic-btn" id="mic-toggle" aria-pressed="false" hidden>Mute</button>
+    </div>
+    <p class="mic-error" id="mic-error" role="alert" hidden></p>
+    <ol class="exchanges" id="exchanges" hidden aria-label="What you typed here, and Nandi's replies"></ol>
+  </aside>
+  <main id="view" tabindex="-1"></main>
+</div>
+
+<div class="tip" id="tip" hidden></div>
+<dialog id="keys" aria-label="Keyboard shortcuts"><form method="dialog" class="keys">
+  <h2>Keyboard shortcuts</h2>
+  <dl>
+    <dt><kbd>Ctrl K</kbd> <kbd>/</kbd></dt><dd>Find a request, tool, capability or page</dd>
+    <dt><kbd>T</kbd></dt><dd>Type to Nandi</dd>
+    <dt><kbd>M</kbd></dt><dd>Mute or unmute the microphone (while voice runs)</dd>
+    <dt><kbd>G</kbd> then <kbd>H</kbd> <kbd>A</kbd> <kbd>C</kbd> <kbd>S</kbd> <kbd>L</kbd> <kbd>I</kbd></dt><dd>Go to Nandi, Activity, Capabilities, System, Logs or Issues</dd>
+    <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>On Activity: look 5 seconds back or forward, 30 with Shift</dd>
+    <dt><kbd>N</kbd> <kbd>P</kbd></dt><dd>On Activity: jump to the next or previous event</dd>
+    <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>On Activity: show 2 minutes, 5 minutes or the whole window</dd>
+    <dt><kbd>End</kbd></dt><dd>Back to live</dd>
+    <dt><kbd>Esc</kbd></dt><dd>Undo a zoom or lane filter, return to live, then go home</dd>
+  </dl>
+  <button type="submit">Close</button>
+</form></dialog>
+<dialog id="ask" aria-label="Find">
+  <input id="ask-input" placeholder="What you said, a tool, a capability, an id, or “errors”" autocomplete="off" role="combobox" aria-controls="ask-list" aria-expanded="true">
+  <ul id="ask-list" role="listbox"></ul>
+</dialog>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
