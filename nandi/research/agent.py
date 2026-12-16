@@ -34,6 +34,14 @@ from .store import IMPORTANCE, Proposal, ResearchStore
 log = get_logger("nandi.research")
 
 _LOCAL_BACKENDS = {"ollama"}
+# A run you interrupted by talking to Nandi is recorded with this note, and doesn't use up the day.
+STOPPED_NOTE = "stopped: you started talking to Nandi"
+# How often a model answer being written checks whether you've started talking (seconds).
+_STOP_CHECK_SECS = 1.0
+
+
+class _Stopped(Exception):
+    """You started talking to Nandi while a finding was being judged."""
 
 SYSTEM_PROMPT = """\
 You are the research module of Nandi, a local, voice-first personal assistant written in Python 3.12.
@@ -114,6 +122,7 @@ class RunReport:
     proposals: list[Proposal] = field(default_factory=list)
     waiting: int = 0               # new findings left for the next run
     note: str = ""
+    stopped: bool = False          # you started talking to Nandi: the rest waits
 
     def worth_a_look(self) -> list[Proposal]:
         return [p for p in self.proposals if p.relevant and p.importance in ("medium", "high")]
@@ -126,8 +135,11 @@ class ResearchAgent:
                  keep_alive: str | None = None, max_items: int = 10,
                  include_prereleases: bool = False, feed_days: float = 30, num_ctx: int = 8192,
                  timeout: float = 20.0, fetcher_factory: Callable[[], Fetcher] | None = None,
-                 audit_db: Path | None = None):
+                 audit_db: Path | None = None, keep_going: Callable[[], bool] | None = None):
         self.store = store
+        # False once you start talking to Nandi: judging uses the same Ollama (the 30B model),
+        # and a turn waiting behind it took 25-76 s to its first word (2026-12-15/16).
+        self.keep_going = keep_going
         self.code_root = Path(code_root)
         self.requirements = requirements
         self.feeds = feeds
@@ -194,9 +206,20 @@ class ResearchAgent:
                     report.waiting = len(new)
                     report.note = "the local model isn't available; the findings wait for the next run"
                 else:
+                    batch = new[:self.max_items]
                     try:
-                        for f in new[:self.max_items]:
-                            p = self.analyze(backend, f)
+                        for i, f in enumerate(batch):
+                            try:
+                                if not self._keep_going():
+                                    raise _Stopped()
+                                p = self.analyze(backend, f)
+                            except _Stopped:
+                                report.stopped = True
+                                report.waiting += len(batch) - i
+                                report.note = STOPPED_NOTE + "; the rest are judged at the next quiet moment"
+                                log.info("research stopped: you started talking to Nandi",
+                                         extra={"judged": i, "left": len(batch) - i})
+                                break
                             if p is None:
                                 report.waiting += 1
                                 continue
@@ -256,6 +279,35 @@ class ResearchAgent:
             return None
         return backend
 
+    def _keep_going(self) -> bool:
+        if self.keep_going is None:
+            return True
+        try:
+            return bool(self.keep_going())
+        except Exception:  # noqa: BLE001 - can't tell: carry on, as before
+            return True
+
+    def _complete_unless_stopped(self, backend, messages, opts) -> str:
+        """The model's answer, streamed so it can be dropped as soon as you start talking:
+        closing the stream ends the request, and Ollama stops writing it. (While the model is
+        still loading or reading the prompt nothing streams yet, so that part can't be cut.)"""
+        out: list[str] = []
+        last = time.monotonic()
+        stream = backend.generate(messages, **opts)
+        try:
+            for chunk in stream:
+                out.append(chunk)
+                now = time.monotonic()
+                if now - last >= _STOP_CHECK_SECS:
+                    last = now
+                    if not self._keep_going():
+                        raise _Stopped()
+        finally:
+            close = getattr(stream, "close", None)
+            if close is not None:
+                close()
+        return "".join(out)
+
     def _rewarm(self, backend) -> None:
         """The heavy model pushed the resident one out of the GPU: load it back afterwards."""
         if not (self.model and self.keep_alive):
@@ -280,10 +332,13 @@ class ResearchAgent:
             if self.keep_alive:
                 opts["keep_alive"] = self.keep_alive
         model_name = self.model or getattr(backend, "model", backend.name)
+        messages = [Message("system", SYSTEM_PROMPT), Message("user", finding_prompt(f))]
         try:
             with span("nandi.research.model", **{"nandi.model": model_name, "nandi.research.finding": f.key}):
-                text = backend.complete([Message("system", SYSTEM_PROMPT),
-                                         Message("user", finding_prompt(f))], **opts)
+                text = (backend.complete(messages, **opts) if self.keep_going is None
+                        else self._complete_unless_stopped(backend, messages, opts))
+        except _Stopped:
+            raise
         except Exception:  # noqa: BLE001
             log.exception("research model call failed", extra={"finding": f.key})
             return None
@@ -344,7 +399,16 @@ def is_idle(telemetry, idle_mins: float, now: float) -> bool:
         stats = telemetry.operation_stats(idle_mins * 60, now=now, prefix="nandi.turn")
     except Exception:  # noqa: BLE001 - no telemetry: don't block research on it
         return True
-    return not any(st.count for st in stats)
+    if any(st.count for st in stats):
+        return False
+    # A turn still in progress has no span yet, only its start event.
+    started = getattr(telemetry, "turn_started", None)
+    if started is not None:
+        try:
+            return not started(now - idle_mins * 60, now)
+        except Exception:  # noqa: BLE001
+            return True
+    return True
 
 
 def run_scheduled(config, notify=None, now: float | None = None, telemetry=None) -> RunReport | None:
@@ -371,13 +435,18 @@ def run_scheduled(config, notify=None, now: float | None = None, telemetry=None)
             return None
         try:
             last = store.last_run()
-            if last is not None and last["ts"] >= due_since(r("daily_at", "10:00"), now):
-                return None
-            if not is_idle(telemetry if telemetry is not None else telemetry_store(),
-                           float(r("idle_mins", 10)), now):
+            if (last is not None and last["ts"] >= due_since(r("daily_at", "10:00"), now)
+                    and not str(last["note"] or "").startswith(STOPPED_NOTE)):
+                return None   # done today (a run you stopped by talking doesn't count)
+            telemetry = telemetry if telemetry is not None else telemetry_store()
+            idle = float(r("idle_mins", 10))
+            if not is_idle(telemetry, idle, now):
                 log.info("research due, waiting until you're not talking to Nandi")
                 return None
-            report = ResearchAgent.from_config(config, store=store).run()
+            agent = ResearchAgent.from_config(config, store=store)
+            # Stop judging as soon as you talk to Nandi again (as self-improvement trials do).
+            agent.keep_going = lambda: is_idle(telemetry, min(idle, 2.0), time.time())
+            report = agent.run()
         finally:
             if lock is not None:
                 lock.release()

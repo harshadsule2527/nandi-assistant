@@ -32,6 +32,31 @@ def strip_politeness(text: str) -> str:
     return bare.strip().rstrip(".!?").strip()
 
 
+# How speech starts a command: "uh do one thing now open uh youtube", "now open Gmail",
+# "no, I said open chrome". These turns went to the model (3-9 s to the first word on
+# 2026-12-16, behind the claim check's retry) when "open chrome" alone takes the fast path.
+_FILLER_LEAD = re.compile(
+    r"^\s*(?:(?:uh+|um+|hmm+|okay|ok|so|and|now|then|alright|nandi|do\s+one\s+thing"
+    r"|(?:no[\s,]+)?i\s+said)\b[\s,.]*)+",
+    re.IGNORECASE)
+_FILLER_WORDS = re.compile(r"\b(?:uh+|um+)\b[\s,]*", re.IGNORECASE)
+
+
+def strip_fillers(text: str) -> str:
+    """"uh do one thing now open uh youtube" -> "open youtube"."""
+    bare = _FILLER_LEAD.sub("", text, count=1)
+    return " ".join(_FILLER_WORDS.sub(" ", bare).split()).strip()
+
+
+def _candidates(text: str) -> list[str]:
+    """``text``, then its bare command(s), for the fast path."""
+    out = [text]
+    for bare in (strip_politeness(text), strip_politeness(strip_fillers(text))):
+        if bare and bare not in out:
+            out.append(bare)
+    return out
+
+
 class ToolRegistry:
     def __init__(self, tools: list[Tool] | None = None):
         self._static: list[Tool] = list(tools or [])
@@ -62,14 +87,11 @@ class ToolRegistry:
 
     def dispatch(self, text: str) -> tuple[Tool, dict] | None:
         # Spoken requests come wrapped in politeness ("can you please open
-        # notepad for me?"); try the bare command too, so they take the fast
-        # path instead of depending on the model to call the tool.
-        candidates = [text]
-        bare = strip_politeness(text)
-        if bare and bare != text:
-            candidates.append(bare)
+        # notepad for me?") and fillers ("uh, now open notepad"); try the bare
+        # command too, so they take the fast path instead of depending on the
+        # model to call the tool.
         tools = self.tools
-        for candidate in candidates:
+        for candidate in _candidates(text):
             for tool in tools:
                 args = tool.match(candidate)
                 if args is not None:
@@ -79,12 +101,8 @@ class ToolRegistry:
     def lookup_first(self, text: str) -> tuple[str, dict] | None:
         """The (function, arguments) call to make before the model answers ``text``, if a
         tool asks for one (see ``Tool.lookup_first``)."""
-        candidates = [text]
-        bare = strip_politeness(text)
-        if bare and bare != text:
-            candidates.append(bare)
         tools = self.tools
-        for candidate in candidates:
+        for candidate in _candidates(text):
             for tool in tools:
                 call = tool.lookup_first(candidate)
                 if call is not None and self.resolve_call(*call) is not None:

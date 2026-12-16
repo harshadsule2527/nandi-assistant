@@ -342,6 +342,12 @@ def _main(argv: list[str] | None = None) -> int:
         orch = build_orchestrator(config)
         notifier = start_reminder_notifier(config)
         healing = start_self_healing(config, notifier)
+        import threading
+
+        # Load the model now, as voice does, so the first request isn't the slow one (the
+        # dashboard's first chat took 18 s on 2026-12-16 with the model unloaded). In the
+        # background: the service answers meanwhile (a request just waits for the load).
+        threading.Thread(target=orch.warmup, name="nandi-warmup", daemon=True).start()
         try:
             serve(orch, host=args.host, port=args.port, monitor=healing.monitor)
         finally:

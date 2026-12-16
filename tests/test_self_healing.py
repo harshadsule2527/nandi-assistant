@@ -1,6 +1,7 @@
 """Health checks, the health monitor, the watchdog, the process supervisor and scheduling."""
 
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -247,6 +248,26 @@ def test_supervisor_does_not_restart_a_usage_error():
     started = []
     assert supervise(["bogus"], popen=_popen([2], started), sleep=lambda s: None) == 2
     assert len(started) == 1
+
+
+def test_nandi_runs_with_the_project_venv_even_from_another_python(tmp_path):
+    # `nandi start` from the system Python started voice there, and it crash-looped on the
+    # packages that only the venv has (2026-12-16).
+    from nandi.health.supervisor import project_python
+
+    other = str(tmp_path / "Python314" / "python.exe")
+    assert project_python(tmp_path, current=other) == other          # no venv: keep this one
+    venv_py = tmp_path / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    venv_py.parent.mkdir(parents=True)
+    venv_py.write_text("")
+    assert project_python(tmp_path, current=other) == str(venv_py)    # the venv wins
+    assert project_python(tmp_path, current=str(venv_py)) == str(venv_py)
+
+
+def test_supervisor_starts_the_child_with_the_python_it_is_given():
+    started = []
+    supervise(["serve"], popen=_popen([0], started), sleep=lambda s: None, python="C:/venv/python.exe")
+    assert started[0][:3] == ["C:/venv/python.exe", "-m", "nandi"]
 
 
 # -- scheduling ----------------------------------------------------------------

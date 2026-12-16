@@ -257,6 +257,9 @@ class TurnInterrupted(Exception):
     """Raised out of a turn whose caller interrupted it (you talked over Nandi) before an
     action ran: the action is skipped and the turn ends without saying anything more."""
 
+    # Tracing records the turn as cancelled, not failed (see ``traced_iter``).
+    nandi_cancelled = True
+
 
 def _never() -> bool:
     return False

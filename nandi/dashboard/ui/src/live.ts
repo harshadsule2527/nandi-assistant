@@ -183,7 +183,8 @@ export function componentsAt(t: number, probe: ServiceProbe | null): Component[]
     if (!p) return { id, group, name, health: "unavailable", sentence: absent, checked: null, affects };
     const hl: Health = p.state === "running" ? "healthy" : p.state === "not responding" ? "unavailable" : "unavailable";
     const sentence = p.state === "running" ? `Running since ${fmtHM(p.started)} (pid ${p.pid}), heartbeat ${fmtAgo(now - p.heartbeat)}.`
-      : p.state === "not responding" ? `Not responding: last heartbeat ${fmtAgo(now - p.heartbeat)}.` : `Stopped ${p.stopped ? fmtAgo(now - p.stopped) : ""}.`;
+      : p.state === "not responding" ? `Not responding: last heartbeat ${fmtAgo(now - p.heartbeat)}.`
+      : p.stopped ? `Stopped ${fmtAgo(now - p.stopped)}.` : `Stopped: its last heartbeat was ${fmtAgo(now - p.heartbeat)}.`;
     return { id, group, name, health: hl, sentence, checked: p.heartbeat, affects };
   };
   const lastOf = (name: string) => [...m.spans].reverse().find(s => s.name === name && isFinite(s.end));

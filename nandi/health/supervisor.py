@@ -36,6 +36,7 @@ import sys
 import threading
 import time
 from collections import deque
+from pathlib import Path
 from typing import Callable
 
 from ..improve.restart import RESTART_EXIT, SUPERVISED_ENV
@@ -44,6 +45,27 @@ from ..logging_setup import get_logger
 log = get_logger("nandi.supervisor")
 
 _FINAL_CODES = {0, 2}  # clean exit; argparse usage error (restarting won't help)
+CODE_ROOT = Path(__file__).resolve().parents[2]
+
+
+def project_python(root: Path = CODE_ROOT, current: str | None = None) -> str:
+    """The Python to run Nandi with: the project's ``.venv`` when there is one, else this one.
+
+    `nandi start` run from the system Python (3.14 here: no APScheduler, no Pipecat) used to
+    start voice with that Python too, and it crash-looped on the missing packages
+    (2026-12-16, 4 crashes in 9 s). Nandi's packages live in the venv, so run Nandi there.
+    """
+    current = current or sys.executable
+    venv = root / ".venv"
+    venv_python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if not venv_python.exists():
+        return current
+    try:
+        if Path(current).resolve().is_relative_to(venv.resolve()):
+            return current   # already the venv's (keep its exact path)
+    except OSError:
+        pass
+    return str(venv_python)
 
 
 def _tee(stream, keep: deque) -> None:
@@ -78,13 +100,19 @@ def supervise(args: list[str], max_restarts: int = 5, window_secs: float = 600,
               rollback: Callable[[], str | None] | None = None,
               on_give_up: Callable[[int, str], str | None] | None = None,
               before_start: Callable[[], None] | None = None,
-              popen=subprocess.Popen, sleep=time.sleep, clock=time.monotonic) -> int:
+              popen=subprocess.Popen, sleep=time.sleep, clock=time.monotonic,
+              python: str | None = None) -> int:
     """Run and restart ``python -m nandi <args>``. Returns the final exit code.
 
     ``rollback`` is tried once when the child crash-loops; it returns a
     description of what it restored, or None if it had nothing to restore.
+    ``python`` is the interpreter for the child (default: ``project_python()``).
     """
-    cmd = [sys.executable, "-m", "nandi", *args]
+    python = python or project_python()
+    if os.path.normcase(python) != os.path.normcase(sys.executable):
+        log.info("running Nandi with the project's Python", extra={"python": python,
+                                                                    "launched_with": sys.executable})
+    cmd = [python, "-m", "nandi", *args]
     crashes: deque[float] = deque()
     delay = 1.0
     rolled_back: str | None = None

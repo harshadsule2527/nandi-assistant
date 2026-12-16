@@ -7,6 +7,7 @@ import { Hologram } from "./holo";
 import { presenceAt, micAt, issuesAt, STATE_COLOUR, type ServiceProbe } from "./live";
 import { $, esc, fmtDur, fmtT, fmtHM, api, SignedOut } from "./util";
 import { voice, type VoiceState } from "./voice";
+import { Rings } from "./rings";
 
 let holo: Hologram | null = null;
 let probe: ServiceProbe | null = null;
@@ -17,6 +18,9 @@ const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 
 interface Exchange { at: number; you: string; reply?: string; error?: string; ms?: number }
 const exchanges: Exchange[] = [];
+/** What was last typed here and Nandi's answer, for the home page's subtitles. */
+export const lastExchange = (): Exchange | undefined => exchanges[0];
+let rings: Rings | null = null;
 
 export function mountPresence(onProbe: () => void): void {
   const canvas = $<HTMLCanvasElement>("#holo")!, stage = $("#stage")!;
@@ -26,6 +30,7 @@ export function mountPresence(onProbe: () => void): void {
     // No WebGL2 and no 2D canvas: say so where the hologram would be.
     stage.innerHTML = `<p class="holo-missing">The hologram can't be drawn in this browser (${esc((err as Error).message)}).</p>`;
   }
+  rings = new Rings($<HTMLCanvasElement>("#rings")!, $("#dial")!);
   applyMotion();
   reduced.addEventListener("change", applyMotion);
   $("#motion")!.addEventListener("click", () => {
@@ -61,6 +66,7 @@ function motionOn(): boolean {
 function applyMotion(): void {
   const on = motionOn();
   holo?.setAnimate(on);
+  if (rings) rings.smooth = on;   // held still: the rings step once a second instead of sweeping
   const b = $("#motion")!;
   b.setAttribute("aria-pressed", String(on));
   b.textContent = on ? "Hold still" : "Animate";

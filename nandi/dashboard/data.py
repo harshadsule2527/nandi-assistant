@@ -112,17 +112,36 @@ def annotate(spans: list[dict]) -> None:
                 break
 
 
-def processes(conn: sqlite3.Connection, now: float) -> list[dict]:
-    """Each Nandi process with its state: running, not responding (heartbeat stale) or stopped."""
+def pid_alive(pid: int) -> bool | None:
+    """Whether a process with this id runs on this PC (None: can't tell)."""
+    try:
+        import psutil
+    except ImportError:
+        return None
+    try:
+        return bool(psutil.pid_exists(int(pid)))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def processes(conn: sqlite3.Connection, now: float, alive=pid_alive) -> list[dict]:
+    """Each Nandi process with its state: running, not responding (heartbeat stale, process
+    still there) or stopped. A process that was killed or crashed never writes its stop
+    time, so a stale one whose process is gone from this PC is stopped, not "not responding"
+    (2026-12-16: a voice killed at 11:24 still said "not responding" at 17:05)."""
     if "processes" not in _tables(conn):
         return []
+    import socket
+
+    here = socket.gethostname()
     out = []
     for r in conn.execute("SELECT * FROM processes WHERE stopped_ts IS NULL OR stopped_ts > ? "
                           "ORDER BY started_ts DESC LIMIT 50", (now - 86400,)):
         if r["stopped_ts"] is not None:
             state = "stopped"
         elif now - r["heartbeat_ts"] > STALE_BEATS * r["heartbeat_secs"]:
-            state = "not responding"
+            gone = r["host"] == here and alive(r["pid"]) is False
+            state = "stopped" if gone else "not responding"
         else:
             state = "running"
         out.append({"id": r["id"], "pid": r["pid"], "service": r["service"], "command": r["command"],
@@ -203,6 +222,67 @@ def window(stores: Stores, start: float, end: float, now: float | None = None) -
         finally:
             conn.close()
     out["audit"] = audit(stores, start, end)
+    return redact_value(out)
+
+
+def summary(stores: Stores, now: float | None = None) -> dict:
+    """The home page's readouts: today's requests (by hour, failed, typical time to the first
+    word) and the latest resource samples (models in Ollama with their GPU memory, CPU, RAM).
+
+    An interruption (you talked over Nandi) is not a failure: those turns carry
+    ``nandi.cancelled`` and were counted as failed before 2026-12-16.
+    """
+    now = time.time() if now is None else now
+    lt = time.localtime(now)
+    day = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+    out: dict = {"store": "ok", "day_start": day, "now": now, "requests": 0, "failed": 0,
+                 "interrupted": 0, "by_hour": [0] * 24, "failed_by_hour": [0] * 24,
+                 "first_word_p50_ms": None, "first_word_p90_ms": None, "models": [], "system": {}}
+    try:
+        conn = stores.telemetry()
+    except sqlite3.Error:
+        conn = None
+    if conn is None:
+        out["store"] = "missing"
+        return out
+    try:
+        firsts = []
+        for r in conn.execute(
+                "SELECT start_ts, ok, json_extract(attributes, '$.\"nandi.first_chunk_ms\"') AS fc, "
+                "json_extract(attributes, '$.\"nandi.cancelled\"') AS cancelled, error FROM spans "
+                "WHERE name = 'nandi.turn' AND start_ts >= ? AND start_ts <= ?", (day, now)):
+            hour = time.localtime(r["start_ts"]).tm_hour
+            out["requests"] += 1
+            out["by_hour"][hour] += 1
+            interrupted = bool(r["cancelled"]) or str(r["error"] or "").startswith("TurnInterrupted")
+            if interrupted:
+                out["interrupted"] += 1
+            elif not r["ok"]:
+                out["failed"] += 1
+                out["failed_by_hour"][hour] += 1
+            if r["fc"] is not None:
+                firsts.append(float(r["fc"]))
+        if firsts:
+            firsts.sort()
+            out["first_word_p50_ms"] = firsts[len(firsts) // 2]
+            out["first_word_p90_ms"] = firsts[min(len(firsts) - 1, int(len(firsts) * 0.9))]
+        if "resources" in _tables(conn):
+            last = conn.execute("SELECT MAX(ts) FROM resources WHERE kind = 'ollama_loaded'").fetchone()[0]
+            if last is not None and now - last < 600:
+                out["models_ts"] = last
+                out["models"] = [dict(name=r["name"], vram_mb=r["value"], **json.loads(r["details"] or "{}"))
+                                 for r in conn.execute(
+                    "SELECT name, value, details FROM resources WHERE kind = 'ollama_model_vram_mb' "
+                    "AND ts = ?", (last,))]
+            for kind in ("system_cpu_percent", "system_ram_percent", "gpu_mem_percent", "gpu_util_percent"):
+                r = conn.execute("SELECT ts, value FROM resources WHERE kind = ? ORDER BY ts DESC LIMIT 1",
+                                 (kind,)).fetchone()
+                if r is not None and now - r["ts"] < 600:
+                    out["system"][kind] = r["value"]
+    except sqlite3.OperationalError as exc:
+        out["store"] = "locked" if "locked" in str(exc) else "error"
+    finally:
+        conn.close()
     return redact_value(out)
 
 

@@ -115,6 +115,11 @@ def create_app(stores: data.Stores, code: str, *, port: int, poll: float = 0.5,
         payload["interval_secs"] = interval_secs
         return payload
 
+    @app.get("/api/summary")
+    async def summary():
+        """Today's numbers and the latest resource samples, for the home page's readouts."""
+        return await run_in_threadpool(data.summary, stores)
+
     @app.get("/api/trace/{trace_id}")
     async def trace(trace_id: str):
         if not trace_id.isalnum() or len(trace_id) > 64:

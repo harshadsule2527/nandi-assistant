@@ -1,141 +1,165 @@
-// Home: Nandi at the centre (the presence column), with what it relies on to the left, what
-// it's doing and just did to the right, what it can do below it, and the four lanes of the
-// last minutes as the floor under the projector.
+// Home, as an instrument (concept C, approved 2026-12-16): Nandi's hologram inside the dial of
+// its last 40 seconds (the presence column, rings.ts), four readouts at the corners, and the
+// conversation as subtitles under it. Every number is measured; what isn't reported says so.
+//
+//   System  the health checks, one bar each, and which Nandi processes run
+//   Brain   the models Ollama holds in memory and how much is on the GPU; the machine's load
+//   Today   requests by hour, failures (an interruption isn't one), the typical first word
+//   Voice   the microphone as voice reports it, its live level, and what the ring colours mean
 
 import { store } from "../store";
-import { model } from "../model";
-import { componentsAt, healthMark, type Component } from "../live";
-import { getProbe } from "../presence";
-import { operationsAt, turnSteps, stepsHtml, OP_MARK, OP_WORD } from "../ops";
-import { drawLanes } from "../lanes";
-import { $, esc, api, fmtT, fmtDur, fmtAgo, defs, el } from "../util";
+import { model, healthAt, checkName, requestText, modelNames } from "../model";
+import { micAt } from "../live";
+import { lastExchange } from "../presence";
+import { voice } from "../voice";
+import { RING_HEX } from "../rings";
+import { $, esc, api, fmtAgo, fmtHM, fmtDur, LANES, LANE_NAMES } from "../util";
 
-interface Cap { name: string; description: string; status: string; runs: number; failures: number; enabled: number; source: string; last_error: string | null }
-let caps: Cap[] | null = null;
-let capsErr = "";
-let capsAt = 0;
+interface Summary {
+  store: string; day_start: number; now: number; requests: number; failed: number; interrupted: number;
+  by_hour: number[]; failed_by_hour: number[]; first_word_p50_ms: number | null; first_word_p90_ms: number | null;
+  models: { name: string; vram_mb: number; size_mb?: number; on_gpu_percent?: number }[];
+  models_ts?: number; system: Record<string, number>;
+}
+let summary: Summary | null = null;
+let summaryErr = "";
+let summaryAt = 0;
+let summaryVersion = -1;
+
+const STATUS_HEX: Record<string, string> = { ok: "#2fbf5b", warn: "#fbb315", fail: "#ff5a3d", unknown: "#4b5478" };
 
 export function renderHomeShell(view: HTMLElement): void {
   view.innerHTML = `
-  <section class="rail rail-sys" aria-labelledby="sys-h">
-    <h2 id="sys-h">What Nandi relies on</h2>
-    <div id="sys-list"></div>
-    <a class="more" href="#/system">System details</a>
-  </section>
-  <section class="caps-strip" aria-labelledby="caps-h">
-    <h2 id="caps-h">What Nandi can do</h2>
-    <div id="caps-list"><p class="quiet">Loading its capabilities…</p></div>
-  </section>
-  <section class="rail rail-now" aria-labelledby="now-h">
-    <h2 id="now-h">Right now</h2>
-    <div id="now-op"></div>
-    <h2 class="sub">Earlier</h2>
-    <ol id="earlier" class="earlier"></ol>
-    <a class="more" href="#/activity">All activity</a>
-  </section>
-  <section class="floor" aria-labelledby="floor-h">
-    <div class="floor-head"><h2 id="floor-h">The last 15 minutes</h2><a class="more" href="#/activity">Look back further on Activity</a></div>
-    <svg id="floor" role="img" aria-label="What Nandi heard, thought, did and said in the last 15 minutes"></svg>
-  </section>`;
-  loadCaps(true);
+  <section class="read tl" aria-labelledby="r-sys"><h2 id="r-sys"><a href="#/system">System</a></h2><div id="r-sys-body"></div></section>
+  <section class="read tr" aria-labelledby="r-brain"><h2 id="r-brain"><a href="#/system/ollama">Brain</a></h2><div id="r-brain-body"></div></section>
+  <section class="read bl" aria-labelledby="r-today"><h2 id="r-today"><a href="#/activity">Today</a></h2><div id="r-today-body"></div></section>
+  <section class="read br" aria-labelledby="r-voice"><h2 id="r-voice">Voice</h2><div id="r-voice-body"></div>
+    <div class="meter r-meter" id="r-meter" role="meter" aria-label="Your voice, as Nandi hears it" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden><i></i></div>
+    <ul class="lanes-key" aria-label="What the rings show, outside in">${LANES.map(l => `<li style="--lc:${RING_HEX[l]}">${LANE_NAMES[l]}</li>`).join("")}</ul></section>`;
+  loadSummary(true);
 }
 
-function loadCaps(force = false): void {
-  if (!force && Date.now() - capsAt < 30000) return;
-  capsAt = Date.now();
-  api<{ capabilities: Cap[] }>("/api/capabilities?days=7")
-    .then(d => { caps = d.capabilities; capsErr = ""; renderCaps(); })
-    .catch(err => { capsErr = (err as Error).message; renderCaps(); });
+// Levels arrive about ten times a second: straight to the corner meter, no redraw.
+voice.onChange(v => {
+  const m = $("#r-meter");
+  if (!m) return;
+  m.hidden = !v.available || !!v.muted;
+  m.style.setProperty("--lv", String(v.mic ?? 0));
+  m.setAttribute("aria-valuenow", String(Math.round((v.mic ?? 0) * 100)));
+});
+
+function loadSummary(force = false): void {
+  // Every 30 s, and soon after something new arrives (at most every 5 s).
+  const due = Date.now() - summaryAt > (store.version !== summaryVersion ? 5000 : 30000);
+  if (!force && !due) return;
+  summaryAt = Date.now();
+  summaryVersion = store.version;
+  api<Summary>("/api/summary").then(s => { summary = s; summaryErr = ""; tickHome(); })
+    .catch(err => { summaryErr = (err as Error).message; tickHome(); });
 }
 
 export function tickHome(): void {
   const now = store.now();
-  renderSystem(now);
-  renderNow(now);
-  renderCaps();
-  drawFloor(now);
-  loadCaps();
+  set("#r-sys-body", systemHtml(now));
+  set("#r-brain-body", brainHtml(now));
+  set("#r-today-body", todayHtml());
+  set("#r-voice-body", voiceHtml(now));
+  renderSubs(now);
+  loadSummary();
 }
 
-// ---------------------------------------------------------------- left: what it relies on
-
-function renderSystem(now: number): void {
-  const box = $("#sys-list");
-  if (!box) return;
-  const comps = componentsAt(now, getProbe());
-  const groups = [...new Set(comps.map(c => c.group))];
-  const row = (c: Component) => {
-    const bad = c.health !== "healthy";
-    return `<li class="comp" data-h="${c.health}">
-      <a class="comp-row" href="${c.href || "#/system"}"><span class="nm">${esc(c.name)}</span>${healthMark(c.health, c.word)}</a>
-      ${bad ? `<p class="comp-why">${esc(c.sentence)}</p>` : ""}</li>`;
-  };
-  const html = groups.map(g => `<div class="grp"><h3>${esc(g)}</h3><ul>${comps.filter(c => c.group === g).map(row).join("")}</ul></div>`).join("");
-  if (box.innerHTML !== html) box.innerHTML = html;
+function set(sel: string, html: string): void {
+  const box = $(sel);
+  if (box && box.innerHTML !== html) box.innerHTML = html;
 }
 
-// ---------------------------------------------------------------- right: now and earlier
+// ---------------------------------------------------------------- System
 
-function renderNow(now: number): void {
-  const box = $("#now-op"), list = $("#earlier");
-  if (!box || !list) return;
-  const m = model();
-  const ops = operationsAt(now);
-  // The request to show: one running now, else the latest within the last 10 minutes.
-  const live = [...m.turns].reverse().find(t => t.start <= now && t.end > now);
-  const recent = live || [...m.turns].reverse().find(t => now - t.start < 600);
-  let html: string;
-  if (recent) {
-    const running = recent.end > now;
-    html = `<p class="op-head">${running ? "Working on" : `Last request, ${fmtAgo(now - recent.start)}`}</p>
-      ${stepsHtml(turnSteps(recent.trace, now))}
-      <a class="more" href="#/trace/${esc(recent.trace)}">Open this request</a>`;
-  } else {
-    const bg = ops.find(o => o.status === "running");
-    html = bg ? `<p class="op-head">In the background</p><p class="op-one">${OP_MARK.running}${bg.title}</p>`
-      : `<p class="quiet">Nothing is running. ${m.turns.length ? `The last request was ${fmtAgo(now - m.turns[m.turns.length - 1].start)}.` : "No request in the loaded window."}</p>`;
+function systemHtml(now: number): string {
+  const h = healthAt(now), names = Object.keys(h);
+  if (!names.length) return `<p class="big">–</p><p>No health check has run in the loaded window. They run every ${Math.round(store.intervalSecs / 60)} minutes while Nandi runs.</p>`;
+  const ok = names.filter(n => h[n].status === "ok").length;
+  const bad = names.filter(n => h[n].status === "fail" || h[n].status === "warn");
+  const unknown = names.filter(n => h[n].status === "unknown");
+  const bars = names.map(n => `<a href="#/system/${esc(n)}" style="--c:${STATUS_HEX[h[n].status] || STATUS_HEX.unknown}" title="${esc(checkName(n))}: ${esc(h[n].detail)}"><span class="vh">${esc(checkName(n))}</span></a>`).join("");
+  const procs = store.processes.filter(p => p.state !== "stopped");
+  const procLine = procs.length ? procs.map(p => `${esc(p.service.replace(/^nandi-/, "").replace("voice-pipecat", "voice"))} ${p.state === "running" ? `since ${fmtHM(p.started)}` : "not responding"}`).join(" · ") : "No Nandi process is running.";
+  const what = bad.length ? `<p class="warn">${bad.map(n => `<a href="#/system/${esc(n)}">${esc(checkName(n))}</a>: ${esc(h[n].detail)}`).join("<br>")}</p>`
+    : unknown.length ? `<p>${unknown.map(n => esc(checkName(n))).join(", ")}: no recent result.</p>` : `<p>Every check passes.</p>`;
+  return `<p class="big">${ok}<small>of ${names.length} checks pass</small></p><div class="checks">${bars}</div>${what}<p class="quiet">${procLine}</p>`;
+}
+
+// ---------------------------------------------------------------- Brain
+
+const gb = (mb: number) => `${(mb / 1024).toFixed(1)}`;
+
+function brainHtml(now: number): string {
+  if (!summary) return summaryErr ? `<p>Couldn't read the numbers: ${esc(summaryErr)}</p>` : `<p class="quiet">Reading…</p>`;
+  const sys = summary.system;
+  const load = [sys.system_cpu_percent != null && `CPU ${Math.round(sys.system_cpu_percent)}%`,
+    sys.system_ram_percent != null && `RAM ${Math.round(sys.system_ram_percent)}%`,
+    sys.gpu_mem_percent != null && `GPU memory ${Math.round(sys.gpu_mem_percent)}%`].filter(Boolean).join(" · ");
+  const names = modelNames();
+  if (!summary.models.length) {
+    const when = summary.models_ts ? "" : " (no recent sample from Ollama)";
+    return `<p class="big">0<small>models in memory${when}</small></p><p>The next request loads ${esc(names.fg || "the everyday model")}, which takes a few seconds.</p>${load ? `<p class="quiet">${load}</p>` : ""}`;
   }
-  if (box.innerHTML !== html) box.innerHTML = html;
-  const earlier = ops.filter(o => o.key !== recent?.id).slice(0, 7);
-  const lis = earlier.length ? earlier.map(o => `<li data-st="${o.status}">
-      ${o.href ? `<a href="${o.href}">` : "<span>"}${OP_MARK[o.status]}<span class="t">${fmtT(o.ts)}</span><span class="what">${o.title}</span>${o.href ? "</a>" : "</span>"}
-      <span class="sr">${OP_WORD[o.status]}${o.dur != null ? `, ${fmtDur(o.dur)}` : ""}</span></li>`).join("")
-    : `<li class="quiet">Nothing else in the loaded window.</li>`;
-  if (list.innerHTML !== lis) list.innerHTML = lis;
+  const total = summary.models.reduce((a, m) => a + (m.vram_mb || 0), 0);
+  const rows = summary.models.map(m => `<li><b>${esc(m.name)}</b><span>${gb(m.vram_mb)} GB${m.on_gpu_percent != null ? `, ${Math.round(m.on_gpu_percent)}% on the GPU` : ""}</span></li>`).join("");
+  const age = summary.models_ts ? `<p class="quiet">Checked ${fmtAgo(now - summary.models_ts)}${load ? ` · ${load}` : ""}</p>` : "";
+  return `<p class="big">${gb(total)}<small>GB of models on the GPU</small></p><ul class="models">${rows}</ul>${age}`;
 }
 
-// ---------------------------------------------------------------- centre: what it can do
+// ---------------------------------------------------------------- Today
 
-function renderCaps(): void {
-  const box = $("#caps-list");
-  if (!box) return;
-  const m = model(), now = store.now();
-  if (!caps) { if (capsErr) box.innerHTML = `<p class="quiet">Couldn't load capabilities: ${esc(capsErr)}</p>`; return; }
-  if (!caps.length) { box.innerHTML = `<p class="quiet">No capability list yet. Nandi writes it when it starts (<code>python -m nandi start</code>).</p>`; return; }
-  const runningNow = new Set(m.spans.filter(s => s.name === "nandi.tool" && s.start <= now && s.end > now).map(s => s.attrs["nandi.tool"]));
-  const order = (c: Cap) => (runningNow.has(c.name) ? 0 : c.status === "Failed" ? 1 : c.runs ? 2 : 3);
-  const sorted = [...caps].sort((a, b) => order(a) - order(b) || b.runs - a.runs || a.name.localeCompare(b.name));
-  const html = `<ul class="caps">${sorted.map(c => {
-    const st = runningNow.has(c.name) ? "running" : !c.enabled ? "off" : c.status === "Failed" ? "failed" : c.runs ? "used" : "unused";
-    const word = { running: "running now", off: "turned off", failed: "last run failed", used: `${c.runs} run${c.runs === 1 ? "" : "s"} this week`, unused: "not used this week" }[st];
-    return `<li><a class="cap" data-st="${st}" href="#/capabilities/${encodeURIComponent(c.name)}" title="${esc(c.description)}">
-      <span class="cn">${esc(c.name)}</span><span class="cw">${esc(word)}</span></a></li>`;
-  }).join("")}</ul>
-  <p class="caps-foot"><a class="more" href="#/capabilities">All ${caps.length} capabilities, with what each does</a></p>`;
-  if (box.innerHTML !== html) box.innerHTML = html;
+function todayHtml(): string {
+  if (!summary) return summaryErr ? `<p>Couldn't read today's numbers: ${esc(summaryErr)}</p>` : `<p class="quiet">Reading…</p>`;
+  const s = summary, hourNow = new Date(s.now * 1000).getHours();
+  const max = Math.max(1, ...s.by_hour);
+  const bars = s.by_hour.slice(0, hourNow + 1).map((n, h) => {
+    const f = s.failed_by_hour[h];
+    return `<i style="--h:${(n / max).toFixed(3)};--f:${(f / Math.max(1, n)).toFixed(3)}" title="${String(h).padStart(2, "0")}:00: ${n} request${n === 1 ? "" : "s"}${f ? `, ${f} failed` : ""}"></i>`;
+  }).join("");
+  const failed = s.failed ? `<a href="#/issues" class="bad">${s.failed} failed</a>` : "none failed";
+  // Cut short: speech arrived while Nandi answered (you, or the TV), so it stopped. Not a failure.
+  const extra = s.interrupted ? ` · <span title="Speech arrived while Nandi was answering, so it stopped (barge-in). Not counted as failed.">${s.interrupted} cut short</span>` : "";
+  const fw = s.first_word_p50_ms != null ? `First word in ${fmtDur(s.first_word_p50_ms)} typically, ${fmtDur(s.first_word_p90_ms)} at the slowest tenth.` : "No timed request yet today.";
+  return `<p class="big">${s.requests}<small>request${s.requests === 1 ? "" : "s"}</small></p><p>${failed}${extra}</p>
+    <div class="hours" aria-label="Requests by hour today">${bars}</div><p class="axis"><span>00:00</span><span>${String(hourNow).padStart(2, "0")}:00</span></p><p>${fw}</p>`;
 }
 
-// ---------------------------------------------------------------- the floor: the last 15 minutes
+// ---------------------------------------------------------------- Voice
 
-function drawFloor(now: number): void {
-  const svg = $<SVGSVGElement>("#floor");
-  if (!svg) return;
-  const w = svg.clientWidth || 1200, lo = Math.max(store.lo, now - 15 * 60);
-  svg.innerHTML = "";
-  defs(svg);
-  const xr = drawLanes(svg, { w, lo, hi: now, now, gut: 92, top: 10, laneH: 34, labels: true, compact: true });
-  const H = xr.geom!.bottom + 26;
-  svg.setAttribute("viewBox", `0 0 ${w} ${H}`);
-  svg.style.height = `${H}px`;
-  el("line", { x1: xr(now), x2: xr(now), y1: 4, y2: xr.geom!.bottom, stroke: "rgba(233,236,248,0.5)", "stroke-width": 1.5 }, svg);
+function voiceHtml(now: number): string {
+  const mic = micAt(now);
+  const word = { listening: "On", muted: "Muted", lost: "Lost", off: "Off", unknown: "Unknown" }[mic.state];
+  const heard = [...model().spans].reverse().find(s => s.name === "stt" && isFinite(s.end));
+  const last = heard ? `Last heard ${fmtAgo(now - heard.end)}: “${esc(String(heard.attrs.transcript || "").slice(0, 60))}”` : "Nothing heard in the loaded window.";
+  return `<p class="big" data-mic="${mic.state}">${word}<small>microphone</small></p><p>${esc(mic.text)}</p><p class="quiet">${last}</p>`;
+}
+
+// ---------------------------------------------------------------- subtitles: the last exchange
+
+function renderSubs(now: number): void {
+  const you = $("#sub-you"), nandi = $("#sub-nandi"), box = $("#subs");
+  if (!you || !nandi || !box) return;
+  const m = model();
+  const turn = [...m.turns].reverse().find(t => t.start <= now);
+  const typed = lastExchange();
+  let said = "", reply = "";
+  if (typed && (!turn || typed.at >= turn.start - 1)) {
+    said = typed.you;
+    reply = typed.reply ?? (typed.error ? `Not sent: ${typed.error}` : "…");
+  } else if (turn) {
+    said = String(requestText(turn) || "");
+    const tts = m.replyOf(turn);
+    // A spoken reply's words are kept (the speech span); a typed one's aren't, so say what is known.
+    reply = tts ? String(tts.attrs.text || "") : !isFinite(turn.end) ? "…"
+      : turn.ok ? `Answered in ${fmtDur(turn.dur)}${turn.attrs["nandi.tool"] ? `, with ${turn.attrs["nandi.tool"]}` : ""} (typed in another window, so its words aren't shown here).`
+      : "This request ended without a reply.";
+    nandi.classList.toggle("note", !tts);
+  }
+  box.hidden = !said && !reply;
+  if (you.textContent !== said) you.textContent = said;
+  if (nandi.textContent !== reply) nandi.textContent = reply;
 }

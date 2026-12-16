@@ -121,6 +121,44 @@ def test_a_dead_process_has_nothing_running(store, stores):
     assert body["running"] == []
 
 
+def test_summary_counts_today_and_an_interruption_is_not_a_failure(store, stores):
+    now = time.time()
+    lt = time.localtime(now)
+    day = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+    _span(store, "nandi.turn", day - 60, span="0" * 16, attrs={"nandi.first_chunk_ms": 900})    # yesterday
+    _span(store, "nandi.turn", now - 30, span="1" * 16, attrs={"nandi.first_chunk_ms": 1000})
+    _span(store, "nandi.turn", now - 20, span="2" * 16, attrs={"nandi.first_chunk_ms": 3000})
+    _span(store, "nandi.turn", now - 10, span="3" * 16, ok=False, error="RuntimeError: boom")
+    _span(store, "nandi.turn", now - 5, span="4" * 16, ok=False, error="TurnInterrupted: ")      # before the fix
+    _span(store, "nandi.turn", now - 4, span="5" * 16, attrs={"nandi.cancelled": True})
+    store.write_batch(resources=[(now - 10, None, "ollama_loaded", "ollama", 1.0, None),
+                                 (now - 10, None, "ollama_model_vram_mb", "qwen2.5:7b-instruct", 4763.1,
+                                  json.dumps({"on_gpu_percent": 100.0}))])
+    s = _signed_in(stores).get("/api/summary").json()
+    assert (s["requests"], s["failed"], s["interrupted"]) == (5, 1, 2)
+    assert sum(s["by_hour"]) == 5 and sum(s["failed_by_hour"]) == 1
+    assert s["first_word_p50_ms"] == 3000 and s["first_word_p90_ms"] == 3000
+    assert s["models"][0]["name"] == "qwen2.5:7b-instruct" and s["models"][0]["on_gpu_percent"] == 100.0
+
+
+def test_summary_answers_with_the_store_missing(tmp_path):
+    s = data.summary(data.Stores(tmp_path / "none.db", tmp_path / "nandi.db"))
+    assert s["store"] == "missing" and s["requests"] == 0
+
+
+def test_a_killed_process_on_this_pc_is_stopped_not_unresponsive(store, stores):
+    # Killed or crashed, it never wrote its stop time; its stale heartbeat isn't "not responding".
+    import socket
+
+    now = time.time()
+    store.register_process(1, "nandi-voice", "voice", socket.gethostname(), "0", 10, now=now - 600)
+    conn = stores.telemetry()
+    assert data.processes(conn, now, alive=lambda pid: False)[0]["state"] == "stopped"
+    assert data.processes(conn, now, alive=lambda pid: True)[0]["state"] == "not responding"
+    assert data.processes(conn, now, alive=lambda pid: None)[0]["state"] == "not responding"
+    conn.close()
+
+
 def test_secrets_are_redacted_on_the_way_out(store, stores):
     now = time.time()
     # Written straight to the file, bypassing Nandi's own redaction.

@@ -124,6 +124,20 @@ def test_model_crash_marks_the_turn_failed(store, tmp_path):
     orch.memory.close()
 
 
+def test_interrupted_turn_is_cancelled_not_failed(store, tmp_path):
+    # Talking over Nandi is a normal stop: it must not count towards the turn error rate.
+    from nandi.orchestrator import TurnInterrupted
+
+    orch = Orchestrator(load_config(), MockBackend(), MemoryStore(tmp_path / "m.db"))
+    with pytest.raises(TurnInterrupted):
+        list(orch.handle_stream("hello", "s1", cancelled=lambda: True))
+    turn = _spans(store)["nandi.turn"]
+    assert turn.ok and turn.error is None
+    assert turn.attributes["nandi.cancelled"] is True
+    assert turn.attributes["nandi.interrupted"] is True
+    orch.memory.close()
+
+
 def test_traced_iter_keeps_the_span_current_only_while_producing(store):
     seen = []
 

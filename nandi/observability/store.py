@@ -375,6 +375,22 @@ class TelemetryStore:
                                       max_ms=durs[-1]))
         return sorted(out, key=lambda s: (-s.count, s.name))
 
+    def turn_started(self, since: float, now: float | None = None) -> bool:
+        """Whether a Nandi turn started between ``since`` and ``now``, finished or not.
+
+        Spans are stored only when they end, so a turn still waiting on the model is missing
+        from ``operation_stats``; its ``span.start`` event (written within a second) isn't.
+        """
+        now = time.time() if now is None else now
+        try:
+            with self._lock:
+                row = self._conn.execute(
+                    "SELECT 1 FROM events WHERE kind = 'span.start' AND name = 'nandi.turn' "
+                    "AND ts >= ? AND ts <= ? LIMIT 1", (since, now)).fetchone()
+        except sqlite3.Error:
+            return False
+        return row is not None
+
     def attribute_values(self, name: str, attribute: str, window_secs: float,
                          now: float | None = None) -> list[float]:
         """Numeric values of one span attribute (e.g. ``nandi.first_chunk_ms`` of

@@ -48,6 +48,30 @@ def test_dispatch_tries_the_bare_command():
     assert registry.dispatch("What can you do for me?") is None
 
 
+@pytest.mark.parametrize("said, bare", [
+    ("uh do one thing now open uh youtube", "open youtube"),
+    ("Now open Gmail.", "open Gmail."),
+    ("No, I said open chrome.", "open chrome."),
+    ("okay, now open notepad", "open notepad"),
+    ("Nandi, um, open notepad", "open notepad"),
+    ("open notepad", "open notepad"),
+    ("now that you mention it", "that you mention it"),   # only whole leading words go
+    ("I said it was fine", "it was fine"),
+])
+def test_strip_fillers(said, bare):
+    from nandi.tools.registry import strip_fillers
+
+    assert strip_fillers(said) == bare
+
+
+def test_dispatch_tries_the_command_without_fillers():
+    # Spoken commands start with fillers; they took the model's slower path (2026-12-16).
+    registry = ToolRegistry([_Echo()])
+    assert registry.dispatch("uh do one thing now open uh youtube")[1] == {"text": "open youtube"}
+    assert registry.dispatch("No, I said can you open chrome for me")[1] == {"text": "open chrome"}
+    assert registry.dispatch("now tell me a joke") is None
+
+
 def test_note_pad_is_not_a_memory():
     tool = RememberTool(ltm=None)
     assert tool.match("Note pad is not open yet.") is None

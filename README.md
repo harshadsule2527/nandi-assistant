@@ -667,6 +667,7 @@ need no confirmation:
 | Reminders     | "remind me to call mom in 10 minutes" / "remind me to take vitamins every day at 9am" / "list my reminders" / "snooze for 30 minutes" / "mark reminder 3 done" / "cancel the reminder about rent" | Stored locally; a notifier fires them when due (see below). Understands dates like "next friday at 4"; repeating reminders reschedule themselves. |
 | File lookup   | "find file budget.xlsx"                        | Searches **only** dirs in `permissions.toml` (deny-by-default). |
 | Calendar read | "what's on my calendar today"                  | Reads a local `.ics` set in `[calendar] ics_path`. |
+| Clock         | "what time is it" / "what's the date" / "kitne baje hai" | This PC's clock, never the model (which guessed the time). Time zones: the MCP time server. |
 | Remember      | "remember that my sister's birthday is June 3" | Saves a fact to long-term memory.       |
 | Recall        | "what do you know about my sister"             | Retrieves saved facts.                  |
 | Forget        | "forget that my car is a blue Honda"           | Deletes the best-matching fact and says which one. |

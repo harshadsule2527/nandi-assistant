@@ -823,6 +823,17 @@ before D4 starts.
       Capabilities list and detail page. Services map, list and detail page with
       history. Logs with filters (time, component, level, capability, execution id).
       The command box. Screenshot each view and critique it before calling it done.)
+- [ ] **Redesign 2: the Instrument (2026-12-16).** The owner found the D4 redesign still "not what
+      I wanted"; the one requirement was the live hologram at the centre. Three concepts on a
+      replay of a real session (`data/design/redesign/`: A Sanctum, B Mandala, C Instrument); the
+      owner picked **C**. *Stage 1 done: the home page is a heads-up display. The hologram sits
+      inside a dial of the last 40 s of real work, one ring per lane outside in (hear, think, act,
+      speak; now at the top like a clock's hand, background model calls dashed, failures red;
+      `ui/src/rings.ts`). Four corner readouts: System (one bar per health check, the running
+      processes), Brain (models in Ollama and their GPU memory, CPU and RAM), Today (requests by
+      hour, failed, cut short, typical first word; new `GET /api/summary`), Voice (the microphone
+      as voice reports it, its level). The last exchange runs as subtitles under the dial. On other
+      pages the dial docks on the left. Stage 2: restyle the other pages to match.*
 - [x] **Voice levels and mute (2026-12-16).** The voice process serves its live levels and
       the mic mute on 127.0.0.1 (`nandi/voice/control.py`: an OS-chosen port and a per-run
       token in `data/run/voice.json`, local Host only, no web pages). Not in
@@ -961,6 +972,44 @@ Decided 2026-12-03: finish every phase first, then come back to these.
       it, and the two halves were answered as separate requests. The interrupted reply was
       also saved to history although it was never heard. Fix: join a fragment that interrupts
       a reply not yet spoken to the request before it, and save only what was said.
+- [x] **Interruptions counted as failed turns.** 2026-12-16: all 6 "failed turns" of the day
+      were `TurnInterrupted` (you talked over Nandi), which raised the turn error rate and sent
+      them to diagnosis (#16 blamed latency and a missing package). *Fixed 2026-12-16:
+      `traced_iter` records an interruption as `nandi.cancelled`, not an error.*
+- [x] **`nandi start` from the system Python.** 2026-12-16: started from Python 3.14 (no
+      APScheduler, no Pipecat), the supervisor started voice with it too and it crashed 4 times
+      in 9 s. *Fixed 2026-12-16: the supervisor and `autostart on` run Nandi with the project's
+      `.venv` Python whenever there is one (`health/supervisor.py::project_python`).*
+- [x] **Slow first words while a background job used Ollama.** 2026-12-15/16, over 93 turns:
+      first word p50 1.7 s, but the 4 slowest (25-76 s) all waited behind the research agent's
+      or a diagnosis's `qwen3-coder:30b` calls on the same Ollama. The research run started
+      when idle and judged up to 10 findings (~90 s each) without looking up again, and it
+      only knew of finished turns. *Fixed 2026-12-16: a turn that has started counts as you
+      talking (its `span.start` event, `TelemetryStore.turn_started`); research checks before
+      each finding and every second while the answer streams, closes the request when you
+      talk, and a stopped run doesn't use up the day (as self-improvement does). Not covered:
+      a 30B call still loading or reading its prompt (nothing streams yet), and the single
+      diagnosis call.*
+- [x] **Spoken fillers kept commands off the fast path.** "uh do one thing now open uh
+      youtube", "now open Gmail", "No, I said open chrome" went to the model (3-9 s to the
+      first word, with a claim-check retry) while "open chrome" takes the fast path. *Fixed
+      2026-12-16: `registry.strip_fillers` drops leading "uh / um / okay / now / do one thing /
+      I said" and inner "uh / um" before the fast path is tried.* "open youtube" / "open gmail"
+      (a site named without ".com") still go to the model, which calls `open_website`.
+- [x] **End-to-end check, service + dashboard (2026-12-16).** `nandi serve` and `nandi
+      dashboard` run together; sign-in, every API view, chat typed through the dashboard,
+      each chat appearing on the live stream within ~4 s and as a trace with its real steps,
+      and the mute refused with a clear reason while voice is off, all work. Found and fixed:
+      (1) *the time was made up*: "what time is it" at 17:27 got "The current time is 14:30"
+      from the 7B, twice, without the MCP time tool; now a `clock` tool answers time and date
+      questions from the PC's clock on the fast path (`nandi/tools/clock.py`, no function
+      offered, so the model's tool list is unchanged); (2) *a cold first reply*: `serve` and
+      in-process `chat` didn't load the model at start (voice did), so the dashboard's first
+      chat took 18 s; now both warm it in the background (first chat 2.8 s); (3) *dead
+      processes shown as "not responding"*: a voice process killed at 11:24 still said so at
+      17:05, because a killed process never writes its stop time; now a stale process whose
+      PID is gone from this PC is shown as stopped. Not checked: the page as drawn in a
+      browser (headless screenshots didn't write a file), and voice (needs the owner at the mic).
 - [ ] Still to verify on the laptop speakers: `nandi echo-check` (barge-in, Phase 1), and the
       voice-wake scores against the TV or another person (`nandi voice-enroll --check`).
 - [ ] **Voice wake is triggered by other talk** (2026-12-14, see Phase 1). Off for now. Needs

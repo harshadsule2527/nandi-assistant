@@ -48,7 +48,7 @@ h1, h2, h3 { font-family: var(--display); font-weight: 500; margin: 0; letter-sp
 /* ---------------- the bar ---------------- */
 .bar { position: sticky; top: 0; z-index: 20; height: var(--bar); display: flex; align-items: center; gap: 32px; padding: 0 var(--gap); background: var(--void); border-bottom: 1px solid var(--hair); }
 .brand { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
-.brand b { font-family: var(--display); font-weight: 600; font-size: 19px; display: block; line-height: 1; }
+.brand b { font-family: var(--display); font-weight: 500; font-size: 17px; letter-spacing: 0.22em; text-transform: uppercase; display: block; line-height: 1; }
 .brand i { font-style: normal; font-family: "Nirmala UI", var(--text); color: var(--haze); font-size: 12px; display: block; line-height: 1.3; }
 .nav { display: flex; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .nav a { position: relative; padding: 18px 12px; color: var(--haze); font-size: 14.5px; white-space: nowrap; }
@@ -76,40 +76,55 @@ h1, h2, h3 { font-family: var(--display); font-weight: 500; margin: 0; letter-sp
 .keys-btn { padding: 5px 7px; }
 
 /* ---------------- the shell: Nandi and the page ---------------- */
+/* Concept C, "Instrument" (approved 2026-12-16): the hologram inside a dial of its last 40
+   seconds, readouts at the corners, the conversation as subtitles. A faint grid fades in toward
+   the edges, so the centre stays the hologram's own void. */
+body::before { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: -1; opacity: 0.55;
+  background-image: linear-gradient(rgba(120,150,220,.045) 1px, transparent 1px), linear-gradient(90deg, rgba(120,150,220,.045) 1px, transparent 1px);
+  background-size: 48px 48px;
+  -webkit-mask-image: radial-gradient(60% 60% at 50% 50%, transparent 30%, #000 82%); mask-image: radial-gradient(60% 60% at 50% 50%, transparent 30%, #000 82%); }
 .shell { display: grid; }
 .presence { --state: var(--haze); display: flex; flex-direction: column; align-items: center; min-width: 0; }
-.stage { position: relative; width: 100%; display: grid; place-items: center; }
+.dial { position: relative; aspect-ratio: 1; width: 100%; }
+.dial .rings { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.stage { position: absolute; left: 50%; top: 50%; width: 64%; aspect-ratio: 1; transform: translate(-50%, -50%); display: grid; place-items: center; border-radius: 50%; overflow: hidden;
+  -webkit-mask-image: radial-gradient(closest-side, #000 74%, transparent 100%); mask-image: radial-gradient(closest-side, #000 74%, transparent 100%); }
 #holo { display: block; touch-action: none; }
 .holo-missing { color: var(--haze); text-align: center; max-width: 34ch; }
-.motion { position: absolute; right: 0; bottom: 6px; background: none; border: 0; color: var(--faint); font-size: 12.5px; cursor: pointer; padding: 4px 6px; border-radius: 4px; }
+.motion { position: absolute; right: 0; bottom: 0; background: none; border: 0; color: var(--faint); font-size: 12px; cursor: pointer; padding: 4px 6px; border-radius: 4px; }
 .motion:hover { color: var(--moon); }
-.caption { text-align: center; width: 100%; max-width: 620px; }
-.caption .word { margin: 0; display: inline-flex; align-items: baseline; gap: 12px; font-family: var(--display); font-weight: 500; font-size: 32px; line-height: 1.15; }
-.caption .word::before { content: ""; align-self: center; width: 22px; height: 3px; border-radius: 2px; background: var(--state); }
+.caption { text-align: center; width: 100%; max-width: 640px; margin-top: 4px; }
+.caption .word { margin: 0; display: inline-flex; align-items: baseline; gap: 12px; font-family: var(--display); font-weight: 400; font-size: 14px; letter-spacing: 0.3em; text-transform: uppercase; color: var(--state); line-height: 1.4; transition: color 0.5s; }
 .presence[data-state="offline"] .word { color: var(--haze); }
-.caption .since { font-size: 15px; color: var(--haze); font-weight: 400; }
-.caption .line { margin: 6px auto 0; color: var(--haze); font-size: 15px; max-width: 60ch; min-height: 1.5em; }
+.caption .since { font-size: 12.5px; color: var(--faint); letter-spacing: 0.08em; text-transform: none; }
+.caption .line { margin: 2px auto 0; color: var(--haze); font-size: 14px; max-width: 64ch; min-height: 1.5em; }
 .caption .line a, .caption .line b { color: var(--moon); font-weight: 600; }
 .caption .line a { border-bottom: 1px solid var(--hair-strong); }
-.ask-nandi { display: flex; gap: 8px; width: 100%; max-width: 560px; margin-top: 18px; }
-.ask-nandi input { flex: 1; min-width: 0; height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--hair-strong); background: var(--deep); font-size: 15px; outline: none; }
-.ask-nandi input:focus-visible { border-color: var(--moon); }
-.ask-nandi input:disabled { color: var(--faint); border-color: var(--hair); cursor: not-allowed; }
+.caption .more { margin-top: 2px; font-size: 13px; }
+.subs { text-align: center; max-width: 900px; width: 100%; margin: 10px 0 0; }
+.subs p { margin: 0; }
+.subs .you { color: var(--listen); font-family: var(--display); font-size: 15px; letter-spacing: 0.04em; }
+.subs .who { color: var(--faint); font-size: 11.5px; letter-spacing: 0.22em; text-transform: uppercase; margin-right: 10px; }
+.subs .nandi { font-size: 17px; color: #DADDF2; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ask-nandi { display: flex; gap: 8px; width: 100%; max-width: 620px; margin-top: 14px; padding: 6px 6px 6px 16px; border: 1px solid var(--hair-strong); border-radius: 10px; background: rgba(10, 14, 28, 0.82); }
+.ask-nandi:focus-within { border-color: var(--moon); }
+.ask-nandi input { flex: 1; min-width: 0; height: 34px; border: 0; background: none; font-size: 15px; outline: none; }
+.ask-nandi input:disabled { color: var(--faint); cursor: not-allowed; }
 .ask-nandi input::placeholder { color: var(--faint); }
-.ask-nandi button { height: 44px; padding: 0 18px; border-radius: 8px; border: 1px solid var(--hair-strong); background: rgba(233, 236, 248, 0.08); cursor: pointer; font-family: var(--display); font-size: 15px; }
+.ask-nandi button { height: 34px; padding: 0 16px; border-radius: 7px; border: 1px solid var(--hair-strong); background: rgba(233, 236, 248, 0.08); cursor: pointer; font-family: var(--display); font-size: 14px; letter-spacing: 0.04em; }
 .ask-nandi button:hover:not(:disabled) { background: rgba(233, 236, 248, 0.14); }
 .ask-nandi button:disabled { color: var(--faint); cursor: not-allowed; }
 .ask-nandi button[data-busy="1"] { color: var(--haze); }
-.ask-note { margin: 8px 0 0; font-size: 13px; color: var(--haze); text-align: center; max-width: 560px; }
+.ask-note { margin: 8px 0 0; font-size: 13px; color: var(--haze); text-align: center; max-width: 620px; }
 .ask-note:empty { display: none; }
-.mic { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 12px 0 0; font-size: 13px; color: var(--haze); max-width: 560px; justify-content: center; }
+.mic { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 10px 0 0; font-size: 13px; color: var(--haze); max-width: 620px; justify-content: center; }
 .mic .slash { display: none; }
 .mic[data-mic="muted"] .slash { display: inline; }
 .mic[data-mic="muted"] { color: var(--moon); }
 .mic[data-mic="muted"] svg { color: var(--warning); }
 .meter { position: relative; width: 56px; height: 4px; border-radius: 2px; background: var(--hair-strong); overflow: hidden; }
-.meter i { position: absolute; inset: 0; transform-origin: left; transform: scaleX(var(--lv, 0)); background: var(--listen); }
-.mic-btn { height: 30px; padding: 0 12px; border-radius: 6px; border: 1px solid var(--hair-strong); background: none; cursor: pointer; font-size: 13px; font-family: var(--display); }
+.meter i { position: absolute; inset: 0; transform-origin: left; transform: scaleX(var(--lv, 0)); background: var(--listen); transition: transform 0.08s; }
+.mic-btn { height: 28px; padding: 0 12px; border-radius: 6px; border: 1px solid var(--hair-strong); background: none; cursor: pointer; font-size: 13px; font-family: var(--display); }
 .mic-btn:hover:not(:disabled) { border-color: var(--moon); }
 .mic-btn[aria-pressed="true"] { border-color: rgba(251, 179, 21, 0.55); color: var(--moon); }
 .mic-btn:disabled { color: var(--faint); cursor: progress; }
@@ -119,7 +134,7 @@ h1, h2, h3 { font-family: var(--display); font-weight: 500; margin: 0; letter-sp
 .mic[data-mic="listening"] svg { color: var(--listen); }
 .mic[data-mic="lost"] { color: var(--moon); }
 .mic[data-mic="lost"] svg { color: var(--critical); }
-.exchanges { list-style: none; margin: 18px 0 0; padding: 0; width: 100%; max-width: 560px; display: grid; gap: 14px; }
+.exchanges { list-style: none; margin: 16px 0 0; padding: 0; width: 100%; max-width: 560px; display: grid; gap: 14px; }
 .exchanges li { border-top: 1px solid var(--hair); padding-top: 12px; display: grid; gap: 6px; }
 .exchanges p { margin: 0; font-size: 14px; }
 .exchanges .who { display: block; font-size: 12px; color: var(--faint); font-family: var(--display); }
@@ -127,41 +142,69 @@ h1, h2, h3 { font-family: var(--display); font-weight: 500; margin: 0; letter-sp
 .exchanges .failed { color: var(--moon); }
 .exchanges .failed .who { color: var(--critical); }
 .exchanges .waiting { color: var(--haze); }
+[hidden] { display: none !important; }
 
-/* Home: Nandi in the middle. The page's own sections join the shell's grid. */
+/* Home: the instrument. The corner readouts join the shell's grid around the dial. */
 .shell[data-layout="centre"] {
-  grid-template-columns: minmax(250px, 300px) minmax(0, 1fr) minmax(290px, 360px);
-  grid-template-areas: "sys presence now" "sys caps now" "floor floor floor";
-  column-gap: 40px; padding: 8px var(--gap) 40px;
+  grid-template-columns: minmax(230px, 290px) minmax(0, 1fr) minmax(230px, 290px);
+  grid-template-rows: 1fr 1fr;
+  grid-template-areas: "tl presence tr" "bl presence br";
+  column-gap: 24px; padding: 14px var(--gap) 18px; min-height: calc(100vh - var(--bar));
 }
 .shell[data-layout="centre"] #view { display: contents; }
-.shell[data-layout="centre"] .presence { grid-area: presence; padding-top: 4px; }
-.shell[data-layout="centre"] .stage { height: clamp(300px, 52vh, 560px); }
-.rail-sys { grid-area: sys; }
-.rail-now { grid-area: now; }
-.caps-strip { grid-area: caps; margin-top: 28px; border-top: 1px solid var(--hair); padding-top: 18px; }
-.floor { grid-area: floor; margin-top: 28px; border-top: 1px solid var(--hair); padding-top: 14px; }
-#floor { display: block; width: 100%; }
-.floor-head { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; margin-bottom: 4px; }
-.floor-head h2 { font-size: 16px; }
-.floor-head .more { margin: 0; }
-[hidden] { display: none !important; }
+.shell[data-layout="centre"] .presence { grid-area: presence; justify-content: center; }
+.shell[data-layout="centre"] .dial { width: min(60vh, 100%); }
+.shell[data-layout="centre"] .exchanges { display: none; }   /* the subtitles show the last exchange */
+/* The Voice readout says how the microphone is; under the box stay only the meter and the mute. */
+.shell[data-layout="centre"] #mic-text, .shell[data-layout="centre"] .mic > svg { display: none; }
+.subs .nandi.note { font-size: 14px; color: var(--faint); }
+.read { min-width: 0; }
+.read.tl { grid-area: tl; align-self: start; }
+.read.tr { grid-area: tr; align-self: start; text-align: right; }
+.read.bl { grid-area: bl; align-self: end; }
+.read.br { grid-area: br; align-self: end; text-align: right; }
+.read h2 { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; font-size: 11.5px; letter-spacing: 0.26em; text-transform: uppercase; color: var(--faint); font-weight: 500; }
+.read h2::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, var(--hair-strong), transparent); }
+.read.tr h2, .read.br h2 { flex-direction: row-reverse; }
+.read.tr h2::after, .read.br h2::after { background: linear-gradient(270deg, var(--hair-strong), transparent); }
+.read h2 a:hover { color: var(--moon); }
+.read p { margin: 6px 0 0; color: var(--haze); font-size: 13px; line-height: 1.45; }
+.read p.quiet { color: var(--faint); font-size: 12.5px; padding: 0; }
+.read p.warn { color: var(--moon); }
+.read p a { border-bottom: 1px solid var(--hair-strong); }
+.read .big { margin: 0; font-family: var(--display); font-weight: 300; font-size: 40px; line-height: 1; color: var(--moon); letter-spacing: 0.02em; }
+.read .big small { font-size: 14.5px; color: var(--haze); margin-left: 8px; letter-spacing: 0.03em; font-weight: 400; }
+.read .big small .bad, .read .big small a.bad { color: #ff8b80; border-bottom: 1px solid rgba(255, 90, 61, 0.4); }
+.read .big[data-mic="muted"] { color: var(--warning); }
+.read .big[data-mic="lost"] { color: var(--critical); }
+.read .big[data-mic="off"], .read .big[data-mic="unknown"] { color: var(--haze); }
+.checks { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; margin-top: 12px; }
+.checks a { height: 6px; border-radius: 2px; background: var(--c); opacity: 0.85; }
+.checks a:hover { opacity: 1; outline: 1px solid var(--moon); outline-offset: 2px; }
+.models { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
+.models b { display: block; color: #D6DBEE; font-weight: 500; }
+.models span { color: var(--haze); }
+.hours { display: flex; align-items: flex-end; gap: 3px; height: 34px; margin-top: 12px; }
+.hours i { flex: 1; height: max(2px, calc(var(--h) * 100%)); border-radius: 1px; background: linear-gradient(to top, #ff5a3d calc(var(--f) * 100%), rgba(90, 168, 255, 0.45) 0); }
+.axis { display: flex; justify-content: space-between; margin: 3px 0 0 !important; font-family: var(--display); font-size: 11px !important; color: var(--faint) !important; }
+.r-meter { width: 100%; margin: 12px 0 0 auto; height: 4px; }
+.lanes-key { list-style: none; display: flex; gap: 14px; justify-content: flex-end; flex-wrap: wrap; margin: 12px 0 0; padding: 0; font-size: 12px; color: var(--haze); }
+.lanes-key li::before { content: ""; display: inline-block; width: 12px; height: 3px; border-radius: 2px; background: var(--lc); margin-right: 6px; vertical-align: 3px; }
 .rail { padding-top: 22px; min-width: 0; }
-.rail h2, .caps-strip h2 { font-size: 16px; color: var(--moon); margin-bottom: 12px; }
-.rail h2.sub { margin-top: 26px; font-size: 14px; color: var(--haze); }
+.rail h2 { font-size: 16px; color: var(--moon); margin-bottom: 12px; }
 
-/* Every other page: Nandi docks on the left and stays in view. */
+/* Every other page: Nandi docks on the left, its dial and all, and stays in view. */
 .shell[data-layout="docked"] { grid-template-columns: 280px minmax(0, 1fr); column-gap: 36px; padding: 0 var(--gap) 0 18px; }
 .shell[data-layout="docked"] .presence { position: sticky; top: var(--bar); align-self: start; height: calc(100vh - var(--bar)); overflow-y: auto; scrollbar-width: thin; padding: 14px 18px 20px 0; border-right: 1px solid var(--hair); }
-.shell[data-layout="docked"] .stage { height: 230px; }
-.shell[data-layout="docked"] .caption .word { font-size: 24px; }
-.shell[data-layout="docked"] .caption .word::before { width: 16px; }
+.shell[data-layout="docked"] .dial { width: 236px; }
+.shell[data-layout="docked"] .subs { display: none; }
 .shell[data-layout="docked"] .caption .line { font-size: 13.5px; }
-.shell[data-layout="docked"] .ask-nandi input, .shell[data-layout="docked"] .ask-nandi button { height: 40px; font-size: 14px; }
+.shell[data-layout="docked"] .ask-nandi input, .shell[data-layout="docked"] .ask-nandi button { font-size: 14px; }
 .shell[data-layout="docked"] .ask-nandi button { padding: 0 12px; }
 .shell[data-layout="docked"] #view { padding: 24px 0 60px; min-width: 0; outline: none; }
+.shell[data-layout="docked"] .motion { display: none; }
 
-/* ---------------- what Nandi relies on (home, left) ---------------- */
+/* ---------------- shared bits the pages use ---------------- */
 .grp { margin-bottom: 14px; }
 .grp h3 { font-family: var(--text); font-weight: 600; font-size: 12.5px; color: var(--faint); margin: 0 0 2px; }
 .grp ul { list-style: none; margin: 0; padding: 0; }
@@ -174,8 +217,6 @@ h1, h2, h3 { font-family: var(--display); font-weight: 500; margin: 0; letter-sp
 .mark { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--haze); white-space: nowrap; }
 .mark svg { flex-shrink: 0; }
 [data-h="unavailable"] .mark, [data-sev="critical"] .mark { color: var(--moon); }
-
-/* ---------------- right now (home, right) ---------------- */
 .op-head { margin: 0 0 8px; font-size: 13px; color: var(--faint); font-family: var(--display); }
 .op-one { display: flex; gap: 8px; align-items: flex-start; margin: 0; font-size: 14px; }
 .steps-v { list-style: none; margin: 0; padding: 0; position: relative; }
@@ -192,24 +233,16 @@ h1, h2, h3 { font-family: var(--display); font-weight: 500; margin: 0; letter-sp
 .earlier { list-style: none; margin: 0; padding: 0; }
 .earlier li { border-bottom: 1px solid var(--hair); }
 .earlier li > a, .earlier li > span { display: grid; grid-template-columns: 14px 64px 1fr; gap: 8px; align-items: start; padding: 7px 0; font-size: 13.5px; line-height: 1.4; }
-.earlier li > a:hover .what { color: var(--moon); text-decoration: underline; text-underline-offset: 3px; }
 .earlier .opm { margin-top: 3px; }
 .earlier .t { font-family: var(--display); color: var(--faint); }
 .earlier .what { color: #D6DBEE; overflow-wrap: anywhere; }
-.earlier li.quiet { border: 0; }
-
-/* ---------------- what Nandi can do (home, centre) ---------------- */
 .caps { list-style: none; margin: 0; padding: 0; columns: 3 200px; column-gap: 28px; }
 .caps li { break-inside: avoid; }
 .cap { display: flex; justify-content: space-between; gap: 10px; padding: 5px 0; font-size: 13.5px; border-bottom: 1px solid var(--hair); }
 .cap .cn { color: #D6DBEE; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cap .cw { color: var(--faint); white-space: nowrap; font-size: 12.5px; }
-.cap:hover .cn { color: var(--moon); text-decoration: underline; text-underline-offset: 3px; }
 .cap[data-st="running"] .cn { color: var(--work); font-weight: 600; }
-.cap[data-st="running"] .cw { color: var(--work); }
 .cap[data-st="failed"] .cw { color: var(--critical); }
-.cap[data-st="unused"] .cn, .cap[data-st="off"] .cn { color: var(--haze); }
-.caps-foot { margin: 4px 0 0; }
 
 /* ---------------- pages ---------------- */
 .page-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; flex-wrap: wrap; padding-bottom: 18px; }
@@ -383,26 +416,27 @@ dialog li small { color: var(--haze); white-space: nowrap; }
 /* ---------------- smaller screens ---------------- */
 @media (max-width: 1280px) {
   :root { --gap: 22px; }
-  .shell[data-layout="centre"] { grid-template-columns: minmax(230px, 260px) minmax(0, 1fr) minmax(260px, 310px); column-gap: 28px; }
+  .shell[data-layout="centre"] { grid-template-columns: minmax(200px, 240px) minmax(0, 1fr) minmax(200px, 240px); column-gap: 18px; }
+  .read .big { font-size: 34px; }
   .shell[data-layout="docked"] { grid-template-columns: 240px minmax(0, 1fr); column-gap: 28px; }
-  .shell[data-layout="docked"] .stage { height: 200px; }
+  .shell[data-layout="docked"] .dial { width: 200px; }
   .act-cols { grid-template-columns: minmax(0, 1fr); }
   .bar { gap: 20px; }
   .find span { display: none; }
 }
-/* Tablet: Nandi on top, its two rails side by side below it. */
+/* Tablet: the dial on top, the four readouts in two rows under it. */
 @media (max-width: 1100px) {
-  .shell[data-layout="centre"] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "presence presence" "caps caps" "sys now" "floor floor"; }
-  .shell[data-layout="centre"] .stage { height: clamp(260px, 42vh, 420px); }
+  .shell[data-layout="centre"] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto auto auto; grid-template-areas: "presence presence" "tl tr" "bl br"; row-gap: 22px; min-height: 0; }
+  .shell[data-layout="centre"] .dial { width: min(64vh, 92vw); }
+  .read.bl, .read.br { align-self: start; }
   .shell[data-layout="docked"] { grid-template-columns: minmax(0, 1fr); padding: 0 var(--gap); }
   .shell[data-layout="docked"] .presence { position: static; height: auto; overflow: visible; border-right: 0; border-bottom: 1px solid var(--hair); padding: 10px 0 16px; display: grid; grid-template-columns: 150px minmax(0, 1fr); column-gap: 20px; align-items: center; justify-items: start; }
-  .shell[data-layout="docked"] .stage { height: 150px; grid-row: 1 / span 4; }
+  .shell[data-layout="docked"] .dial { width: 150px; grid-row: 1 / span 4; }
   .shell[data-layout="docked"] .caption { text-align: left; }
   .shell[data-layout="docked"] .caption .line { margin-left: 0; }
   .shell[data-layout="docked"] .ask-nandi { margin-top: 10px; }
   .shell[data-layout="docked"] .ask-note { text-align: left; }
   .shell[data-layout="docked"] .exchanges { grid-column: 1 / -1; max-width: none; }
-  .shell[data-layout="docked"] .motion { display: none; }
   .two, .case-grid { grid-template-columns: minmax(0, 1fr); }
   .link { display: none; }
 }
@@ -415,14 +449,13 @@ dialog li small { color: var(--haze); white-space: nowrap; }
   .nav a { padding: 16px 8px; font-size: 14px; }
   .keys-btn, .find { display: none; }
   .issues-btn { padding: 5px 8px; font-size: 13px; }
-  .shell[data-layout="centre"] { grid-template-columns: minmax(0, 1fr); grid-template-areas: "presence" "now" "sys" "caps" "floor"; }
-  .shell[data-layout="centre"] .stage { height: 46vh; min-height: 240px; }
-  .caption .word { font-size: 26px; }
+  .shell[data-layout="centre"] { grid-template-columns: minmax(0, 1fr); grid-template-areas: "presence" "tl" "tr" "bl" "br"; }
+  .read.tr, .read.br { text-align: left; }
+  .read.tr h2, .read.br h2 { flex-direction: row; }
+  .lanes-key { justify-content: flex-start; }
   .shell[data-layout="docked"] .presence { grid-template-columns: 96px minmax(0, 1fr); column-gap: 12px; }
-  .shell[data-layout="docked"] .stage { height: 96px; }
-  .shell[data-layout="docked"] .caption .word { font-size: 20px; }
+  .shell[data-layout="docked"] .dial { width: 96px; }
   .shell[data-layout="docked"] .ask-nandi, .shell[data-layout="docked"] .ask-note, .shell[data-layout="docked"] .mic { grid-column: 1 / -1; }
-  .floor { display: none; }
   .op { grid-template-columns: 14px 52px minmax(0, 1fr); }
   .op .kind, .op .d { display: none; }
   .sys thead { display: none; }

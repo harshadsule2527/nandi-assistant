@@ -1,8 +1,8 @@
 """Start Nandi when you log in to Windows: ``nandi autostart on | off | status``.
 
 ``on`` puts a shortcut named ``Nandi`` in your Startup folder that runs ``nandi start`` (voice with
-every background feature, restarted if it crashes) in a minimized window, with the Python
-you ran it with. It needs no administrator rights, and you can see or remove it in Task
+every background feature, restarted if it crashes) in a minimized window, with the project's
+``.venv`` Python (or the one you ran it with, when there is no venv). It needs no administrator rights, and you can see or remove it in Task
 Manager > Startup apps, or with ``nandi autostart off``.
 """
 
@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 SHORTCUT = "Nandi.lnk"
@@ -47,7 +46,10 @@ def enable(nandi_args: list[str], folder: Path | None = None, python: str | None
     folder = folder or startup_folder()
     folder.mkdir(parents=True, exist_ok=True)
     link = folder / SHORTCUT
-    r = _powershell(_CREATE, {"NANDI_LNK": str(link), "NANDI_TARGET": python or sys.executable,
+    from .supervisor import project_python
+
+    # The project's venv, even when `autostart on` was typed with the system Python.
+    r = _powershell(_CREATE, {"NANDI_LNK": str(link), "NANDI_TARGET": python or project_python(),
                               "NANDI_ARGS": subprocess.list2cmdline(["-m", "nandi", *nandi_args]),
                               "NANDI_CWD": str(CODE_ROOT), "NANDI_STYLE": str(MINIMIZED)})
     if r.returncode != 0 or not link.exists():

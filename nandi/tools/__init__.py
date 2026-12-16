@@ -77,6 +77,10 @@ def build_registry(config, ltm=None) -> ToolRegistry:
     registry.register(RemindersTool(store))
     registry.register(FileLookupTool(perms))
     registry.register(CalendarReadTool(ics_path=ics_path))
+    from .clock import ClockTool
+    # "What time is it?": the PC's clock, fast path only (the 7B guessed the time; no
+    # functions are offered, so the model's tool list is unchanged).
+    registry.register(ClockTool())
     from .morning_brief import BriefSettings, MorningBriefTool
     # "Good morning" / "what does my day look like": calendar, reminders, yesterday's PC
     # time and the news, from the tools around it.

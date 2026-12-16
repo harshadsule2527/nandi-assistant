@@ -7,8 +7,8 @@
 <meta name="color-scheme" content="dark">
 <title>Nandi</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <script type="module" crossorigin src="/assets/index-DklPWI11.js"></script>
-  <link rel="stylesheet" crossorigin href="/assets/index-BOVsHmCY.css">
+  <script type="module" crossorigin src="/assets/index-C0r7TDiM.js"></script>
+  <link rel="stylesheet" crossorigin href="/assets/index-05pI7oYU.css">
 </head>
 <body>
 <!-- The Nandi line mark (data/design/logo): for small sizes, where points of light would blur. -->
@@ -47,14 +47,21 @@
 
 <div class="shell" id="shell" data-layout="centre">
   <aside class="presence" id="presence" aria-label="Nandi now" data-state="rest">
-    <div class="stage" id="stage">
-      <canvas id="holo" role="img" aria-label="Nandi's hologram, showing what it's doing"></canvas>
+    <div class="dial" id="dial">
+      <canvas class="rings" id="rings" role="img" aria-label="The last 40 seconds of Nandi's work as four rings, outside in: hearing, thinking, acting, speaking. Now is at the top."></canvas>
+      <div class="stage" id="stage">
+        <canvas id="holo" role="img" aria-label="Nandi's hologram, showing what it's doing"></canvas>
+      </div>
       <button type="button" class="motion" id="motion" aria-pressed="true">Hold still</button>
     </div>
     <div class="caption" aria-live="polite">
       <p class="word"><span id="state-word">Connecting</span><span class="since" id="state-since"></span></p>
       <p class="line" id="state-line">Reading Nandi's telemetry…</p>
       <a class="more" id="state-open" href="#/" hidden>Open this request</a>
+    </div>
+    <div class="subs" id="subs" aria-live="polite" hidden>
+      <p class="you"><span class="who">You</span><span id="sub-you"></span></p>
+      <p class="nandi" id="sub-nandi"></p>
     </div>
     <form class="ask-nandi" id="ask-nandi" autocomplete="off">
       <label class="vh" for="ask-input-nandi">Type to Nandi</label>

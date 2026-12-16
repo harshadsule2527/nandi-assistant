@@ -48,7 +48,15 @@ def _bench(wer: float, **kinds) -> BenchResult:
 
 # -- the takes --------------------------------------------------------------------------------
 
-def test_about_a_tenth_is_held_back_and_a_take_never_changes_side(tmp_path):
+def test_about_a_tenth_is_held_back_and_a_take_never_changes_side(tmp_path, monkeypatch):
+    # Session folders are named after the clock, and the split hashes those names: pin the
+    # clock, or the count held back depends on when the test runs (51 of 300 at 17:31 on
+    # 2026-12-16, outside the 15-45 asserted below).
+    import time as _time
+
+    real_strftime = _time.strftime
+    fixed = _time.strptime("2026-12-15 10:00:00", "%Y-%m-%d %H:%M:%S")
+    monkeypatch.setattr(record.time, "strftime", lambda fmt, t=None: real_strftime(fmt, fixed))
     _session(tmp_path / "train", 300)
     items = train.takes(tmp_path / "train")
     assert items[0].text == "open app number 0" and items[0].speech_secs == 3.0

@@ -228,6 +228,51 @@ def test_findings_wait_when_the_model_is_down_or_over_the_limit(tmp_path, code_r
     assert len(report.proposals) == 1 and report.waiting == 2   # judged next time
 
 
+class StreamingBackend(FakeBackend):
+    """Writes its answer a few characters at a time, like Ollama."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.closed = 0
+
+    def generate(self, messages, **opts):
+        self.prompts.append((messages, opts))
+        text = json.dumps(self.answer)
+        try:
+            for i in range(0, len(text), 8):
+                yield text[i:i + 8]
+        finally:
+            self.closed += 1
+
+
+def test_talking_to_nandi_stops_the_run_and_leaves_the_rest(tmp_path, code_root, versions, monkeypatch):
+    # Judging shares Ollama with your turns: a turn waiting behind it took up to 76 s to its
+    # first word (2026-12-15). Stop as soon as you talk; the rest is judged later.
+    monkeypatch.setattr(agent_mod, "_STOP_CHECK_SECS", 0)
+    backend = StreamingBackend()
+    # Idle for the first finding; you start talking while the second is being written.
+    agent = _agent(tmp_path, code_root, backend, keep_going=lambda: len(backend.prompts) < 2)
+    report = agent.run()
+    assert report.stopped and agent_mod.STOPPED_NOTE in report.note
+    assert len(report.proposals) == 1 and report.waiting == 2
+    assert backend.closed == len(backend.prompts)              # the cut-off request was closed
+    rerun = _agent(tmp_path, code_root, StreamingBackend(), keep_going=lambda: True).run()
+    assert rerun.found == 2 and len(rerun.proposals) == 2      # not lost: judged next time
+
+
+def test_a_turn_in_progress_means_you_are_not_idle(tmp_path):
+    from nandi.observability import TelemetryStore
+
+    store = TelemetryStore(tmp_path / "telemetry.db")
+    now = time.time()
+    assert agent_mod.is_idle(store, 2, now)
+    store.write_batch(events=[(now - 30, "span.start", 1, "nandi-voice", "t", "s", None,
+                               "nandi.turn", None, None, None)])
+    assert not agent_mod.is_idle(store, 2, now)                # started, not finished yet
+    assert agent_mod.is_idle(store, 2, now + 600)
+    store.close()
+
+
 def test_only_relevant_medium_or_high_is_announced():
     def p(relevant, importance, pid):
         return Proposal("k", "feed", f"t{pid}", "u", relevant, importance, "s", "i", id=pid)
@@ -278,6 +323,27 @@ def test_scheduled_run_once_a_day_when_due_and_idle(tmp_path, monkeypatch):
     later = time.time() + 86400
     run_scheduled(config, now=later, telemetry=_Telemetry())
     assert runs == [1, 1]                                         # the next day's run
+
+
+def test_a_run_you_stopped_by_talking_does_not_use_up_the_day(tmp_path, monkeypatch):
+    runs, stops = [], []
+
+    class Agent:
+        @classmethod
+        def from_config(cls, config, store=None):
+            def run():
+                stops.append(agent.keep_going())          # it is told to stop when you talk
+                store.add_run(1, 3, 1, agent_mod.STOPPED_NOTE + "; the rest later")
+                runs.append(1)
+                return agent_mod.RunReport(stopped=True)
+            agent = SimpleNamespace(run=run, keep_going=None)
+            return agent
+
+    monkeypatch.setattr(agent_mod, "ResearchAgent", Agent)
+    config = _config(tmp_path, daily_at="00:00", idle_mins=10)
+    run_scheduled(config, telemetry=_Telemetry())
+    run_scheduled(config, telemetry=_Telemetry())
+    assert runs == [1, 1] and stops == [True, True]           # tried again at the next quiet moment
 
 
 def test_due_since_is_todays_time_or_yesterdays():

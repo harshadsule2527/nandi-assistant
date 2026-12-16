@@ -208,6 +208,13 @@ def traced_iter(name: str, iterable: Iterable[T], **attrs) -> Iterator[T]:
         sp.set_attribute("nandi.cancelled", True)
         raise
     except BaseException as exc:
+        if getattr(exc, "nandi_cancelled", False):
+            # A stop, not a failure (the orchestrator's TurnInterrupted: you talked over Nandi).
+            # Counting it as an error inflated the turn error rate and sent interruptions to
+            # diagnosis (2026-12-16: all 6 "failed turns" of the day were interruptions).
+            sp.set_attribute("nandi.cancelled", True)
+            raise
+        sp.record_exception(exc)
         sp.record_exception(exc)
         sp.set_status(Status(StatusCode.ERROR, f"{type(exc).__name__}: {exc}"))
         raise

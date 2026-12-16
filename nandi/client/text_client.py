@@ -31,6 +31,10 @@ def _run_in_process(session: str) -> None:
     config = load_config()
     orch = build_orchestrator(config)
     memory = orch.memory
+    import threading
+
+    # Load the model while you type, so the first reply isn't a cold start (as voice and serve do).
+    threading.Thread(target=orch.warmup, name="nandi-warmup", daemon=True).start()
 
     print(_BANNER)
     print(f"[backend: {orch.backend.name}]  [tools: {', '.join(orch.registry.names())}]  [session: {session}]\n")
