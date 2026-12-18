@@ -14,6 +14,9 @@ persona = "You are Nandi, a concise, helpful, voice-first personal assistant. Ke
 default = "ollama"
 # Used automatically when the default backend is unavailable.
 fallback = "mock"
+# `python -m nandi audit` runs its read-only checks with an overlay (NANDI_CONFIG_EXTRA, set only for
+# those child processes) of default = "mock", [improve] enabled = false and [research] enabled = false,
+# so an audit never needs Ollama, starts a trial or goes online. Nothing here to configure.
 
 [models.ollama]
 host = "http://localhost:11434"

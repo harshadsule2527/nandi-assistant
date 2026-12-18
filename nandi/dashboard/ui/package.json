@@ -7,9 +7,12 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "test": "tsc -p tsconfig.test.json && node test/run.cjs"
   },
   "devDependencies": {
+    "@types/node": "^20.19.43",
+    "fast-check": "^4.11.0",
     "typescript": "~5.9",
     "vite": "^8.4.4"
   }

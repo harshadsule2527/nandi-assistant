@@ -190,6 +190,10 @@ class MicRecovery:
         now = self.clock()
         if now < self._next_try:
             return False
+        if not self._changed.is_set():
+            # Not a plug or unplug: the mic or a stream went quiet (the cause of silence to report).
+            from .diagnostics import emit_voice_outcome
+            emit_voice_outcome("device_stalled", {})
         if self._changed.is_set():
             # Let the burst of events for one plug or unplug finish first.
             if self._stop.wait(DEBOUNCE_SECS):

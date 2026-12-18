@@ -4,8 +4,11 @@
 
 import { store } from "./store";
 import { Hologram } from "./holo";
-import { presenceAt, micAt, issuesAt, STATE_COLOUR, type ServiceProbe } from "./live";
-import { $, esc, fmtDur, fmtT, fmtHM, api, SignedOut } from "./util";
+import { presenceAt, micAt, issuesAt, STATE_COLOUR, type ServiceProbe, type Presence } from "./live";
+import { model, said } from "./model";
+import { episodesFrom } from "./episodes";
+import { newPlayer, step, type Episode, type Player } from "./sequencer";
+import { $, esc, fmtDur, fmtT, fmtHM, api, quote, SignedOut } from "./util";
 import { voice, type VoiceState } from "./voice";
 import { Rings } from "./rings";
 
@@ -58,10 +61,17 @@ export function mountPresence(onProbe: () => void): void {
   setInterval(poll, 15000);
 }
 
-/** Motion follows the system setting unless the owner chose here. */
+/** The hologram moves unless the owner pressed "Hold still" here. It doesn't follow the system's
+ * reduced-motion setting: Windows sets that whenever its animation effects are off (they were on
+ * the owner's PC, 2026-12-16), which froze every state, and the moving hologram is the page's
+ * purpose. The rest of the page's motion still follows the setting. */
 function motionOn(): boolean {
-  const pick = localStorage.getItem(MOTION_KEY);
-  return pick ? pick === "animate" : !reduced.matches;
+  try {
+    const pick = localStorage.getItem(MOTION_KEY);
+    return pick ? pick === "animate" : true;
+  } catch {
+    return true;
+  }
 }
 function applyMotion(): void {
   const on = motionOn();
@@ -70,16 +80,66 @@ function applyMotion(): void {
   const b = $("#motion")!;
   b.setAttribute("aria-pressed", String(on));
   b.textContent = on ? "Hold still" : "Animate";
-  b.title = on ? "Stop the hologram's motion (state changes still show)" : reduced.matches
-    ? "Your system asks for less motion, so the hologram holds still. Animate it anyway." : "Animate the hologram";
+  b.title = on ? `Stop the hologram's motion (state changes still show)${reduced.matches
+    ? ". Your system asks for less motion; the hologram moves anyway, as it shows what Nandi is doing" : ""}` : "Animate the hologram";
+}
+
+// ---------------------------------------------------------------- which state to show
+
+let player: Player = newPlayer();
+let followUp: number | undefined;
+
+/** What an episode the sequencer chose says in words, from its own span. */
+function describe(ep: Episode, now: number): Presence {
+  const colour = STATE_COLOUR[ep.state];
+  const base = { holo: ep.state, offline: false, since: ep.start, colour };
+  if (ep.state === "wake") return { ...base, word: "Heard its name", line: "Answering to its name. Say what you need.", trace: null };
+  // Inside the episode, presenceAt says it best (which model, how long it has waited), but only
+  // when it describes this episode's own request: two steps can overlap, and its words for
+  // another request's tool were shown under this one (2026-12-16).
+  const trace = ep.key.split("/")[0];
+  if (ep.end > ep.start) {
+    const t = Math.min(ep.end - 1e-3, Math.max(ep.start + 1e-3, now));
+    const p = presenceAt(t, true);
+    if (p.holo === ep.state && p.trace === trace) return { ...p, since: ep.start };
+  }
+  const m = model();
+  const s = m.spans.find(x => ep.key.startsWith(`${x.trace}/${x.id}`));
+  const turn = s ? m.turns.find(x => x.trace === (m.turnOf(s) ?? s.trace)) : undefined;
+  const about = turn ? ` for ${esc(said(turn))}` : "";
+  switch (ep.state) {
+    case "tool": return { ...base, word: "Working", line: `Ran <b>${esc(s?.attrs["nandi.tool"] ?? "a tool")}</b>${about}.`, trace: s?.trace ?? null };
+    case "think": return { ...base, word: "Thinking", line: turn ? `About ${esc(said(turn))}.` : "Working out what to do.", trace: turn?.trace ?? null };
+    case "speak": return { ...base, word: "Speaking", line: s?.attrs.text ? `Saying ${esc(quote(String(s.attrs.text).slice(0, 140)))}` : "Saying the answer.", trace: s?.trace ?? null };
+    case "listen": return { ...base, word: "Listening", line: "Hearing you and turning your words into text.", trace: s?.trace ?? null };
+    case "error": return { ...base, word: "A request failed", line: turn ? `${esc(said(turn))} ended without a reply. <a href="#/case/${esc(turn.trace)}">See what happened</a>.` : "A request ended without a reply.", trace: turn?.trace ?? null };
+    default: return { ...base, word: "Resting", line: "", trace: null };
+  }
+}
+
+/** The state to show now: what live.ts says is true, with short real states held long enough
+ * to be seen (sequencer.ts). */
+function shownPresence(now: number): Presence {
+  const truth = presenceAt(now, true);
+  const eps = episodesFrom(model().spans, store.events, now);
+  player = step(player, eps, { state: truth.holo, offline: truth.offline }, now);
+  // While something is held or waiting, redraw soon, so a 1.5 s hold ends on time without new data.
+  const busy = player.current.key !== null || eps.some(e => !player.shown.has(e.key) && e.start <= now);
+  if (busy && followUp === undefined) followUp = window.setTimeout(() => { followUp = undefined; renderPresence(); }, 120);
+  const ep = player.current.key !== null ? eps.find(e => e.key === player.current.key) : undefined;
+  return ep && !truth.offline ? describe(ep, now) : truth;
 }
 
 /** Update the column from the live state (called on every render tick). */
 export function renderPresence(): void {
   const now = store.now();
-  const p = presenceAt(now, true);
+  const p = shownPresence(now);
   holo?.setState(p.holo);
   holo?.setPresence(!p.offline);
+  // Home draws the head larger in its stage (2026-12-16, the owner: "a little bigger"); docked keeps it.
+  // Measured: with the stage at 71% of the dial, 1.18 makes the head ~23% larger than before at
+  // 1440×900 and 1280×800, still inside the inner ring, with nothing scrolling.
+  holo?.setZoom($("#shell")?.dataset.layout === "centre" ? 1.18 : 1);
   const col = $("#presence")!;
   col.style.setProperty("--state", p.colour);
   col.dataset.state = p.offline ? "offline" : p.holo;

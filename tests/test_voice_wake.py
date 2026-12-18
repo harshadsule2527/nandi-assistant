@@ -386,6 +386,29 @@ def test_call_phrases_get_an_instant_reply():
     assert _reply("Hey Nandi.") == "Yes?"
 
 
+def test_hearing_its_name_is_reported_to_the_dashboard(monkeypatch):
+    # The dashboard can't tell "Yes?" from a reply while it is being said (a running speech span
+    # has no text yet), so the hologram's "heard its name" state needs this event (2026-12-16).
+    import nandi.observability as obs
+
+    events = []
+    monkeypatch.setattr(obs, "emit_event", lambda kind, name=None, **kw: events.append((kind, name)))
+    assert _reply("Hey Nandi.") == "Yes?"
+    assert events == [("voice.wake", "Hey Nandi.")]
+    events.clear()
+    assert _reply("Suno!") != "Yes?" and events == []
+
+
+def test_a_failing_wake_event_never_breaks_the_reply(monkeypatch):
+    import nandi.observability as obs
+
+    def boom(*a, **kw):
+        raise RuntimeError("telemetry is down")
+
+    monkeypatch.setattr(obs, "emit_event", boom)
+    assert _reply("Hey Nandi.") == "Yes?"
+
+
 def test_sleep_phrase_puts_nandi_to_sleep_only_with_a_wake_gate():
     slept = []
     assert _reply("Go to sleep.", on_sleep=lambda: slept.append(1)) == "Okay."

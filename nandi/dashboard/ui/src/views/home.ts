@@ -16,10 +16,25 @@ import { RING_HEX } from "../rings";
 import { $, esc, api, fmtAgo, fmtHM, fmtDur, LANES, LANE_NAMES } from "../util";
 
 interface Summary {
-  store: string; day_start: number; now: number; requests: number; failed: number; interrupted: number;
+  store: string; day_start: number; now: number; hour?: number; requests: number; failed: number; interrupted: number;
   by_hour: number[]; failed_by_hour: number[]; first_word_p50_ms: number | null; first_word_p90_ms: number | null;
   models: { name: string; vram_mb: number; size_mb?: number; on_gpu_percent?: number }[];
   models_ts?: number; system: Record<string, number>;
+  voice_outcome?: { kind: string; ts: number; vad_ms?: number; rms?: number; transcript_len?: number; score?: number } | null;
+}
+
+// Why Nandi did or didn't answer the latest speech (nandi/voice/diagnostics.py LABELS).
+export const OUTCOME_TEXT: Record<string, string> = {
+  no_speech: "No speech heard", empty_transcript: "Speech heard, no words recognised",
+  no_wake_phrase: "Words heard, but no wake phrase", speaker_below_threshold: "Voice not recognised as yours",
+  muted: "Microphone muted", device_stalled: "Microphone stopped sending sound",
+  unsupported_language: "Language not understood", woke: "Woke up",
+};
+
+export function outcomeLine(o: Summary["voice_outcome"] | undefined, now: number): string {
+  if (!o) return "Why Nandi last did or didn't answer: Unknown (nothing reported yet).";
+  const bits = [o.score != null && `voice score ${o.score}`, o.vad_ms != null && `${Math.round(o.vad_ms)} ms of speech`].filter(Boolean).join(", ");
+  return `Last voice outcome ${fmtAgo(now - o.ts)}: ${OUTCOME_TEXT[o.kind] ?? "Unknown"}${bits ? ` (${bits})` : ""}.`;
 }
 let summary: Summary | null = null;
 let summaryErr = "";
@@ -114,7 +129,8 @@ function brainHtml(now: number): string {
 
 function todayHtml(): string {
   if (!summary) return summaryErr ? `<p>Couldn't read today's numbers: ${esc(summaryErr)}</p>` : `<p class="quiet">Reading…</p>`;
-  const s = summary, hourNow = new Date(s.now * 1000).getHours();
+  // The hour by Nandi's clock (the hours are counted there), not this browser's time zone.
+  const s = summary, hourNow = s.hour ?? new Date(s.now * 1000).getHours();
   const max = Math.max(1, ...s.by_hour);
   const bars = s.by_hour.slice(0, hourNow + 1).map((n, h) => {
     const f = s.failed_by_hour[h];
@@ -135,7 +151,7 @@ function voiceHtml(now: number): string {
   const word = { listening: "On", muted: "Muted", lost: "Lost", off: "Off", unknown: "Unknown" }[mic.state];
   const heard = [...model().spans].reverse().find(s => s.name === "stt" && isFinite(s.end));
   const last = heard ? `Last heard ${fmtAgo(now - heard.end)}: “${esc(String(heard.attrs.transcript || "").slice(0, 60))}”` : "Nothing heard in the loaded window.";
-  return `<p class="big" data-mic="${mic.state}">${word}<small>microphone</small></p><p>${esc(mic.text)}</p><p class="quiet">${last}</p>`;
+  return `<p class="big" data-mic="${mic.state}">${word}<small>microphone</small></p><p>${esc(mic.text)}</p><p class="quiet">${last}</p><p class="quiet" id="r-outcome">${esc(outcomeLine(summary?.voice_outcome, now))}</p>`;
 }
 
 // ---------------------------------------------------------------- subtitles: the last exchange

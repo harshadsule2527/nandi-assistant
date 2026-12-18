@@ -53,6 +53,7 @@ with any Python 3.11+. `--help` after any command lists its options.
 | `.venv\Scripts\python -m nandi usage --clear` | Delete all recorded app usage (asks first). |
 | `.venv\Scripts\python -m nandi brief` | Your morning brief: today's calendar, reminders still to come, yesterday's PC time and, with `[web]` on, the headlines. |
 | `.venv\Scripts\python -m nandi dashboard` | **See what Nandi is doing.** Opens a local page (127.0.0.1:8766) with Nandi's hologram, what it's doing now, what it relies on and whether that works, every request step by step, its capabilities, issues and logs. Type to Nandi there too (needs `nandi serve` or `nandi start`). See [Dashboard](#dashboard-phase-7). |
+| `.venv\Scripts\python -m nandi audit` | List every documented function (this table and the plan's checklist) as a defect register: id, function, source, how exercised, observed, verdict (`pass`, `fail`, `not-testable`, `manual`), fix, measured. Runs only read-only commands, with the mock backend and `[improve]` and `[research]` off; anything that acts on the PC or needs you at the mic is listed, not run. `--json out.json`, `--markdown out.md`, `--no-run` (list only). Exit code 1 if a row failed. |
 | `.venv\Scripts\python -m nandi mic off` / `on` / `status` | Mute the microphone of the running voice (Nandi hears nothing until `mic on`, even across restarts), turn it back on, or see which. With voice stopped, sets how it starts next. The dashboard has the same switch. |
 | `.venv\Scripts\python -m nandi dashboard --no-browser` / `--port 8767` | The same, printing the sign-in link instead of opening it / on another port. Running it again while it runs prints the link of the one already open. |
 | `.venv\Scripts\python -m nandi notifier` | Fire reminders on time (toast and beep) when nothing else of Nandi's runs; voice, chat and `serve` already do it. `--speak` also says them aloud. |
@@ -1223,13 +1224,16 @@ server listens on 127.0.0.1 only, refuses other sites, and signs your browser in
 one-time link. Install it with `pip install -e ".[dashboard]"` (FastAPI, uvicorn,
 sse-starlette, psutil). It runs fine with Nandi stopped; it then says so.
 
-- **Nandi** (home): the hologram in the middle shows Nandi's state, each in its own
-  movement and light: resting, heard its name, listening, thinking, working (a tool is
-  running), speaking, and something failed; it greys out when Nandi isn't running. Under it:
-  what it is doing in one sentence, a box to type to it, and the microphone. Left: everything
-  it relies on and whether that works. Right: the request it's on, step by step, and what
-  happened before. Below: its capabilities and the last 15 minutes on four lanes (hear,
-  think, act, speak).
+- **Nandi** (home), an instrument: the hologram in the middle shows Nandi's state, each in its
+  own movement and light: resting, heard its name, listening, thinking, working (a tool is
+  running), speaking, and something failed; it greys out when Nandi isn't running. Short steps
+  are held long enough to see (a 40 ms tool run shows as Working for 1.5 s, "Yes?" after its
+  name as the wake burst for 1.8 s), in the order they happened, never more than a few seconds
+  behind. Around it, a dial of the last 40 seconds: one ring each for hearing, thinking, acting
+  and speaking, now at the top. Under it: what it is doing in one sentence, your last request
+  and its answer, a box to type to it, and the microphone. At the corners: System (one bar per
+  health check), Brain (the models in memory and the GPU), Today (requests by hour, failures,
+  time to the first word) and Voice.
 - **Activity**: the four lanes over any window (15 min to 24 h), zoom by dragging, click a
   moment to look back; every request and background job in plain words, each opening to its
   steps and then to every span, attribute and log line; who shared Ollama; time to first word.
@@ -1248,8 +1252,13 @@ travel over a small server inside the voice process (127.0.0.1, a per-run token 
 or is an older one without it, the page says so and the hologram falls back to a drawn rhythm.
 
 What it doesn't show, because Nandi doesn't report it yet: whether a capability needs setup
-(shown as "not reported"). Parts with no recent result say **Unknown**, never Healthy. With your system set to reduce motion, the hologram
-holds still (state changes still show); *Animate* under it turns motion on.
+(shown as "not reported"). Parts with no recent result say **Unknown**, never Healthy. The
+hologram moves even when Windows asks for less motion (that happens whenever its animation
+effects are off); **Hold still** by the dial stops it, still showing each state as a pose, and
+is remembered. The rest of the page follows the system setting.
+
+The UI's tests (`cd nandi/dashboard/ui`, `npm test`) check the state sequencing with property
+tests (fast-check), including a record of the old behaviour that skipped short states.
 
 Typing works through Nandi's service: the dashboard server passes what you type to `POST
 /chat` on `[dashboard] service_url` with the token from `data/service.token`, as session

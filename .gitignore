@@ -33,3 +33,4 @@ graphify-out/
 
 # Dashboard UI build tooling (the built page in nandi/dashboard/static is committed)
 nandi/dashboard/ui/node_modules/
+nandi/dashboard/ui/test-build/

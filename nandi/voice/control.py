@@ -144,6 +144,9 @@ class VoiceMeter:
             emit_event("mic.muted" if muted else "mic.unmuted", "audio", status="ok", trace_id="",
                        span_id="", summary=f"Microphone {'muted' if muted else 'unmuted'}"
                        + (f" from the {by}" if by else ""), details={"by": by})
+            if muted:
+                from .diagnostics import emit_voice_outcome
+                emit_voice_outcome("muted", {})   # why Nandi won't answer (never raises)
             print(f"[microphone {'muted: Nandi hears nothing until you unmute' if muted else 'on'}"
                   f"{f' (from the {by})' if by else ''}]", flush=True)
         return self.snapshot()

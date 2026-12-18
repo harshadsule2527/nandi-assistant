@@ -47,6 +47,7 @@ from pipecat.utils.types import assert_given
 from ..logging_setup import get_logger
 from ..stt.turns import TurnKeeper
 from .asr import RATE, ASRConfig, SherpaOfflineRecognizer, SherpaStreamingRecognizer
+from .diagnostics import audio_stats, emit_empty_outcome, tag_frame
 from .speaker import OWNER
 from .transcript_filter import phantom_reason, weak_segment
 
@@ -79,6 +80,7 @@ class OwnerCheck:
         if check is not None:
             score = await check
             mine = score >= self.threshold
+            tag_frame(frame, score=score)   # the wake gate reports it (voice/diagnostics.py)
             log.info("voice check", extra={"score": round(score, 3), "yours": mine,
                                            "heard": frame.text.strip()[:80]})
         if mine:
@@ -156,8 +158,10 @@ class NandiWhisperSTT(WhisperSTTService):
             await self.stop_processing_metrics()
 
             if not text or _drop(text):
+                emit_empty_outcome(audio)
                 return
             frame = TranscriptionFrame(text, self._user_id, time_now_iso8601(), language)
+            tag_frame(frame, transcript_len=len(text), **audio_stats(audio))
             keep = await self._owner.apply(frame, check) if self._owner else True
             check = None
             if not keep:
@@ -201,8 +205,10 @@ class SherpaSegmentedSTT(SegmentedSTTService):
             text = await asyncio.to_thread(self._rec.transcribe, audio)
             await self.stop_processing_metrics()
             if not text or _drop(text):
+                emit_empty_outcome(audio)
                 return
             frame = TranscriptionFrame(text, self._user_id, time_now_iso8601())
+            tag_frame(frame, transcript_len=len(text), **audio_stats(audio))
             keep = await self._owner.apply(frame, check) if self._owner else True
             check = None
             if not keep:
@@ -300,8 +306,10 @@ class SherpaStreamingSTT(STTService):
             log.debug("streaming transcript finished",
                       extra={"ms": round(1000 * (time.perf_counter() - started))})
             if not text or _drop(text):
+                emit_empty_outcome(segment)
                 return
             out = TranscriptionFrame(text, self._user_id, time_now_iso8601(), finalized=True)
+            tag_frame(out, transcript_len=len(text), **audio_stats(segment))
             keep = await self._owner.apply(out, check) if self._owner else True
             check = None
             if not keep:

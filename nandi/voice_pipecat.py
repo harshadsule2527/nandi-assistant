@@ -165,6 +165,30 @@ def normalize_phrase(text: str) -> str:
     return " ".join(re.sub(r"[^\w\s]", " ", text.lower()).split())
 
 
+def _report_wake(phrase: str) -> None:
+    """Tell the dashboard Nandi heard its name (the hologram's "heard its name" burst). While
+    "Yes?" is being said its speech span has no text yet, so the dashboard can't tell it from a
+    reply without this. Monitoring never breaks a turn: any failure is logged and dropped."""
+    try:
+        from . import observability
+
+        observability.emit_event("voice.wake", phrase, summary="heard its name")
+    except Exception:  # noqa: BLE001
+        log.debug("could not report the wake event", exc_info=True)
+
+
+def _cause_suffix(prefix: str) -> str:
+    """The latest voice outcome in words ("" when none yet), for the [listening]/[asleep] line.
+    Monitoring never breaks a turn."""
+    try:
+        from .voice.diagnostics import terminal_cause
+
+        cause = terminal_cause()
+        return f"{prefix}{cause}" if cause else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _count_user_messages(context) -> int:
     try:
         return sum(1 for m in context.get_messages()
@@ -230,6 +254,8 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
                      else CALL_REPLY if said_alone in calls
                      else None)
             if quick is not None:
+                if not text:
+                    _report_wake(raw)
                 print(f"nandi> {quick}\n", flush=True)
                 await self.push_frame(LLMTextFrame(quick))
                 await self.push_frame(LLMFullResponseEndFrame())
@@ -579,15 +605,17 @@ async def _run(config, announcer: VoiceAnnouncer | None = None, keep_turns: bool
         @wake.event_handler("on_wake_phrase_detected")
         async def _on_wake(_strategy, phrase):
             log.info("woke up", extra={"by": phrase})
-            print("[listening]", flush=True)
+            _report_wake(str(phrase))
+            print(f"[listening{_cause_suffix(' - ')}]", flush=True)
 
         @wake.event_handler("on_wake_phrase_timeout")
         async def _on_sleep(strategy):
             log.info("wake window closed")
+            cause = _cause_suffix("; last: ")
             if strategy.listening_for_voice:
-                print(f'[asleep - just talk to me, or say "{wake_name}"]', flush=True)
+                print(f'[asleep - just talk to me, or say "{wake_name}"{cause}]', flush=True)
             else:
-                print(f'[asleep - say "{wake_name}" to wake me]', flush=True)
+                print(f'[asleep - say "{wake_name}" to wake me{cause}]', flush=True)
 
         start_strategies = [wake, *start_strategies]
 

@@ -41,11 +41,20 @@ from pipecat.turns.user_start.wake_phrase_user_turn_start_strategy import (
 )
 
 from ..logging_setup import get_logger
+from .diagnostics import emit_voice_outcome, frame_detail
 from .speaker import OWNER
 
 log = get_logger("nandi.voice.wake")
 
 VOICE = "your voice"   # the "phrase" reported when your voice woke Nandi
+
+
+def _report_outcome(kind: str, frame) -> None:
+    """Record why this stretch of speech did or didn't wake Nandi. Never breaks a turn."""
+    try:
+        emit_voice_outcome(kind, frame_detail(frame))
+    except Exception:  # noqa: BLE001
+        log.debug("could not report the voice outcome", exc_info=True)
 
 
 class VoiceWakeStrategy(WakePhraseUserTurnStartStrategy):
@@ -105,9 +114,21 @@ class VoiceWakeStrategy(WakePhraseUserTurnStartStrategy):
             mine = frame.user_id == OWNER
             if self.listening_for_voice and mine and frame.text.strip():
                 self._transition_to_awake(VOICE)
+                _report_outcome("woke", frame)
                 await self.trigger_user_turn_started()
                 return ProcessFrameResult.STOP
             self._waker_is_owner = mine   # read if this frame completes a wake phrase
+            listening = self.listening_for_voice
+            result = await super()._process_idle(frame)
+            if self.state == _WakeState.AWAKE:
+                _report_outcome("woke", frame)
+            elif frame.text.strip():
+                # Your voice alone would wake Nandi, and this wasn't scored as yours: the score
+                # (when there was one) is the cause. Otherwise no wake phrase was said.
+                scored = "score" in frame_detail(frame)
+                _report_outcome("speaker_below_threshold" if listening and not mine and scored
+                                else "no_wake_phrase", frame)
+            return result
         return await super()._process_idle(frame)
 
     async def _process_awake(self, frame: Frame) -> ProcessFrameResult:

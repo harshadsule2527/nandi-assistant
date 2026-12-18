@@ -235,7 +235,9 @@ def create_app(stores: data.Stores, code: str, *, port: int, poll: float = 0.5,
                     yield {"event": "pulse", "data": json.dumps(
                         {"now": time.time(), "store": batch.get("store"),
                          "processes": batch.get("processes", [])}, default=str)}
-                await asyncio.sleep(poll if has_rows else max(poll, 2.0))
+                # Every `poll` seconds even when quiet: a 2 s idle wait delayed the first step of
+                # a request by up to 2 s on the hologram (2026-12-16). One indexed query each.
+                await asyncio.sleep(poll)
 
         return EventSourceResponse(updates(), ping=15, headers={"Cache-Control": "no-store"})
 

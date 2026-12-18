@@ -137,7 +137,11 @@ def setup_tracing(store, service_name: str = "nandi", batch: bool = True) -> boo
         return False
     provider = TracerProvider(resource=Resource.create({"service.name": service_name}))
     exporter = SQLiteSpanExporter(store)
-    provider.add_span_processor(BatchSpanProcessor(exporter) if batch else SimpleSpanProcessor(exporter))
+    # Written every 0.5 s (OpenTelemetry's default is 5 s): the dashboard learns a step ended only
+    # when its span is stored, and the hologram held finished steps ~5 s too long (2026-12-16).
+    # Still batched on the exporter's own thread, so a turn never waits on the database.
+    provider.add_span_processor(BatchSpanProcessor(exporter, schedule_delay_millis=500)
+                                if batch else SimpleSpanProcessor(exporter))
     if isinstance(trace.get_tracer_provider(), trace.ProxyTracerProvider):
         trace.set_tracer_provider(provider)  # let Pipecat & co. trace into the same store
     else:

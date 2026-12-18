@@ -834,6 +834,20 @@ before D4 starts.
       hour, failed, cut short, typical first word; new `GET /api/summary`), Voice (the microphone
       as voice reports it, its level). The last exchange runs as subtitles under the dial. On other
       pages the dial docks on the left. Stage 2: restyle the other pages to match.*
+      *Hologram states and size, fixed 2026-12-17 (`.kiro/specs/hologram-live-states`). The owner
+      saw it not follow its states. Causes: Windows animation effects are off on this PC, so the
+      page got `prefers-reduced-motion` and froze the hologram; 26 of 29 tool runs took under
+      500 ms (median 40 ms) and fell between redraws; a running speech span has no text, so
+      "Yes?" couldn't be told from a reply; finished spans reached the page up to 5 s late
+      (OpenTelemetry's 5 s batch). Fixes: the hologram moves unless "Hold still" is pressed; a
+      sequencer (`ui/src/sequencer.ts`, `episodes.ts`) plays each real step in order for at
+      least its minimum (wake 1.8 s, working and thinking 1.5 s), at most ~3 s behind, and never
+      a step that didn't happen (7 fast-check properties, `npm test`); voice emits `voice.wake`;
+      spans are written every 0.5 s and the stream polls every 0.5 s when quiet. Measured
+      through the page: "what's the volume" now shows Thinking 1.5 s, then Working 1.5 s (before:
+      Working never appeared). The head is ~23% larger (rings moved out, stage 64% → 71%, head
+      zoom 1.18), no scrolling at 1440×900 or 1280×800. Still to check by voice: the wake burst
+      and listening/speaking with the owner at the mic.*
 - [x] **Voice levels and mute (2026-12-16).** The voice process serves its live levels and
       the mic mute on 127.0.0.1 (`nandi/voice/control.py`: an OS-chosen port and a per-run
       token in `data/run/voice.json`, local Host only, no web pages). Not in
@@ -1014,3 +1028,154 @@ Decided 2026-12-03: finish every phase first, then come back to these.
       voice-wake scores against the TV or another person (`nandi voice-enroll --check`).
 - [ ] **Voice wake is triggered by other talk** (2026-12-14, see Phase 1). Off for now. Needs
       a better enrolment or a second signal before turning it back on.
+
+## 11. System audit and voice fix (spec: .kiro/specs/system-audit-voice-fix)
+
+### 11.1 Test-suite baseline (before any fix)
+- Run: `.venv\Scripts\python -m pytest -q` with `NANDI_CONFIG_EXTRA` cleared, on the working tree at
+  HEAD c94effa with the uncommitted Phase 7 files.
+- Result: **926 passed, 0 failed**, 2 warnings (pipecat `audioop` and `AudioContextTTSService`
+  deprecations), 98.6 s.
+- Failing tests: none.
+
+### 11.2 Voice baselines on the owner's recorded sets (before any fix, 2026-12-17)
+Measured on the working tree at HEAD c94effa, current config (`[voice.stt]` engine
+`sherpa-offline`, `sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8`, app hotwords on;
+`voice_wake_threshold = 0.68`). Bench result: `data/bench/results/20261217-baseline-voice.json`
+(`nandi bench run --suite stt --suite wake`, 73 s).
+- **Speech-to-text words wrong** (`stt.wer`, Whisper normaliser):
+  - 70 recorded clips in `data/bench/speech` (20 older clips + 50 from session s20261211-160346):
+    **13.9 %** (77 errors in 555 reference words: 39 substituted, 30 dropped, 8 added).
+  - The bench figure, which also includes the 11 test-side wake takes: 15.5 % over 81 clips;
+    193 ms of CPU per second of audio. No reviewed conversation turns are on the test side yet (0).
+  - By kind: Hinglish 100 % (6 clips, all heard as English words), "nandi" sentences 72.7 % (3),
+    "Hey Nandi on its own" 60 % (11), apps 31.3 % (8), questions 11.5 % (10), files 8.9 % (6),
+    conversation 8.5 % (6), reminders 6.3 % (7), older clips 3.3 % (20), numbers 0 % (4).
+- **Wake rate on `data/stt/wake`** (does the transcript contain a wake phrase, `stt/wake.py::wakes`):
+  - Bench (11 test-side takes, `stt.wake_pct`): **54.5 %** (6/11).
+  - All 36 takes, same recogniser and check: **44.4 %** (16/36). By phrase: "Okay Nandi" 5/6,
+    "Hello Nandi" 5/6, "Hey Nandi" 4/12, "Hi Nandi" 1/6, "Nandi" alone 1/6.
+    One take came back empty (clip-013, "Nandi."). The rest were misheard as other words:
+    "I'm indeed", "In and the", "Paint and this", "Henandy", "Okay, Mandy", "Handy", "Monday".
+    So the failures are mostly wrong words, with one empty transcript. Short "Hey/Hi Nandi" fails most.
+- **Voice match (speaker score vs. the saved profile, threshold 0.68)**:
+  - 70 speech clips (`wake.owner_min`): lowest 0.671, median 0.837; 1/70 below threshold.
+  - 36 wake takes (same verifier, measured separately; the bench doesn't score these): lowest 0.506,
+    median 0.600, highest 0.843; **29/36 below threshold**. Short wake phrases score far lower than
+    sentences, matching the live 0.61 from 2026-12-14.
+- **False wakes on TV / other voices: not measured.** There are no recordings of the TV or another
+  person: `data/bench/others` doesn't exist, so the bench reports no `wake.margin`. The only number is
+  the live 2026-12-14 session, where speech not meant for Nandi scored 0.69-0.82 (see Phase 1).
+  To measure it, put TV and other-voice clips (WAV/FLAC/MP3) in `data/bench/others` and re-run
+  `nandi bench run --suite wake`.
+- **`nandi voice-enroll --check`: not run.** It records live from the mic and waits for Enter before
+  each take, so it needs the owner at the mic (with the TV on for the false-wake half).
+  Manual script: run `nandi voice-enroll --check`; say "Hey Nandi" 3 times at your normal distance,
+  then let the TV play for 3 takes; record each score here.
+
+### 11.3 Defect register (task 2.2, exercised 2026-12-17)
+How it was exercised, all on the working tree at HEAD c94effa with the Phase 7 files:
+- `nandi audit --json data/audit.json --markdown data/audit.md`: 146 documented functions (65 README
+  commands, 81 plan checklist items); 12 commands ran (pass), 0 failed, the rest skipped with a reason.
+- Chat: the real `nandi chat`, input piped, mock overlay (`[improve]` and `[research]` off, temp memory db):
+  `data/audit_chat.py`.
+- Service + dashboard: `nandi serve --port 18765` (mock overlay) and the dashboard app
+  (`create_app`, real uvicorn on 18766, real `data/telemetry.db`) linked to it: `data/audit_exercise.py`,
+  run twice with the same results (`data/audit_exercise2.log`, `data/audit_ex3.log`).
+- Model turns: `nandi serve --port 18775` on the real Ollama (`qwen2.5:7b-instruct`), `[improve]` and
+  `[research]` off, temp memory db: `data/audit_ollama.py` → `data/audit_ollama.log`.
+- Nothing that acts on the PC was sent. The only file touched was a probe file the harness created in
+  `~/Documents/Nandi` for the confirmation check, answered "no", then removed by the harness.
+- Verdicts: **pass** (seen working), **fail** (seen not working, or measured below target),
+  **not-testable** (not run, reason given), **manual** (needs the owner; script given).
+- Harness fix made in this task: `nandi audit` crashed after its run while printing a "→" from the
+  plan to the cp1252 console (`UnicodeEncodeError`); it now saves first and prints with replacement
+  (`nandi/system_audit.py::run_audit`).
+
+**Defects found (to fix in task 6)**
+
+| id | function | how exercised | result | verdict | reason |
+|---|---|---|---|---|---|
+| F-1 | file lookup ("find X in my documents") | service chat, mock: "find budget in my documents" | Searched for the whole phrase: `No files matching "budget in my documents"`, 4.9 s; same in both runs | fail | Place words ("in my documents") are kept in the search query instead of picking the folder |
+| F-2 | service `POST /chat` with a body that isn't JSON | `{nope` with token and JSON content type | HTTP 500, and a `JSONDecodeError` traceback in the serve log | fail | A client error is answered as a server error; should be 400 like an empty message |
+| F-3 | wake phrase ("Hey Nandi") | `nandi bench` + all 36 wake takes (§11.2) | 44.4 % of takes woke (16/36); "Hey Nandi" 4/12, "Hi Nandi" 1/6 | fail | Below the 70 % target; misheard as other words, one empty transcript |
+| F-4 | speech-to-text words wrong | `nandi bench` on 70 clips (§11.2) | 13.9 % words wrong | fail | Above the 8 % target |
+| F-5 | voice match on wake phrases | speaker verifier on 36 wake takes (§11.2) | 29/36 below the 0.68 threshold | fail | Short phrases score far lower than sentences; voice wake stays off |
+| F-6 | Hinglish speech | `nandi bench` by kind (§11.2) | 100 % words wrong on 6 Hinglish clips, heard as English words | fail | English-only recogniser (plan §10, multilingual voice) |
+| F-7 | sentence split by a pause answered twice | not re-observed in this task | plan §10 records it open from the 2026-12-03 session; exploration test from task 1.3 covers it | fail | Known open defect, needs the fragment join (task 4.6) |
+| F-8 | answers with the actual number (prices, weather) | not sent (could reach `open_website` on the PC); mock gives only the canned reply | plan §10 records it open | fail | Known open defect, not re-observed |
+
+**Observed working**
+
+| function | how exercised | result | verdict | reason |
+|---|---|---|---|---|
+| text chat, in process | `nandi chat` piped: hello, time, delete probe, "nahi rehne do", /clear, /help, /exit | Exit 0; streamed replies; `/clear` cleared 8 messages; `/help` listed commands; "bye." | pass | Every line answered as documented |
+| Hinglish "no" to a confirmation | chat: "delete audit_probe.txt" then "nahi rehne do" | Asked "Should I move ...audit_probe.txt to the Recycle Bin? Say yes or no." then "Okay, cancelled."; file still there | pass | Confirmation gate and `_yes_no` work |
+| confirmation gate, English "no" | service: same probe, "no" | Same question, "Okay, cancelled.", file still there | pass | Destructive action waited for a yes |
+| service `GET /health` | no token | 200 `{"status": "ok", "backend": "mock"}` (and `"ollama"` on the real run) | pass | Answered as documented without a token |
+| service `GET /status` | with and without token | 200 with the health report; 401 without | pass | Token required and enforced |
+| service access rules | wrong token, Origin header, text/plain, bad Host, empty message, unknown path | 401, 403, 415, 403, 400, 404 | pass | Each refused as documented |
+| clock tool | service and dashboard chat: "what time is it", "what's today's date" | "It's 5:54 pm.", "It's Thursday, 17 December 2026." (correct PC time) | pass | Times and dates match the PC clock |
+| reminders | service: "remind me in 2 hours to stretch", "what are my reminders" | `Reminder #1 set: "stretch" for Thu 17 Dec 19:54.`, then listed | pass | Temp db; no real reminder fires |
+| remember / forget | service: "remember that ...", "forget that ..." | "Got it - I'll remember that.", "Okay, I've forgotten: ..." | pass | Both confirmed in the reply |
+| recall from memory | Ollama service: remember, then "what is my favourite colour" | "Your favourite colour is blue.", 5.9 s | pass | On mock it gets the canned reply (no model), as expected |
+| model chat | Ollama service: "who are you", "what is 17 times 23" | Correct answers in 2.7 s and 2.2 s (model warmed in the background) | pass | Correct answers from the real model |
+| Hinglish text | Ollama service: "kya haal hai", "mujhe ek joke sunao" | "Aapka haal kaise hain? (How are you?)" (asks back, doesn't answer); an English joke, 2.3-2.5 s | pass | Understood; the first reply is awkward but not wrong. Speech is F-6 |
+| morning brief | service: "brief me" (18:00) | "Good evening ... Reminders today: stretch at 7:59 pm. In the news: ..." 0.9 s | pass | Went online for headlines because `[web]` is on, as documented. "good morning" after noon goes to chat, by design |
+| calendar read | service: "what's on my calendar today" | "No calendar is configured. ... set [calendar] ics_path" | pass | Clear reason; no calendar configured (known) |
+| delete a missing file | service: "delete the file audit_probe_does_not_exist.txt" | `I can't find "audit_probe_does_not_exist.txt".` | pass | Clear message, nothing touched |
+| app usage, chat | service: "what apps did I use today" | Says usage is off | not-testable | The overlay turned `[usage]` off; `nandi usage` itself passed (below) |
+| dashboard sign-in | no cookie, wrong code, right code | 401, 403, 303 with an HttpOnly cookie | pass | One-time code and cookie work as documented |
+| dashboard API views | `/`, `/api/window`, `/api/summary`, `/api/capabilities`, `/api/services`, `/api/services/ollama`, `/api/logs`, `/api/system`, `/api/diagnosis/17`, `/favicon.svg` | All 200 on real telemetry, 0.00-0.23 s; summary: 92 requests today, 0 failed; system: service reachable, backend mock | pass | Every view returns real data quickly |
+| dashboard API errors | unknown diagnosis, `minutes=0`, unknown trace | 404, 422, 200 with empty lists | pass | Bad input refused with the right code |
+| dashboard guard | cross-origin GET, POST without `X-Nandi-Dashboard`, PUT | 403, 403, 405 | pass | Cross-origin and wrong-method requests refused |
+| dashboard chat | `POST /api/chat` "what time is it"; empty message | 200 `{"reply":"It's 5:59 pm.","session":"dashboard"}`; 400 | pass | Goes through the service |
+| dashboard live stream | `/api/stream` for 4 s | `pulse` with live processes, then an `update` with a cursor | pass | Live events arrive with a cursor |
+| dashboard voice state | `/api/voice`, `/api/voice/stream` (voice not running) | `available: false`, "connecting", then "voice isn't answering" | pass | No made-up levels; shows unavailable |
+
+**Commands (README), from `nandi audit`**
+
+| function | how exercised | result | verdict | reason |
+|---|---|---|---|---|
+| `version`, `health`, `status`, `usage`, `diagnose list`, `snapshot list`, `research`, `improve`, `improve cases`, `stt status`, `voice --check` | run by `nandi audit`, mock overlay | All exit 0 in 0.2-2.8 s; `health` OK; `voice --check`: wake, stt, tts ready; `stt status`: 50 of 206 prompts | pass | Read-only commands, safe to run under the mock overlay |
+| `audit` | this run | Ran; 146 rows | pass | After the print fix above |
+| `serve`, `chat --remote` (service path) | exercised above through HTTP | see service rows | pass | `chat --remote` uses the same `POST /chat` (interactive client not piped) |
+| `chat` | exercised above, piped | see text chat row | pass | Piped chat works, see the text chat row |
+| `dashboard`, `dashboard --no-browser` | API exercised above; page not looked at | `--help` works; HTML served (200, 6.7 kB) | manual | Script: run `nandi dashboard`, check the home page draws the dial and hologram at 1440×900 and 1280×800, type "what time is it" in the command box |
+| `start`, `start --no-voice`, `voice --engine pipecat`, `voice --engine pipecat --keep-turns`, `voice --sim` | `--help` only | registered | manual | Script: run `nandi start`; say "Hey Nandi, what time is it", "Hey Nandi, remind me in 5 minutes to stand up", then say "Hey Nandi" alone 5 times; note each miss and what the terminal printed |
+| `mic off` (and `mic on`, `mic status`) | `--help` only | registered | manual | Changes the real mic. Script: with voice running, `nandi mic off`, say "Hey Nandi" (no answer expected), `nandi mic status`, `nandi mic on`, say it again |
+| `voice-enroll`, `voice-enroll --check` | `--help` only | registered | manual | Script in §11.2 |
+| `echo-check --no-aec`, `echo-check` | `--help` only | registered | manual | Needs speakers. Script: run `nandi echo-check --no-aec`, then `nandi echo-check`; talk over the test sound and note whether it stops |
+| `stt record`, `stt record --train`, `stt record --wake`, `stt review`, `stt train` | `--help` only | registered | manual | Script: `nandi stt record` and read the prompts shown; `stt train` needs about 20 min of training speech (0 min now) |
+| `autostart on/off`, `supervise ...`, `notifier`, `mcp`, `usage --clear`, `brief`, `snapshot create/restore`, `diagnose`, `diagnose fix`, `research run/apply/done`, `improve run/adopt/rollback/switchover/dismiss/review` | `--help` only | registered | not-testable | Change Startup, state or data, start MCP servers that act on the PC, go online, or run trials; `brief` was exercised through chat above |
+| `snapshot show <id>`, `research show <id>`, `improve show <id>` | `--help` only | registered | not-testable | Read-only but need an id; run by hand |
+| `eval`, `bench`, `bench record`, `bench compare` | `--help` only | registered | not-testable | Need Ollama for minutes; `bench run` was used for §11.2 |
+| `pytest -q` | not nested | — | not-testable | Run on its own: §11.1 baseline 926 passed; task 7.1 again |
+| `uv venv`, `uv tool install aider-chat`, `ollama pull` ×3 | not run | — | not-testable | Install packages or download models |
+
+**Plan checklist items (81), by what the runs above show**
+
+| function (plan item) | how exercised | result | verdict | reason |
+|---|---|---|---|---|
+| Phase 1: scaffold/config/logging; core service + thin client; orchestrator routing; ModelBackend; memory; safe tools (reminders, file lookup, calendar); permission + confirmation; text chat | service, chat, Ollama runs above | All answered as documented except F-1 | pass (file lookup: F-1) | Each answered as documented in the runs above, except file lookup (F-1) |
+| Phase 1: voice loop; streaming + barge-in; wake word; wake on the owner's voice | §11.2 measurements; `voice --check` ready | Below target (F-3 to F-5); barge-in not verified | fail / manual | Scripts above (`start`, `echo-check`) |
+| Phase 1: tool-calling eval | not run | — | not-testable | Needs Ollama for minutes |
+| Phase 2: PC control (apps, files, documents, commands), system controls, screen reading, desktop clicks, mic recovery, coding agent, MCP client, spoken reminders | not run | — | not-testable | Act on the PC, the screen or the repo; owner's rule. Tool list in chat shows all registered |
+| Phase 2: app usage | `nandi usage` | 53 minutes today, by app | pass | Usage report matches the sampler data |
+| Phase 2: audit log coverage | `/api/logs?limit=5` after the service chats | newest rows are `nandi.audit` "audit" entries with a trace id | pass | Every call is audited with its trace id |
+| Phase 2: secret redaction | no secret was sent | — | not-testable | Covered by its unit tests only; not exercised end to end here |
+| Phase 2: morning brief; Hinglish yes/no | chat and service above | works | pass | Brief and Hinglish yes/no worked in chat and service |
+| Phase 2: heavy model path | mock only ("think hard" was stripped and reached the mock) | phrase split seen; 30B not called | not-testable | Loading qwen3-coder:30b takes ~28 s and evicts the 7B |
+| Phase 2: cloud model dropped | not re-run here | — | not-testable | Covered by the task 1.4 preservation test (`:cloud` refused) |
+| Phase 3: observability, health checks + watchdog, snapshots, diagnosis, scheduler | `health`, `status`, `snapshot list`, `diagnose list`, `/api/services`, `/api/window` | All answered with real data | pass | `diagnose run` (heavy model) and a watchdog restart were not exercised |
+| Phase 4: online policy, research agent, proposals | `nandi research` (read-only) | Last run 2026-12-16, findings listed | pass | `research run` not run (goes online) |
+| Phase 5: crypto trading (7 items) | — | — | not-testable | Deferred: separate trading app |
+| Phase 6: bench, trial runner, autonomy levels, supply-chain guard, adopt, watch, learn from use, docs, one start, idle review | `improve`, `improve cases` (read-only) | Off in the overlay; cases listed | pass (read-only) / not-testable | Trials and adoption change Nandi; not run |
+| Phase 6: discover new models | — | open in plan | not-testable | Not built |
+| Phase 7: D1, D3, D4a, D4, voice levels and mute | dashboard API above | works; mute not sent (changes the real mic) | pass / manual | Mute script under `mic off` |
+| Phase 7: D2, D5, D6, D7, docs, logo, redesign stage 2 | — | open in plan | not-testable | Not built yet |
+| Phase 8: home server, companion overlay | — | open in plan | not-testable | Not built |
+| §10: multilingual voice | §11.2 | F-6 | fail | Hinglish speech fails, see F-6 |
+| §10: internet for news; interruptions as errors; warm first reply (end-to-end check) | "brief me" headlines; `/api/summary` "92 requests, 0 failed, 0 interrupted"; first Ollama turn 2.7 s | seen | pass | Each seen working end to end |
+| §10: stuck on fallback; slow writing; system Python; slow first words; fillers | not re-observed | — | not-testable | Need Ollama stopped, GPU readings, the system Python or a busy background job; covered by the suite (§11.1) |
+| §10: actual numbers; pause split; echo-check and TV scores; voice wake by other talk | — | F-8, F-7, manual, F-5 | fail / manual | Open defects F-5, F-7, F-8; echo-check needs the owner (manual) |

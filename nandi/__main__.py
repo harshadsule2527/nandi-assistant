@@ -259,6 +259,16 @@ def _main(argv: list[str] | None = None) -> int:
                     "next voice run starts. The dashboard has the same switch.")
     p_mic.add_argument("action", choices=["on", "off", "status"])
 
+    p_audit = sub.add_parser(
+        "audit", help="list every documented function and exercise the safe ones (defect register)",
+        description="Reads the README commands tables and the plan checklist, runs the read-only "
+                    "commands with the mock backend ([improve] and [research] off), and skips "
+                    "anything that acts on the PC. Prints markdown; --json saves the rows.")
+    p_audit.add_argument("--json", default=None, help="save the register as JSON here")
+    p_audit.add_argument("--markdown", default=None, help="save the register as markdown here")
+    p_audit.add_argument("--no-run", action="store_true", help="only list the functions, run nothing")
+    p_audit.add_argument("--timeout", type=float, default=60.0, help="seconds per command (default 60)")
+
     sub.add_parser("version", help="print version")
 
     args = parser.parse_args(argv)
@@ -277,9 +287,9 @@ def _main(argv: list[str] | None = None) -> int:
         service = f"voice-{args.engine}"
     # The dashboard and `nandi mic` are tools, not Nandi: they don't trace themselves or count as a Nandi process.
     _init_logging(config, service=f"nandi-{service}", live=args.command in _RUNTIMES,
-                  tracing=args.command not in ("dashboard", "mic"))
+                  tracing=args.command not in ("dashboard", "mic", "audit"))
     # Nor do they run Nandi: a self-improvement switch needn't wait for them.
-    if args.command not in ("supervise", "start", "autostart", "dashboard", "mic"):
+    if args.command not in ("supervise", "start", "autostart", "dashboard", "mic", "audit"):
         from .improve.adopt import register_runtime
 
         register_runtime(config)   # a self-improvement switch waits while Nandi runs
@@ -404,6 +414,13 @@ def _main(argv: list[str] | None = None) -> int:
             healing.stop()
             notifier.stop()
         return 0
+
+    if args.command == "audit":
+        from pathlib import Path
+
+        from .system_audit import run_audit
+        return run_audit(Path(__file__).resolve().parent.parent, json_path=args.json,
+                         markdown_path=args.markdown, run=not args.no_run, timeout=args.timeout)
 
     if args.command == "mic":
         from .voice.control import mic_command

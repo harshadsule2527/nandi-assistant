@@ -95,6 +95,8 @@ export class Hologram {
   private spkS = 0;
   /** False: hold still (reduced motion); state changes still show, as a still pose. */
   animate = true;
+  /** How large the head is drawn in its stage (1 = the logo study's framing). */
+  private view = VIEW;
   private stillFrames = 0;
   private visible = true;
 
@@ -138,6 +140,12 @@ export class Hologram {
   setLevels(mic: number | null, speaker: number | null): void { this.micLive = mic; this.spkLive = speaker; }
   setPresence(lit: boolean): void { this.presenceTarget = lit ? 1 : 0; this.stillFrames = 0; this.kick(); }
   setAnimate(on: boolean): void { this.animate = on; this.stillFrames = 0; this.kick(); }
+  /** Draw the head larger (or smaller) in its stage; 1 is the logo study's framing. */
+  setZoom(z: number): void {
+    const v = VIEW / Math.max(0.5, Math.min(2, z));
+    if (v === this.view) return;
+    this.view = v; this.stillFrames = 0; this.kick();
+  }
 
   // Browsers that throttle rAF (background tabs, some embedded panes) still get a frame per change.
   private kicked = false;
@@ -212,7 +220,8 @@ export class Hologram {
     const f = 420 / (420 - z2), o = j * 7;
     // Dimmed (offline): the light greys and fades, so "not running" never reads as "resting".
     const p = this.presence, grey = (r + g + b) / 3;
-    out[o] = (x1 * f) / VIEW; out[o + 1] = -(y1 * f - YOFF) / VIEW; out[o + 2] = s * f * this.pxs;
+    const view = this.view;
+    out[o] = (x1 * f) / view; out[o + 1] = -(y1 * f - YOFF) / view; out[o + 2] = s * f * this.pxs * (VIEW / view);
     out[o + 3] = grey + (r - grey) * p; out[o + 4] = grey + (g - grey) * p; out[o + 5] = grey + (b - grey) * p;
     out[o + 6] = a * (0.28 + 0.72 * p);
   }

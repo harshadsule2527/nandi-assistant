@@ -235,9 +235,10 @@ def summary(stores: Stores, now: float | None = None) -> dict:
     now = time.time() if now is None else now
     lt = time.localtime(now)
     day = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
-    out: dict = {"store": "ok", "day_start": day, "now": now, "requests": 0, "failed": 0,
+    out: dict = {"store": "ok", "day_start": day, "now": now, "hour": lt.tm_hour, "requests": 0, "failed": 0,
                  "interrupted": 0, "by_hour": [0] * 24, "failed_by_hour": [0] * 24,
-                 "first_word_p50_ms": None, "first_word_p90_ms": None, "models": [], "system": {}}
+                 "first_word_p50_ms": None, "first_word_p90_ms": None, "models": [], "system": {},
+                 "voice_outcome": None}
     try:
         conn = stores.telemetry()
     except sqlite3.Error:
@@ -266,6 +267,16 @@ def summary(stores: Stores, now: float | None = None) -> dict:
             firsts.sort()
             out["first_word_p50_ms"] = firsts[len(firsts) // 2]
             out["first_word_p90_ms"] = firsts[min(len(firsts) - 1, int(len(firsts) * 0.9))]
+        # Why Nandi did or didn't answer the latest speech (voice/diagnostics.py). None = never
+        # reported, which the page shows as Unknown.
+        r = conn.execute("SELECT ts, details FROM events WHERE kind = 'voice.outcome' "
+                         "ORDER BY id DESC LIMIT 1").fetchone()
+        if r is not None:
+            det = json.loads(r["details"] or "{}") or {}
+            if isinstance(det, dict) and det.get("kind"):
+                out["voice_outcome"] = {"kind": det["kind"], "ts": r["ts"],
+                                        **{k: det.get(k) for k in ("vad_ms", "rms", "transcript_len", "score")
+                                           if det.get(k) is not None}}
         if "resources" in _tables(conn):
             last = conn.execute("SELECT MAX(ts) FROM resources WHERE kind = 'ollama_loaded'").fetchone()[0]
             if last is not None and now - last < 600:
