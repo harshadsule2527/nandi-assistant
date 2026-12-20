@@ -1,16 +1,76 @@
 # Nandi
 
-A voice-first, local-first personal AI assistant. See
-[IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) for the full architecture and roadmap.
+[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)](#requirements)
+[![Platform: Windows](https://img.shields.io/badge/platform-Windows-lightgrey)](#platform)
 
-**Status:** Phase 1 (voice-first assistant), Phase 2 (PC control, coding agent, MCP tools),
-Phase 3 (self-healing), Phase 4 (research agent) and Phase 6 (self-improvement: Nandi tries
-changes in an isolated copy, adopts only what the benchmark proves, and undoes them if real
-use gets worse) are built, plus [internet access](#internet-search-news-websites) (web search,
-news, reading pages; opt-in) and opening sites in your browser. One command, `nandi start`, starts Nandi with all of them (and
-`nandi autostart on` runs it at login): see [Starting Nandi](#starting-nandi). Not started: online
-model discovery and trading (Phase 5, deferred: Nandi will later use
-your separate trading app). All commands are listed under [Commands](#commands).
+Nandi is a voice-first, local-first personal AI assistant for your PC. You talk or type to it,
+and it answers and acts using models that run on your own machine through Ollama. It uses no
+cloud or paid models. See [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) for the full
+architecture and roadmap.
+
+Nandi is **source-available** under the
+[PolyForm Noncommercial License 1.0.0](LICENSE): you can read, run and change it for
+noncommercial use. It is not open source, because commercial use is not allowed without the
+owner's permission. The [LICENSE](LICENSE) file is the binding text.
+
+## Features
+
+Built so far (all commands are listed under [Commands](#commands)):
+
+- **Voice:** wake by name or by your voice, speech recognition and speech output on the CPU,
+  talking over Nandi to interrupt it.
+- **PC control and tools:** open apps and sites, volume and media, screen reading, reminders,
+  morning brief, app usage, a coding agent, and MCP tools.
+- **Long-term memory** of what you tell it, stored locally.
+- **Self-healing:** health checks, known-good snapshots and diagnosis of failures.
+- **Research agent:** looks for updates to the tools and models Nandi uses and proposes changes.
+- **Self-improvement:** Nandi tries changes in an isolated copy, adopts only what the benchmark
+  proves, and undoes them if real use gets worse.
+- **Internet access** (web search, news, reading pages), opt-in: see
+  [Internet](#internet-search-news-websites).
+- **Dashboard:** a local page showing what Nandi is doing, step by step: see
+  [Dashboard](#dashboard-phase-7).
+- **One command to start it all:** `nandi start`, and `nandi autostart on` to run it at login:
+  see [Starting Nandi](#starting-nandi).
+
+Not built yet: online model discovery, and trading (Phase 5, deferred: Nandi will later use a
+separate trading app).
+
+## Privacy
+
+Everything runs on your machine. Only two parts can go online, the `[web]` internet tools and
+the research agent, and both are off until you turn them on. Models that need a cloud account
+(Ollama `:cloud` models) are refused. Nothing is sent to a cloud model, and your data stays in
+the git-ignored `data/` folder.
+
+## Platform
+
+Nandi currently targets **Windows**. It was measured on an RTX 3060 Laptop GPU with 6 GB VRAM,
+32 GB RAM and an i7-10870H; the resident model and the measured numbers in this README assume
+that hardware. If you run it on another OS or GPU, please report what worked and what didn't
+in an issue. Software and hardware requirements are listed under [Requirements](#requirements).
+
+## Quick start
+
+Try the text chat first. It needs only Python 3.11+ and no installs, and uses an offline mock
+backend if Ollama isn't running:
+
+```bash
+python -m nandi chat
+```
+
+For real answers, install [Ollama](https://ollama.com), pull the resident model, and install
+Nandi's extras in a Python 3.12 virtual environment:
+
+```bash
+ollama pull qwen2.5:7b-instruct
+uv venv --python 3.12
+uv pip install -e ".[all]"
+python -m nandi chat
+```
+
+Voice, the dashboard and the other commands are described under [Commands](#commands).
 
 ---
 
@@ -563,8 +623,22 @@ the mic hears is checked against your voice, and other voices (the TV, a video, 
 people) are dropped: they get no reply, can't answer a "Should I ...?", can't interrupt
 Nandi, and don't keep it awake. Nandi goes back to sleep `wake_timeout_secs` after you, or Nandi
 itself, last spoke, however much the TV goes on talking. (The TV now and then scores like
-you; this keeps that to a single reply, where it used to keep Nandi talking to the TV.) A
-wake phrase in someone else's voice ("Hey Nandi" from a guest) lets anyone talk, as before.
+you; this keeps that to a single reply, where it used to keep Nandi talking to the TV.)
+Any wake phrase opens a session for you only, even one that doesn't score as your voice:
+your own "Hey Nandi" is too short to be sure (29 of 36 takes scored under 0.68). To let a
+guest's "Hey Nandi" open Nandi to everyone, set `guests_can_wake = true`.
+
+How well the check separates you from others (measured 2026-12-18 against the 12-03
+profile): your 70 recorded sentences scored 0.67-0.92, 69 of them at or above 0.68; 12
+other voices (Nandi's TTS voices, standing in for other people) scored 0.38-0.64, none at
+0.68. Nobody has measured it with a TV in the room yet. If Nandi ignores you while it's
+awake, say "Hey Nandi" with your request ("Hey Nandi, open YouTube"): a wake phrase always
+gets through.
+
+Said alone, "yeah", "okay", "so", "um", "right" and similar are ignored (the terminal shows
+`[ignored: only a filler word]`), unless Nandi has just asked you something or is waiting
+for a yes or no. 17 of about 115 voice turns up to 2026-12-18 were only these, and each one
+got a model reply.
 
 Nandi answers you whenever you speak, which you won't want while you're talking to someone else
 or on a call. Say **"go to sleep"** (or "stop listening", "so jao"): Nandi goes back to sleep,
@@ -579,8 +653,8 @@ Try it with your own voice, someone else's, or a video playing:
 
 **If talk that isn't meant for Nandi keeps waking it** (a TV or other people can score like
 you), set `voice_wake = "off"` under `[voice]` in `config/nandi.local.toml` and restart Nandi.
-Then only a wake phrase wakes it. This also turns off "listens only to you": while awake,
-Nandi answers anyone it hears, so say "go to sleep" when you're done.
+Then only a wake phrase wakes it. Since 2026-12-18, Nandi still listens only to you once
+it is awake (before that, this setting also made it answer anyone it heard).
 
 Settings in `[voice]`:
 - `voice_wake`: `"auto"` turns it on once you've enrolled; `"off"` disables it.
@@ -588,8 +662,11 @@ Settings in `[voice]`:
   In real use the TV and other background speech scored 0.50-0.65 against an enrolled voice,
   and its owner 0.71-0.88 when heard clearly. Check yours with `--check`, or with `nandi bench`
   (the wake suite) once other people's clips are in `data/bench/others`.
-- `voice_follow_ups` (default `"yours"`): who Nandi listens to once your voice has woken it.
-  `"yours"` = only you, `"anyone"` = everyone heard while it is awake.
+- `voice_follow_ups` (default `"yours"`): who Nandi listens to once it is awake.
+  `"yours"` = only you, `"anyone"` = everyone heard while it is awake. Works whatever
+  `voice_wake` says, as long as you've enrolled.
+- `guests_can_wake` (default `false`): whether a wake phrase that doesn't sound like you lets
+  anyone talk.
 - `voice_profile`: where the profile is saved.
 - `call_phrases` and `sleep_phrases`: the phrase lists above.
 
@@ -1367,3 +1444,72 @@ so test turns and errors stay out of your telemetry, log, diagnoses and idle che
 
 Permissions (`config/permissions.toml`) are **deny-by-default**; the PC-control tools
 consult this gate.
+
+## Project layout
+
+Top-level folders:
+
+| Folder | What is in it |
+|---|---|
+| `nandi/` | The Python package: everything Nandi does. |
+| `config/` | `nandi.toml` (defaults), `permissions.toml` (deny-by-default gate). Your own overrides go in `config/nandi.local.toml`, which git ignores. |
+| `tests/` | Unit tests; they run offline on mock backends. |
+| `evals/` | Tool-calling eval cases (`tool_calls.jsonl`) and results. |
+| `docs/` | Research notes. |
+| `scripts/` | Helper scripts, such as the pre-publish check. |
+| `.github/` | Issue templates, pull request template and the CI workflow. |
+| `data/`, `logs/`, `models/` | Created on your machine (databases, recordings, logs, model files). Git ignores them. |
+
+Packages under `nandi/`:
+
+| Package | Role |
+|---|---|
+| `orchestrator/` | Routes each request: confirmation, fast path, agent turn, chat. |
+| `tools/` | The things Nandi can do (reminders, files, web, PC control, screen reading, and others). |
+| `models/` | Model backends: Ollama, mock, failover, heavy model. |
+| `memory/` | Conversation history and long-term vector memory. |
+| `voice/` | Speech engines, wake and echo handling, mic recovery, levels and mute. |
+| `stt/` | Your speech test and training sets and speech-recognition tuning. |
+| `health/` | Health checks, watchdog, supervisor, snapshots, diagnosis. |
+| `research/` | The research agent (Phase 4). |
+| `improve/` | Self-improvement: benchmark, trials, switchover, probation (Phase 6). |
+| `observability/` | Local tracing, events and resource samplers. |
+| `dashboard/` | The dashboard server and its TypeScript UI (Phase 7). |
+| `service/` | HTTP service around the orchestrator. |
+| `client/` | Text chat client. |
+| `mcp_client/` | MCP servers' tools behind the permission gate. |
+| `scheduler/` | Reminder notifier and background jobs. |
+| `usage/` | App usage sampling and reports. |
+| `evals/` | The eval runner. |
+
+The older "Layout" section above lists the modules in more detail.
+
+## Documentation
+
+- [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md): design, phases and roadmap.
+- [CONTRIBUTING.md](CONTRIBUTING.md): how to set up, change and submit work.
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md): how we treat each other.
+- [SECURITY.md](SECURITY.md): how to report a vulnerability.
+- [LICENSE](LICENSE): the license text.
+
+## Commercial use
+
+Commercial or business use of Nandi needs the owner's written permission. To ask,
+contact `harshadsule27@gmail.com`.
+
+PolyForm Noncommercial 1.0.0 allows personal use, study, hobby projects, and use by
+educational institutions, charitable organizations and public bodies. This is a summary only;
+[LICENSE](LICENSE) is the binding text.
+
+## Contributing
+
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first. It includes a
+contributor license clause: you keep your copyright and grant the owner the right to license
+your contribution under any license, including commercial ones. Each pull request asks you to
+agree to it.
+
+## License
+
+Nandi is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE). It is
+source-available, not open source: you can read, run and change the code for noncommercial
+purposes, but commercial use is restricted (see "Commercial use" above).

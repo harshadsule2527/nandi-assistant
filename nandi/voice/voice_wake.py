@@ -9,17 +9,21 @@
   waking on your voice until the next wake phrase, for when you're talking to someone
   else or on a call.
 
-Who Nandi listens to once awake depends on who woke it:
+Who Nandi listens to once awake (with a voice profile and ``[voice] voice_follow_ups =
+"yours"``, whether or not your voice alone wakes it):
 
-* **You** (your voice, with or without a wake phrase): only you, until it sleeps
-  (``[voice] voice_follow_ups = "yours"``). Other voices (the TV, a video, other people)
+* **Any wake phrase** (``[voice] guests_can_wake = false``, the default): only you. Your own
+  "Hey Nandi" is too short to be sure it's you (measured 2026-12-17: 29 of 36 takes scored
+  under 0.68), so treating it as a guest's would open the gate to everyone.
+* **You** (your voice, with or without a wake phrase): only you, until it sleeps. Other
+  voices (the TV, a video, other people)
   are dropped before they reach Nandi: they get no reply, can't answer a "Should I ...?",
   can't interrupt Nandi, and don't keep it awake. The wake window closes
   ``wake_timeout_secs`` after the last thing *you* said or Nandi said, however loud the
   room is. One stretch of the TV that happens to sound like you then costs at most one
   reply, where it used to keep Nandi talking to the TV until the TV stopped.
-* **Someone else** (a wake phrase in a voice that isn't yours): anyone, as Pipecat's own
-  gate does, since a guest who says "Hey Nandi" should get to talk.
+* **Someone else**, with ``guests_can_wake = true``: a wake phrase in a voice that isn't
+  yours lets anyone talk, as Pipecat's own gate does.
 
 Importing this module needs pipecat (the Python 3.12 venv).
 """
@@ -58,15 +62,21 @@ def _report_outcome(kind: str, frame) -> None:
 
 
 class VoiceWakeStrategy(WakePhraseUserTurnStartStrategy):
-    """``voice``: waking on your voice is available (you have enrolled).
-    ``owner_follow_ups``: once you woke Nandi, only your voice is answered until it sleeps."""
+    """``voice``: your voice alone, in any words, wakes Nandi.
+    ``verify``: your voice can be checked (you have enrolled); defaults to ``voice``.
+    ``owner_follow_ups``: once you woke Nandi, only your voice is answered until it sleeps.
+    ``guests_can_wake``: a wake phrase in a voice that isn't yours lets anyone talk; when
+    False every wake phrase counts as yours."""
 
     def __init__(self, *, phrases: list[str], timeout: float, voice: bool = True,
-                 owner_follow_ups: bool = True, **kwargs):
+                 verify: bool | None = None, owner_follow_ups: bool = True,
+                 guests_can_wake: bool = False, **kwargs):
         super().__init__(phrases=phrases, timeout=timeout, **kwargs)
-        self._voice = voice
+        self._verify = voice if verify is None else verify
+        self._voice = voice and self._verify
         self._voice_paused = False
-        self._owner_follow_ups = voice and owner_follow_ups
+        self._guests_can_wake = guests_can_wake
+        self._owner_follow_ups = self._verify and owner_follow_ups
         self._owner_session = False      # awake because you woke it (not a guest)
         self._waker_is_owner = False     # the transcription being checked for a wake phrase
 
@@ -98,7 +108,7 @@ class VoiceWakeStrategy(WakePhraseUserTurnStartStrategy):
         """Whether the next stretch of speech should be scored against your voice: while
         asleep (to wake on your voice, and to tell whether a wake phrase was said by you)
         and while awake for you. Not while a guest has Nandi awake: anyone may talk then."""
-        if not self._voice:
+        if not self._verify:
             return False
         return self.state == _WakeState.IDLE or self.only_owner
 
@@ -162,7 +172,8 @@ class VoiceWakeStrategy(WakePhraseUserTurnStartStrategy):
     def _transition_to_awake(self, phrase: str):
         if phrase != VOICE:
             self._voice_paused = False   # a wake phrase turns waking on your voice back on
-        self._owner_session = phrase == VOICE or (self._voice and self._waker_is_owner)
+        self._owner_session = phrase == VOICE or (
+            self._verify and (self._waker_is_owner or not self._guests_can_wake))
         self._waker_is_owner = False
         mine_only = self._owner_follow_ups and self._owner_session
         log.info("awake", extra={"listening to": "you only" if mine_only else "anyone"})

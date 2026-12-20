@@ -105,6 +105,23 @@ class OllamaBackend(ModelBackend):
             log.debug("could not list loaded Ollama models: %s", exc)
             return set()
 
+    def unload(self, name: str, wait_secs: float = 15.0, sleep=time.sleep) -> bool:
+        """Unload one model (``keep_alive: 0``) and wait until /api/ps no longer lists it.
+        Returns True if it was loaded. Raises if it won't go within ``wait_secs``."""
+        if name not in self._names(self._get_json("/api/ps").get("models", [])):
+            return False
+        body = json.dumps({"model": name, "keep_alive": 0}).encode("utf-8")
+        req = urllib.request.Request(f"{self.host}/api/generate", data=body, method="POST",
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            resp.read()
+        deadline = time.monotonic() + wait_secs
+        while name in self._names(self._get_json("/api/ps").get("models", [])):
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"Ollama still holds {name} after {wait_secs:.0f} s")
+            sleep(0.25)
+        return True
+
     def unload_all(self, wait_secs: float = 15.0, sleep=time.sleep) -> list[str]:
         """Unload every model Ollama holds in memory (``keep_alive: 0``, Ollama's documented
         way), freeing the GPU for something else, such as ``nandi stt train``. Waits until

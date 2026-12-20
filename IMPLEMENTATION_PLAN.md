@@ -1024,6 +1024,34 @@ Decided 2026-12-03: finish every phase first, then come back to these.
       17:05, because a killed process never writes its stop time; now a stale process whose
       PID is gone from this PC is shown as stopped. Not checked: the page as drawn in a
       browser (headless screenshots didn't write a file), and voice (needs the owner at the mic).
+- [ ] **Screen reading jammed every request (2026-12-18, 20:19–20:22).** Three "what's on my
+      screen" asked in a row ran at once; the first took 78 s (not ~10), the other two hit the
+      120 s limit, and 9 requests in between each waited 120 s for the 7B until Ollama was
+      judged down and replies came from the offline fallback ("[mock] I heard ..."). Ollama's
+      log: it evicted the 7B while loading the vision model, read the free GPU memory too early
+      (366 MB of 6 GB) and put the image encoder on the CPU ("disabling multimodal projector
+      offload, limited-vram"). *Fixed in code 2026-12-18 (`tools/screen_read.py`): one look at a
+      time (a repeat gets "I'm still looking"); the 7B is unloaded and confirmed gone before a
+      cold look (`OllamaBackend.unload`); while a look runs, requests that need the 7B are told
+      to wait at once instead of queueing (`Orchestrator.gpu_busy`). Tests with a fake Ollama.
+      Still to measure with Nandi stopped: the time of a cold look with the GPU freed first.*
+- [ ] **Nandi answered other voices and filler (2026-12-18, owner: "it must focus on my voice
+      only").** The 12-18 session log said `awake, listening to: anyone`: `voice_wake = "off"`
+      (set 12-14 because other talk woke Nandi) also turned off the owner-only check, so the
+      room was answered ("She's a yellow man"). And 17 of about 115 logged voice turns were only
+      "Yeah." / "Okay." / "So" / "Um", each answered by the model. *Fixed in code 2026-12-18:
+      the owner-only check now loads the voice profile on its own (`speaker.setup_voice_check`),
+      whatever `voice_wake` says; any wake phrase opens a session for the owner only
+      (`[voice] guests_can_wake = false`; the owner's own short "Hey Nandi" scored under 0.68 on
+      29 of 36 takes, so it can't prove who said it); other voices dropped while awake are
+      reported to the dashboard as "voice not recognised as yours"; bare filler is ignored unless
+      Nandi just asked something or has a "Should I ...?" waiting
+      (`transcript_filter.is_filler`, `Orchestrator.awaiting_answer`). Separation measured on
+      the 12-03 profile (`%TEMP%\nandi_spk.py`, CPU only): owner sentences 0.67-0.92 (69/70 at
+      0.68), 36 "Hey Nandi" takes 0.51-0.84, 12 TTS voices standing in for others 0.38-0.64
+      (0/12 at 0.68). Still to check live: the scores of a real TV or person in the room (the
+      12-14 session had talk at 0.69-0.82, maybe the owner's own), with a fresh enrolment on the
+      mic in use.*
 - [ ] Still to verify on the laptop speakers: `nandi echo-check` (barge-in, Phase 1), and the
       voice-wake scores against the TV or another person (`nandi voice-enroll --check`).
 - [ ] **Voice wake is triggered by other talk** (2026-12-14, see Phase 1). Off for now. Needs

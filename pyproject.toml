@@ -3,11 +3,19 @@ name = "nandi-assistant"
 version = "0.1.0"
 description = "Nandi - a voice-first, local-first personal AI assistant"
 requires-python = ">=3.11"
+# File form (not an SPDX string) so setuptools>=68 accepts it; the file is the
+# PolyForm Noncommercial 1.0.0 text.
+license = { file = "LICENSE" }
+readme = "README.md"
 # The text core uses only the Python standard library (no runtime deps); every
 # feature below degrades gracefully when its extra isn't installed.
 # Everything at once (use a Python 3.12 venv: pyaudio has no 3.14 wheel):
 #   uv pip install -e ".[all]"
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/harshadsule2527/nandi-assistant"
+Issues = "https://github.com/harshadsule2527/nandi-assistant/issues"
 
 [project.optional-dependencies]
 # Voice, current engine: Pipecat pipeline (Parakeet or Whisper STT, Silero VAD, Pocket /

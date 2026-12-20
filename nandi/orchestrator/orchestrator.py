@@ -289,6 +289,17 @@ class Orchestrator:
         self.agent_temperature = float(config.get("agent", "temperature", default=0.3))
         self.agent_num_predict = int(config.get("agent", "num_predict", default=1500))
         self._tools_broken = False  # set if the model rejects function calling
+        # Returns what to say when the GPU is taken (a screen read running), else None. Set by app.
+        self.gpu_busy: Callable[[], str | None] | None = None
+
+    def _gpu_busy_note(self) -> str | None:
+        if self.gpu_busy is None:
+            return None
+        try:
+            return self.gpu_busy()
+        except Exception:  # noqa: BLE001 - a check must never break a turn
+            log.exception("gpu busy check failed")
+            return None
 
     def _recall(self, text: str) -> list[str]:
         """Fetch relevant long-term memories to ground a chat reply."""
@@ -376,6 +387,12 @@ class Orchestrator:
             return Decision("model", resolved[0].name, resolved[1], "".join(text))
         return Decision("model", None, None, "".join(text))
 
+    def awaiting_answer(self, session: str) -> bool:
+        """Whether ``session`` has a "Should I ...?" waiting for a yes or no (and not yet
+        expired), so a bare "okay" or "yeah" is an answer, not filler."""
+        pending = self._pending.get(session)
+        return pending is not None and time.monotonic() < pending.expires
+
     def handle_stream(self, user_text: str, session: str,
                       extra_system: str | None = None,
                       cancelled: Callable[[], bool] | None = None) -> Iterator[str]:
@@ -426,6 +443,16 @@ class Orchestrator:
                 yield from self._tool_reply(session, user_text,
                                              self._run_tool(tool, args, session, cancelled))
                 return
+
+        # The GPU is taken (a screen read is running): say so now instead of queueing on Ollama.
+        # On 2026-12-18, 9 requests each waited the full 120 s behind a look, Ollama was then
+        # judged down, and the next replies came from the offline fallback.
+        busy = self._gpu_busy_note()
+        if busy:
+            set_attributes(**{"nandi.intent": "busy"})
+            log.info("GPU busy; asked to wait", extra={"session": session})
+            yield from _stream_words(busy)
+            return
 
         model_opts = None
         if heavy_text is not None and self.heavy is not None:

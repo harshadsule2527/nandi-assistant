@@ -175,17 +175,36 @@ def setup_voice_wake(config) -> tuple[SpeakerVerifier | None, float]:
     ``[voice] voice_wake``: "auto" turns it on once you have enrolled (and sherpa-onnx is
     installed), "on" requires both, "off" never uses it.
     """
+    verifier, threshold, _wakes = setup_voice_check(config, owner_only=False)
+    return verifier, threshold
+
+
+def setup_voice_check(config, owner_only: bool) -> tuple[SpeakerVerifier | None, float, bool]:
+    """(verifier, threshold, wake_on_voice): the voice check, needed to wake on your voice
+    (``[voice] voice_wake``) or to answer only you once awake (``owner_only``, from
+    ``[voice] voice_follow_ups = "yours"``). ``wake_on_voice``: whether your voice alone, in
+    any words, wakes Nandi.
+
+    The two are separate (2026-12-18): ``voice_wake = "off"`` used to turn the owner-only
+    check off too, and Nandi then answered the TV and other people. Waking on your voice
+    goes wrong more easily (on 2026-12-14 talk not meant for Nandi scored 0.69-0.82 and woke
+    it) than dropping other voices once you have woken it with "Hey Nandi" (measured
+    2026-12-18 on the 12-03 profile: your sentences 0.67-0.92, 69/70 kept at 0.68; 12 other
+    voices 0.38-0.64, none kept).
+    """
     mode = str(config.get("voice", "voice_wake", default="auto")).lower()
     threshold = float(config.get("voice", "voice_wake_threshold", default=DEFAULT_THRESHOLD))
-    if mode in ("off", "false", "no"):
-        return None, 0.0
+    wake_on_voice = mode not in ("off", "false", "no")
+    if not (wake_on_voice or owner_only):
+        return None, 0.0, False
     required = mode in ("on", "true", "yes")
 
     def unavailable(msg: str):
         if required:
             raise RuntimeError(msg)
-        log.info("%s; only the wake phrases wake Nandi", msg)
-        return None, 0.0
+        log.info("%s; only the wake phrases wake Nandi, and anyone heard while it is awake "
+                 "is answered", msg)
+        return None, 0.0, False
 
     if not voice_id_available():
         return unavailable('waking on your voice needs sherpa-onnx (pip install -e ".[pipecat]")')
@@ -197,4 +216,4 @@ def setup_voice_wake(config) -> tuple[SpeakerVerifier | None, float]:
         verifier.use_profile(profile)
     except ValueError as exc:
         return unavailable(str(exc))
-    return verifier, threshold
+    return verifier, threshold, wake_on_voice

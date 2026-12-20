@@ -12,6 +12,7 @@ from nandi.config import Config, load_config
 from nandi.voice.speaker import (
     MODEL_FILE,
     VoiceProfile,
+    setup_voice_check,
     setup_voice_wake,
     speech_only,
     to_float,
@@ -61,6 +62,12 @@ def test_setup_voice_wake_needs_a_profile_unless_off(tmp_path):
     if voice_id_available():
         with pytest.raises(RuntimeError, match="voice-enroll"):
             setup_voice_wake(_config(tmp_path, voice_wake="on"))
+
+
+def test_setup_voice_check_without_a_profile_falls_back_to_anyone(tmp_path):
+    off = _config(tmp_path, voice_wake="off")
+    assert setup_voice_check(off, owner_only=False) == (None, 0.0, False)
+    assert setup_voice_check(off, owner_only=True) == (None, 0.0, False)   # no profile: warn only
 
 
 # ---- the real speaker model ---------------------------------------------------------
@@ -114,6 +121,10 @@ def test_setup_voice_wake_loads_the_saved_profile(tmp_path):
     verifier, threshold = setup_voice_wake(_config(tmp_path, voice_wake="auto",
                                                    voice_wake_threshold=0.6))
     assert verifier is not None and verifier.enrolled and threshold == 0.6
+    # voice_wake = "off" still loads it for answering only you, but not for waking.
+    verifier, _t, wakes = setup_voice_check(_config(tmp_path, voice_wake="off"), owner_only=True)
+    assert verifier is not None and not wakes
+    assert setup_voice_check(_config(tmp_path, voice_wake="off"), owner_only=False)[0] is None
 
 
 # ---- the Pipecat wake gate ----------------------------------------------------------
@@ -171,6 +182,18 @@ def test_owner_check_drops_other_voices_while_awake_for_you():
     only["on"] = False
     check.verifier = _FakeVerifier(0.55)
     assert _mark(check) == (True, "")            # asleep or a guest's turn: passed on
+
+
+def test_dropped_other_voices_are_reported_for_the_dashboard(monkeypatch):
+    import nandi.voice.stt_pipecat as stt
+    from nandi.voice.stt_pipecat import OwnerCheck
+
+    seen = []
+    monkeypatch.setattr(stt, "emit_voice_outcome", lambda kind, detail=None: seen.append(
+        (kind, detail.get("score"))))
+    check = OwnerCheck(_FakeVerifier(0.55), 0.68, only_owner=lambda: True)
+    assert _mark(check, "She's a yellow man.") == (False, "")
+    assert seen == [("speaker_below_threshold", 0.55)]
 
 
 def test_wake_gate_opens_for_your_voice_and_sleeps_on_request():
@@ -295,12 +318,43 @@ def test_awake_for_you_stays_awake_while_nandi_talks():
     asyncio.run(scenario())
 
 
-def test_a_guest_wake_phrase_lets_anyone_talk_and_yours_does_not():
+def test_any_wake_phrase_listens_only_to_you_by_default():
+    # Your own "Hey Nandi" mostly scores under the threshold (29/36 takes, 2026-12-17), so a
+    # wake phrase that doesn't sound like you must not open the gate to the room.
+    async def scenario():
+        gate, turns, _slept = await _gate(timeout=30)
+        await gate.process_frame(_transcript("hey nandi"))              # not scored as you
+        assert gate.only_owner and gate.needs_voice_check and len(turns) == 1
+        await gate.cleanup()
+
+    asyncio.run(scenario())
+
+
+def test_owner_only_works_with_waking_on_your_voice_off():
+    # voice_wake = "off" (the owner's setting since 12-14) used to turn this off too.
+    from pipecat.turns.types import ProcessFrameResult
+
+    async def scenario():
+        gate, turns, _slept = await _gate(timeout=30, voice=False, verify=True)
+        assert gate.needs_voice_check and not gate.listening_for_voice
+        await gate.process_frame(_transcript("open notepad", user="owner"))
+        assert not turns                                   # your voice alone doesn't wake it
+        await gate.process_frame(_transcript("hey nandi"))
+        assert gate.only_owner and len(turns) == 1
+        assert await gate.process_frame(_transcript("she's a yellow man")) == ProcessFrameResult.STOP
+        assert (await gate.process_frame(_transcript("open notepad", user="owner"))
+                == ProcessFrameResult.CONTINUE)
+        await gate.cleanup()
+
+    asyncio.run(scenario())
+
+
+def test_a_guest_wake_phrase_lets_anyone_talk_when_guests_can_wake():
     from pipecat.frames.frames import VADUserStartedSpeakingFrame
     from pipecat.turns.types import ProcessFrameResult
 
     async def scenario():
-        gate, turns, _slept = await _gate(timeout=30)
+        gate, turns, _slept = await _gate(timeout=30, guests_can_wake=True)
         await gate.process_frame(_transcript("hey nandi"))                # a guest
         assert not gate.only_owner and not gate.needs_voice_check       # anyone; no scoring
         assert (await gate.process_frame(VADUserStartedSpeakingFrame())
@@ -407,6 +461,65 @@ def test_a_failing_wake_event_never_breaks_the_reply(monkeypatch):
 
     monkeypatch.setattr(obs, "emit_event", boom)
     assert _reply("Hey Nandi.") == "Yes?"
+
+
+def test_filler_words_alone_are_not_requests():
+    from nandi.voice.transcript_filter import is_filler
+
+    for said in ("Yeah.", "Okay.", "So", "Um", "Right.", "Yeah. Okay.", "hmm, okay"):
+        assert is_filler(said), said
+    for said in ("Yes.", "No", "Stop", "Thank you", "Yeah. Failure.", "Okay, open YouTube",
+                 "So we can", ""):
+        assert not is_filler(said), said
+
+
+class _Chat:
+    """An orchestrator that echoes, replies with ``reply`` and may have a question parked."""
+
+    def __init__(self, reply="Done.", waiting=False):
+        self.reply, self.waiting, self.heard = reply, waiting, []
+
+    def awaiting_answer(self, session):
+        return self.waiting
+
+    def handle_stream(self, text, session, extra_system=None, cancelled=None):
+        self.heard.append(text)
+        yield self.reply
+
+
+def _voice_turns(orchestrator, *said):
+    from pipecat.frames.frames import LLMContextFrame
+
+    from nandi.voice_pipecat import _build_nandi_llm_processor
+
+    proc = _build_nandi_llm_processor(orchestrator, "s", ["hey nandi"])
+
+    async def push(frame, direction=None):
+        pass
+
+    proc.push_frame = push
+    context = _Context("")
+    context._messages = []
+
+    async def run():
+        for text in said:
+            context._messages.append({"role": "user", "content": text})
+            await proc._answer(LLMContextFrame(context=context))
+
+    asyncio.run(run())
+    return orchestrator.heard
+
+
+def test_a_bare_filler_is_ignored_unless_nandi_asked_something():
+    # 17 of ~115 voice turns up to 2026-12-18 were only "Yeah." / "Okay." / "Um", all answered.
+    assert _voice_turns(_Chat(), "Yeah.", "Okay.", "open notepad") == ["open notepad"]
+    # After a question in Nandi's reply, "okay" is an answer.
+    assert _voice_turns(_Chat(reply="Want me to open it?"), "play music", "Okay.") == [
+        "play music", "Okay."]
+    # A parked "Should I ...? Say yes or no." has no question mark at the end.
+    assert _voice_turns(_Chat(waiting=True), "Okay.") == ["Okay."]
+    # "Hey Nandi, okay": the wake phrase is stripped first, so it is filler too.
+    assert _voice_turns(_Chat(), "Hey Nandi, okay.") == []
 
 
 def test_sleep_phrase_puts_nandi_to_sleep_only_with_a_wake_gate():

@@ -101,10 +101,12 @@ def test_command_runner_requires_confirmation_then_runs():
         orch = _orch(tmp, perms, [tool])
         try:
             cmd = f'"{sys.executable}" -c "print(41+1)"'
+            assert not orch.awaiting_answer("s")
             ask = orch.handle(f"run command {cmd}", "s")
             assert ask.startswith("Should I run the command")
+            assert orch.awaiting_answer("s")         # voice then passes a bare "okay" on
             done = orch.handle("Yes.", "s")
-            assert "42" in done
+            assert "42" in done and not orch.awaiting_answer("s")
             statuses = [r["status"] for r in orch.audit.recent()]
             assert statuses == ["ran", "awaiting_confirmation"]
         finally:

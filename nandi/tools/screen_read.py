@@ -30,6 +30,8 @@ import ctypes
 import io
 import re
 import sys
+import threading
+import time
 from dataclasses import dataclass
 from typing import Callable
 
@@ -39,6 +41,10 @@ from .base import Tool, ToolResult, function_spec
 log = get_logger("nandi.tools.screen_read")
 
 DEFAULT_QUESTION = "What's on my screen?"
+# Said when you ask again while a look is still running, instead of starting a second one.
+STILL_LOOKING = "I'm still looking at your screen. I'll tell you in a moment."
+# Said to anything that needs the everyday model while a look holds the GPU.
+GPU_BUSY = "I'm still reading your screen. Ask me that again in a few seconds."
 INSTALL_HINT = 'Screen reading needs: uv pip install -e ".[vision]"'
 
 SYSTEM_PROMPT = (
@@ -187,6 +193,14 @@ class ScreenReadTool(Tool):
         self.slot = HeavyModel(backend, settings.model, keep_alive=settings.keep_alive,
                                num_ctx=settings.num_ctx, num_predict=settings.num_predict)
         self.rewarm_hook: Callable[[], object] | None = None   # set by nandi.app
+        # The everyday model, unloaded before a look so the vision model gets the whole GPU.
+        self.resident_model: str | None = None                  # set by from_config
+        self._looking = threading.Lock()
+
+    @property
+    def busy(self) -> bool:
+        """True while a look is running (the vision model holds the GPU)."""
+        return self._looking.locked()
 
     @classmethod
     def from_config(cls, config) -> "ScreenReadTool":
@@ -202,7 +216,9 @@ class ScreenReadTool(Tool):
                                 # 2. If it doesn't fit (other apps holding GPU memory), that one
                                 # request uses Ollama's split, and the next tries all-GPU again.
                                 num_gpu=s.num_gpu, sticky_gpu_fallback=False)
-        return cls(s, backend)
+        tool = cls(s, backend)
+        tool.resident_model = str(config.get("models", "ollama", "model", default="") or "") or None
+        return tool
 
     # matching ----------------------------------------------------------------------------
     def match(self, text: str) -> dict | None:
@@ -251,6 +267,34 @@ class ScreenReadTool(Tool):
         invalid = self.validate(args)
         if invalid is not None:
             return invalid
+        # One look at a time. On 2026-12-18 three "what's on my screen" asked in a row ran at
+        # once: they queued on the same Ollama, the first took 78 s, the next two hit the 120 s
+        # limit, and every request in between waited too.
+        if not self._looking.acquire(blocking=False):
+            return ToolResult(True, STILL_LOOKING, {"busy": True})
+        try:
+            return self._look(args)
+        finally:
+            self._looking.release()
+
+    def _free_gpu(self) -> None:
+        """Unload the everyday model and wait until Ollama has let it go. Left to Ollama, the
+        eviction happened as the vision model loaded, Ollama read the free memory too early
+        (366 MB of 6 GB, 2026-12-18) and put the image encoder on the CPU ("disabling
+        multimodal projector offload, limited-vram"): 78 s for one look instead of ~10."""
+        unload = getattr(self.backend, "unload", None)
+        if not self.resident_model or unload is None:
+            return
+        started = time.monotonic()
+        try:
+            gone = unload(self.resident_model, wait_secs=15)
+        except Exception as exc:  # noqa: BLE001 - best effort: Ollama evicts it anyway
+            log.warning("couldn't unload %s before looking: %s", self.resident_model, exc)
+            return
+        log.info("freed the GPU for the vision model", extra={
+            "model": self.resident_model, "unloaded": gone, "secs": round(time.monotonic() - started, 2)})
+
+    def _look(self, args: dict) -> ToolResult:
         question = str(args.get("question") or DEFAULT_QUESTION)
         try:
             if not self.backend.has_model(self.settings.model):
@@ -268,6 +312,8 @@ class ScreenReadTool(Tool):
             return ToolResult(False, f"I couldn't take a screenshot: {exc}")
 
         self.slot.cancel_rewarm()  # a pending re-warm would evict the vision model mid-look
+        if not self._loaded():
+            self._free_gpu()
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": question,

@@ -258,6 +258,122 @@ def test_no_heads_up_before_asking_for_a_yes():
 
 # -- wiring --------------------------------------------------------------------------------
 
+class SlowVision(FakeVision):
+    """A vision backend whose look blocks until released, with an everyday model to unload."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        import threading
+        self.release = threading.Event()
+        self.unloaded = []
+        self.unload_error = None
+
+    def unload(self, name, wait_secs=15):
+        self.unloaded.append(name)
+        if self.unload_error:
+            raise self.unload_error
+        return True
+
+    def chat(self, messages, **opts):
+        self.release.wait(5)
+        yield from super().chat(messages, **opts)
+
+
+def _looking(vision):
+    """Start a look in a thread; returns (thread, results)."""
+    import threading
+    tool = _tool(vision)
+    tool.resident_model = "qwen2.5:7b-instruct"
+    results = []
+    th = threading.Thread(target=lambda: results.append(tool.run({"question": "what's this?"})))
+    th.start()
+    for _ in range(200):
+        if tool.busy:
+            break
+        import time
+        time.sleep(0.01)
+    return tool, th, results
+
+
+def test_only_one_look_at_a_time():
+    # 2026-12-18: three looks ran at once on the same Ollama; the first took 78 s, two timed out.
+    from nandi.tools.screen_read import STILL_LOOKING
+
+    vision = SlowVision()
+    tool, th, results = _looking(vision)
+    assert tool.busy
+    second = tool.run({"question": "and now?"})
+    assert second.message == STILL_LOOKING and second.data == {"busy": True}
+    vision.release.set()
+    th.join(5)
+    assert results[0].ok and not tool.busy and len(vision.chats) == 1
+
+
+def test_the_everyday_model_is_unloaded_before_a_cold_look_only():
+    vision = SlowVision()
+    vision.release.set()
+    tool = _tool(vision)
+    tool.resident_model = "qwen2.5:7b-instruct"
+    assert tool.run({"question": "x"}).ok and vision.unloaded == ["qwen2.5:7b-instruct"]
+    vision.loaded = True               # already loaded: no swap, nothing to free
+    assert tool.run({"question": "y"}).ok and vision.unloaded == ["qwen2.5:7b-instruct"]
+
+
+def test_a_failing_unload_never_stops_the_look():
+    vision = SlowVision()
+    vision.release.set()
+    vision.unload_error = RuntimeError("Ollama still holds it")
+    tool = _tool(vision)
+    tool.resident_model = "qwen2.5:7b-instruct"
+    assert tool.run({"question": "x"}).ok
+
+
+def test_while_it_looks_other_requests_are_told_to_wait(tmp_path):
+    from nandi.tools.screen_read import GPU_BUSY
+
+    class Boom(ModelBackend):
+        name = "ollama"
+
+        def available(self):
+            return True
+
+        def generate(self, messages, **opts):
+            raise AssertionError("must not queue on Ollama while the GPU is taken")
+
+    orch = Orchestrator(load_config(), Boom(), MemoryStore(tmp_path / "m.db"))
+    busy = [True]
+    orch.gpu_busy = lambda: GPU_BUSY if busy[0] else None
+    assert orch.handle("tell me a joke", "s") == GPU_BUSY
+    busy[0] = False
+    orch.backend = type("Ok", (Boom,), {"generate": lambda self, m, **o: iter(["Ha."])})()
+    assert orch.handle("tell me a joke", "s") == "Ha."
+    orch.memory.close()
+
+
+def test_the_ollama_unload_waits_until_the_model_is_gone(monkeypatch):
+    from nandi.models.ollama_backend import OllamaBackend
+
+    b = OllamaBackend("http://127.0.0.1:11434", "qwen2.5:7b-instruct")
+    listings = [[{"name": "qwen2.5:7b-instruct"}], [{"name": "qwen2.5:7b-instruct"}], []]
+    monkeypatch.setattr(b, "_get_json", lambda path, timeout=3: {"models": listings.pop(0) if len(listings) > 1 else listings[0]})
+    posted = []
+
+    class Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b"{}"
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=30: posted.append(req.data) or Resp())
+    assert b.unload("qwen2.5:7b-instruct", sleep=lambda s: None) is True
+    assert b'"keep_alive": 0' in posted[0]
+    assert b.unload("qwen2.5:7b-instruct", sleep=lambda s: None) is False   # not loaded: nothing to do
+
+
 def test_registered_with_the_rewarm_hook(monkeypatch):
     from nandi import app
     from nandi.tools import build_registry

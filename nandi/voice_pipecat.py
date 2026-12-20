@@ -25,6 +25,7 @@ import threading
 from . import app as nandi_app
 from .config import load_config
 from .logging_setup import get_logger
+from .voice.transcript_filter import is_filler
 
 log = get_logger("nandi.voice_pipecat")
 
@@ -224,6 +225,7 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
             self._orch = orchestrator
             self._session = session
             self._answered = 0  # user messages already answered (never answer one twice)
+            self._asked = False  # Nandi's last reply asked something: filler may answer it
 
         async def process_frame(self, frame: "Frame", direction: "FrameDirection"):
             await super().process_frame(frame, direction)
@@ -246,6 +248,16 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
                 return
             log.info("voice turn", extra={"session": self._session, "heard": raw})
             print(f"you> {raw}", flush=True)
+            asked, self._asked = self._asked, False
+            if text and is_filler(text) and not (asked or self._awaiting_answer()):
+                # "Yeah.", "Okay.", "Um": thinking aloud or agreeing, not a request. Still
+                # an answer when Nandi has just asked something.
+                if text != raw.strip():
+                    text = ""            # "Hey Nandi, um": only its name, so "Yes?"
+                else:
+                    log.info("ignored filler", extra={"session": self._session, "heard": raw})
+                    print("[ignored: only a filler word]\n", flush=True)
+                    return
 
             await self.push_frame(LLMFullResponseStartFrame())
             said_alone = normalize_phrase(text)
@@ -283,8 +295,16 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
                 log.info("voice turn interrupted", extra={"session": self._session})
                 print(f"nandi> {''.join(said).strip()} [interrupted]\n", flush=True)
                 raise
-            print(f"nandi> {''.join(said).strip()}\n", flush=True)
+            reply = "".join(said).strip()
+            self._asked = "?" in reply
+            print(f"nandi> {reply}\n", flush=True)
             await self.push_frame(LLMFullResponseEndFrame())
+
+        def _awaiting_answer(self) -> bool:
+            try:
+                return bool(self._orch.awaiting_answer(self._session))
+            except Exception:  # noqa: BLE001 - an orchestrator without it, or failing: pass it on
+                return True
 
     return NandiLLMProcessor()
 
@@ -541,17 +561,22 @@ async def _run(config, announcer: VoiceAnnouncer | None = None, keep_turns: bool
               "python -m nandi mic on]", flush=True)
 
     wake_phrases = [str(p) for p in config.get("voice", "wake_phrases", default=[]) or []]
-    # Wake on your voice (any words) once you've enrolled; needs a wake gate to open.
-    from .voice.speaker import setup_voice_wake
-    verifier, voice_threshold = setup_voice_wake(config) if wake_phrases else (None, 0.0)
+    # Your voice, once you've enrolled: to wake on it in any words ([voice] voice_wake) and to
+    # answer only you once awake ([voice] voice_follow_ups). Both need a wake gate.
+    from .voice.speaker import setup_voice_check
+    owner_only = _owner_follow_ups(config)
+    verifier, voice_threshold, wake_on_voice = (setup_voice_check(config, owner_only)
+                                                if wake_phrases else (None, 0.0, False))
     wake = None
     if wake_phrases:
         from .voice.voice_wake import VoiceWakeStrategy
         wake = VoiceWakeStrategy(
             phrases=wake_phrases,
             timeout=float(config.get("voice", "wake_timeout_secs", default=30)),
-            voice=verifier is not None,
-            owner_follow_ups=_owner_follow_ups(config),
+            voice=wake_on_voice,
+            verify=verifier is not None,
+            owner_follow_ups=owner_only,
+            guests_can_wake=bool(config.get("voice", "guests_can_wake", default=False)),
         )
 
     # Speech-to-text: [voice.stt] engine (Parakeet by default; see voice/asr.py). It also
@@ -644,11 +669,13 @@ async def _run(config, announcer: VoiceAnnouncer | None = None, keep_turns: bool
     )
 
     if verifier is not None:
-        followers = ("only you, until I sleep" if _owner_follow_ups(config)
+        followers = ("only you, until I sleep" if owner_only
                      else "anyone, for follow-ups")
-        print(f'Nandi (Pipecat) ready. Just talk to me (I know your voice), or say "{wake_name}"; '
-              f'once you wake me I listen to {followers}. "Go to sleep" pauses that. '
-              'Ctrl+C to stop.')
+        start = (f'Just talk to me (I know your voice), or say "{wake_name}"' if wake_on_voice
+                 else f'Say "{wake_name}" to start')
+        pause = ' "Go to sleep" pauses that.' if wake_on_voice else ""
+        print(f'Nandi (Pipecat) ready. {start}; once you wake me I listen to {followers}.'
+              f'{pause} Ctrl+C to stop.')
     elif wake_phrases:
         print(f'Nandi (Pipecat) ready. Say "{wake_name}" to start; it stays awake for '
               'follow-ups. Ctrl+C to stop.')

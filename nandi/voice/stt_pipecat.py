@@ -47,7 +47,13 @@ from pipecat.utils.types import assert_given
 from ..logging_setup import get_logger
 from ..stt.turns import TurnKeeper
 from .asr import RATE, ASRConfig, SherpaOfflineRecognizer, SherpaStreamingRecognizer
-from .diagnostics import audio_stats, emit_empty_outcome, tag_frame
+from .diagnostics import (
+    audio_stats,
+    emit_empty_outcome,
+    emit_voice_outcome,
+    frame_detail,
+    tag_frame,
+)
 from .speaker import OWNER
 from .transcript_filter import phantom_reason, weak_segment
 
@@ -91,6 +97,11 @@ class OwnerCheck:
             # yours either, so it is dropped too.
             log.info("ignored speech that isn't your voice",
                      extra={"heard": frame.text.strip()[:80]})
+            try:
+                emit_voice_outcome("speaker_below_threshold",
+                                   {**frame_detail(frame), "transcript_len": len(frame.text)})
+            except Exception:  # noqa: BLE001
+                log.debug("could not report the voice outcome", exc_info=True)
             return False
         return True
 

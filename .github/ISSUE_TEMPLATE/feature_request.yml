@@ -1,0 +1,36 @@
+name: Feature request
+description: Suggest a new capability or an improvement.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Nandi is local-first: features must work without cloud or paid models. Online parts are opt-in.
+        **Do not paste secrets or personal data.**
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe what you are trying to do and what is hard today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like Nandi to do?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: false
+  - type: checkboxes
+    id: local-first
+    attributes:
+      label: Fit with the project
+      options:
+        - label: This can run locally, without cloud or paid models.
+          required: true

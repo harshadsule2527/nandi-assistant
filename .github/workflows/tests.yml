@@ -1,0 +1,35 @@
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      # Only the light extras the tests import (ops, reminders, research, control) plus
+      # numpy, tomlkit and filelock, which several test modules import at the top.
+      # No pipecat, model or audio packages: tests that need them skip themselves
+      # (pytest.importorskip). There is no Ollama on the runner, so Nandi answers from the
+      # mock backend (nandi/models/failover.py), which is what the tests exercise.
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,ops,reminders,research,control]" numpy tomlkit filelock
+
+      # A failing test makes pytest exit non-zero, which fails the job.
+      - name: Run tests
+        run: python -m pytest -q

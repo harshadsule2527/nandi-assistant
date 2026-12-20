@@ -173,21 +173,31 @@ wake_timeout_secs = 30                   # the terminal shows [listening] / [asl
 # no wake phrase needed. Teach Nandi your voice once: python -m nandi voice-enroll (then
 # --check to test). Other voices (TV, other people) still need a wake phrase.
 voice_wake = "auto"                      # auto = on once you've enrolled | on | off
-# off = only a wake phrase wakes it (use this if other talk keeps waking it). Nandi then also
-# answers anyone it hears while awake, not only you.
+# off = only a wake phrase wakes it (use this if other talk keeps waking it). Since
+# 2026-12-18 this no longer turns off voice_follow_ups below: once awake, Nandi still
+# answers only you. (It used to, and then answered the TV and other people.)
 voice_wake_threshold = 0.68              # how closely it must sound like you (0..1); raise if others wake it.
                                          # Measured here: you scored 0.71-0.88 when clearly heard, while the TV
                                          # and other background speech got through at 0.50-0.65 under 0.5.
                                          # Check yours: python -m nandi voice-enroll --check (or nandi bench, wake)
 voice_profile = "data/voice_profile.json"
-# Once YOUR voice has woken Nandi (with or without a wake phrase), who it listens to until it
-# sleeps: "yours" = only you. Other voices (TV, videos, other people) get no reply, can't
+# Once Nandi is awake (your voice or a wake phrase), who it listens to until it sleeps,
+# once you've enrolled: "yours" = only you. Other voices (TV, videos, other people) get no reply, can't
 # answer a "Should I ...?", can't interrupt it and don't keep it awake, so it falls asleep
 # wake_timeout_secs after you (or it) last spoke. Needed because the TV can score like you
 # now and then (0.81 once): that used to wake Nandi and keep it answering the TV for half an
-# hour. "anyone" = everyone heard while awake (the old behaviour). A wake phrase said in
-# someone else's voice always lets anyone talk until Nandi sleeps.
+# hour. "anyone" = everyone heard while awake (the old behaviour). Measured 2026-12-18 on
+# the 12-03 profile: your recorded sentences scored 0.67-0.92 (69/70 kept at 0.68), 12
+# other voices 0.38-0.64 (none kept). Not yet measured with a TV in the room.
 voice_follow_ups = "yours"
+# false = any wake phrase opens a session for you only. Your own "Hey Nandi" is too short to
+# be sure it's you (29 of 36 takes scored under 0.68), so it can't tell you from a guest.
+# true = a wake phrase in a voice that doesn't score as yours lets anyone talk until Nandi
+# sleeps (the behaviour before 2026-12-18).
+guests_can_wake = false
+# Said alone while Nandi hasn't just asked anything, "yeah", "okay", "so", "um", "right"
+# and the like are ignored (nandi/voice/transcript_filter.py FILLER_WORDS): 17 of ~115 voice
+# turns up to 2026-12-18 were only these, and each got a model reply.
 # Said on their own, these get an instant "I'm here." instead of a model reply.
 call_phrases = ["are you there", "you there", "listen", "hello", "wake up", "suno", "suniye",
                 "kidhar ho", "kahan ho", "uth jao", "utho"]

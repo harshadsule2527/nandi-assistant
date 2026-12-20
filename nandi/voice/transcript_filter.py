@@ -82,6 +82,22 @@ def phantom_reason(text: str) -> str | None:
     return None
 
 
+# Words that, on their own, are someone thinking aloud or agreeing, not a request. In the
+# voice logs up to 2026-12-18, 17 of about 115 voice turns were only these ("Yeah." 6 times,
+# "Okay." 6, "So", "Um", "Right.", "Yeah. Okay.") and each went to the model, which answered
+# them. "yes", "no", "stop", "thanks" and the like are left out: they mean something alone.
+FILLER_WORDS = frozenset({
+    "yeah", "yea", "yep", "yup", "okay", "ok", "okey", "so", "um", "umm", "uh", "uhh", "uhm",
+    "hmm", "hm", "mm", "mmm", "mhm", "ah", "oh", "huh", "right", "alright", "well", "acha",
+})
+
+
+def is_filler(text: str) -> bool:
+    """True when ``text`` is only filler words ("Yeah. Okay.", "Um"), nothing to act on."""
+    words = normalize(text).split()
+    return bool(words) and all(w in FILLER_WORDS for w in words)
+
+
 def is_barge_in(text: str, min_words: int, phrases: frozenset[str] | set[str]) -> bool:
     """Whether ``text``, heard while Nandi is speaking, should interrupt it: at least
     ``min_words`` words, or one of the short ``phrases`` ("stop", "wait") on its own.
