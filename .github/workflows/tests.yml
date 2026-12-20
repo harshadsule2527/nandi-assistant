@@ -21,14 +21,16 @@ jobs:
           cache-dependency-path: pyproject.toml
 
       # Only the light extras the tests import (ops, reminders, research, control) plus
-      # numpy, tomlkit and filelock, which several test modules import at the top.
+      # numpy, tomlkit and filelock, which several test modules import at the top, and
+      # soundfile, which tests/test_stt_turns.py imports without importorskip
+      # (CI run 50597207308 failed at collection without it, 2026-12-20).
       # No pipecat, model or audio packages: tests that need them skip themselves
       # (pytest.importorskip). There is no Ollama on the runner, so Nandi answers from the
       # mock backend (nandi/models/failover.py), which is what the tests exercise.
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,ops,reminders,research,control]" numpy tomlkit filelock
+          pip install -e ".[dev,ops,reminders,research,control]" numpy tomlkit filelock soundfile
 
       # A failing test makes pytest exit non-zero, which fails the job.
       - name: Run tests
