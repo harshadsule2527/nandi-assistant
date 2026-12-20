@@ -27,13 +27,17 @@ jobs:
       # Second run (2026-12-20): 26 failures from missing packages. Added the improve extra
       # (num2words, jiwer, soundfile, tomlkit, filelock), the web extra (trafilatura),
       # text2num (spoken numbers in volume commands) and pipecat-ai core (tests/test_voice_turns.py
-      # and test_stt_test_set.py import it directly). No audio, model or Windows-control
+      # and test_stt_test_set.py import it directly).
+      # Third run (2026-12-20): 21 failures. pip picked pipecat-ai 1.19.0, whose wake-phrase and
+      # turn-strategy internals differ from 1.13.0, the version Nandi is built and tested on, so
+      # it is pinned here. Also added privacy (detect-secrets, for test_redact), usage (psutil,
+      # for test_app_usage), faster-whisper and huggingface-hub (voice tests). No audio, model or Windows-control
       # packages: tests that need those skip themselves (pytest.importorskip). There is no Ollama on the runner, so Nandi answers from the
       # mock backend (nandi/models/failover.py), which is what the tests exercise.
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,ops,reminders,research,control,improve,web]" numpy text2num "pipecat-ai>=1.13"
+          pip install -e ".[dev,ops,reminders,research,control,improve,web,privacy,usage]" numpy text2num "pipecat-ai==1.13.0" faster-whisper huggingface-hub
 
       # A failing test makes pytest exit non-zero, which fails the job.
       - name: Run tests
