@@ -24,13 +24,16 @@ jobs:
       # numpy, tomlkit and filelock, which several test modules import at the top, and
       # soundfile, which tests/test_stt_turns.py imports without importorskip
       # (CI run 50597207308 failed at collection without it, 2026-12-20).
-      # No pipecat, model or audio packages: tests that need them skip themselves
-      # (pytest.importorskip). There is no Ollama on the runner, so Nandi answers from the
+      # Second run (2026-12-20): 26 failures from missing packages. Added the improve extra
+      # (num2words, jiwer, soundfile, tomlkit, filelock), the web extra (trafilatura),
+      # text2num (spoken numbers in volume commands) and pipecat-ai core (tests/test_voice_turns.py
+      # and test_stt_test_set.py import it directly). No audio, model or Windows-control
+      # packages: tests that need those skip themselves (pytest.importorskip). There is no Ollama on the runner, so Nandi answers from the
       # mock backend (nandi/models/failover.py), which is what the tests exercise.
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,ops,reminders,research,control]" numpy tomlkit filelock soundfile
+          pip install -e ".[dev,ops,reminders,research,control,improve,web]" numpy text2num "pipecat-ai>=1.13"
 
       # A failing test makes pytest exit non-zero, which fails the job.
       - name: Run tests
