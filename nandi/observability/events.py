@@ -127,7 +127,9 @@ class EventSink:
                 if kind == "event":
                     ts, ekind, trace_id, span_id, parent_id, name, status, summary, details = row
                     events.append((ts, ekind, self.process_id, self.service, trace_id or None,
-                                   span_id or None, parent_id, name, status, redact(summary) if summary else summary,
+                                   span_id or None, parent_id, redact(str(name)) if name else name,
+                                   redact(str(status)) if status else status,
+                                   redact(summary) if summary else summary,
                                    _dump(redact_value(details)) if details else None))
                 elif kind == "log":
                     ts, level, levelno, logger, trace_id, span_id, message, exc, extra = row
@@ -162,10 +164,12 @@ class EventSink:
 
     def flush(self, timeout: float = 5.0) -> bool:
         """Wait until everything queued so far is written (tests, shutdown)."""
+        if self._stop.is_set() or not self._thread.is_alive():
+            return False
         done = threading.Event()
         deadline = time.monotonic() + timeout
         while not self.put(("flush", done)):
-            if time.monotonic() > deadline:
+            if self._stop.is_set() or not self._thread.is_alive() or time.monotonic() > deadline:
                 return False
             time.sleep(0.01)
         return done.wait(max(0.0, deadline - time.monotonic()))
@@ -177,8 +181,14 @@ class EventSink:
 
 
 def _dump(value) -> str:
-    text = json.dumps(value, default=str, ensure_ascii=False)
-    return text if len(text) <= _MAX_DETAIL_CHARS else text[:_MAX_DETAIL_CHARS] + "..."
+    """Serialize details to valid JSON, redacting non-primitive str() representations and
+    preserving valid JSON even when truncated."""
+    from ..redact import redact
+
+    text = redact(json.dumps(value, default=str, ensure_ascii=False))
+    if len(text) <= _MAX_DETAIL_CHARS:
+        return text
+    return json.dumps({"_truncated": True, "preview": text[:_MAX_DETAIL_CHARS]}, ensure_ascii=False)
 
 
 # -- span starts ---------------------------------------------------------------------------
@@ -230,7 +240,8 @@ class TelemetryLogHandler(logging.handlers.QueueHandler):
         self.sink = sink
         self.setLevel(level)
         self._fmt = logging.Formatter()
-        self.addFilter(lambda r: not r.name.startswith("nandi.observability.events"))
+        # Exclude all nandi.observability logs so span/event DB failures never feed back into EventSink.
+        self.addFilter(lambda r: not r.name.startswith("nandi.observability"))
 
     def prepare(self, record: logging.LogRecord):
         exc = None

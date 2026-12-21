@@ -95,8 +95,8 @@ export async function renderTrace(view: HTMLElement, id: string): Promise<void> 
       ${kids.map((s, i) => {
         const fc = s.attrs["nandi.first_chunk_ms"];
         const name = s.name === "nandi.tool" ? `Ran ${esc(s.attrs["nandi.tool"])}` : esc(STEP_NAMES[s.name] || s.name);
-        const note = s.name === "nandi.model" ? `${esc(s.attrs["nandi.model"])}${fc != null ? `, first word after ${fmtDur(fc)}` : ""}${s.attrs["nandi.tokens.out"] != null ? `, ${s.attrs["nandi.tokens.out"]} tokens out` : ""}`
-          : s.name === "nandi.memory.recall" ? `${s.attrs["nandi.memory.hits"] ?? 0} facts found` : s.error ? esc(s.error) : "";
+        const note = s.name === "nandi.model" ? `${esc(s.attrs["nandi.model"])}${fc != null ? `, first word after ${fmtDur(fc)}` : ""}${s.attrs["nandi.tokens.out"] != null ? `, ${esc(s.attrs["nandi.tokens.out"])} tokens out` : ""}`
+          : s.name === "nandi.memory.recall" ? `${esc(s.attrs["nandi.memory.hits"] ?? 0)} facts found` : s.error ? esc(s.error) : "";
         const lg = full.logs.filter(l => l.span === s.id || (!l.span && l.ts >= s.start - 0.05 && l.ts <= s.end + 0.05));
         return `<tr class="step" data-i="${i}" tabindex="0" aria-expanded="false"><td class="num" style="color:var(--haze)">+${(s.start - tr.start).toFixed(2)} s</td><td>${name}<div style="color:var(--haze);font-size:13px">${note}</div></td><td>${s.ok ? pill("done", "Done") : pill("failed", "Failed")}</td><td class="num">${fmtDur(s.dur)}</td></tr>
           <tr class="more" data-more="${i}" hidden><td colspan="4"><dl class="kv">${s.error ? `<dt>error</dt><dd style="color:#ff8b8c">${esc(s.error)}</dd>` : ""}${Object.entries(s.attrs).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(typeof v === "object" ? JSON.stringify(v) : v)}</dd>`).join("")}</dl>

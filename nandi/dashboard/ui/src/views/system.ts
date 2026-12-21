@@ -33,7 +33,7 @@ export function tickSystem(): void {
   const html = [...new Set(comps.map(c => c.group))].map(g => `<section class="sect sys-grp"><h2>${esc(g)}</h2>
     <table class="sys"><thead><tr><th>Part</th><th>State</th><th>What it says</th><th>Affects</th><th>Checked</th></tr></thead><tbody>
     ${comps.filter(c => c.group === g).map(c => `<tr data-h="${c.health}">
-      <td>${c.href ? `<a href="${c.href}">${esc(c.name)}</a>` : esc(c.name)}</td><td>${healthMark(c.health, c.word)}</td>
+      <td>${c.href ? `<a href="${esc(c.href)}">${esc(c.name)}</a>` : esc(c.name)}</td><td>${healthMark(c.health, c.word)}</td>
       <td>${esc(c.sentence)}${c.fix ? `<p class="fix-line">${c.fix}</p>` : ""}</td>
       <td class="dim">${esc(c.affects)}</td><td class="num dim">${c.checked ? fmtAgo(now - c.checked) : "–"}</td></tr>`).join("")}
     </tbody></table></section>`).join("");
@@ -56,7 +56,7 @@ export function tickIssues(): void {
       <dl class="kv"><dt>Impact</dt><dd>${esc(i.impact)}</dd>
         <dt>Recovery</dt><dd>${i.recovery ? esc(i.recovery) : "Nothing automatic is under way."}</dd>
         <dt>What to do</dt><dd>${i.fix}</dd></dl>
-      ${i.href ? `<a class="more" href="${i.href}">${i.href.startsWith("#/case/") ? "See what happened" : "See its history"}</a>` : ""}</li>`).join("")}</ol>`
+      ${i.href ? `<a class="more" href="${esc(i.href)}">${i.href.startsWith("#/case/") ? "See what happened" : "See its history"}</a>` : ""}</li>`).join("")}</ol>`
     : !store.processes.some(p => p.state === "running")
     ? `<section class="sect"><p class="all-clear">${healthMark("unknown", "Nandi is stopped")} No Nandi process is running, and every one that ran stopped cleanly. Start it with <code>python -m nandi start</code>.</p></section>`
     : `<section class="sect"><p class="all-clear">${healthMark("healthy", "No issues")} Every health check that has a recent result passes, every running process is answering, and nothing has failed just now.</p></section>`;

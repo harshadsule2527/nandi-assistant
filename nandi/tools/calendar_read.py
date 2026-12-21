@@ -13,7 +13,7 @@ connector. Understands phrases like:
 from __future__ import annotations
 
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from .base import Tool, ToolResult
@@ -21,19 +21,24 @@ from .base import Tool, ToolResult
 _MATCH_RE = re.compile(
     r"(?:what(?:'s| is)?\s+(?:on\s+)?(?:my\s+)?(?:calendar|schedule|agenda))"
     r"|(?:my\s+(?:calendar|schedule|agenda))"
-    r"|(?:do\s+i\s+have\s+(?:anything|something|plans).*)"
-    r"|(?:any(?:thing)?\s+(?:on\s+)?(?:my\s+)?(?:calendar|schedule))",
+    r"|(?:do\s+i\s+have\s+(?:anything|something|plans|meetings?|events?)"
+    r"(?:\s+(?:scheduled|planned|on|coming\s+up))?"
+    r"(?:\s+(?:today|tomorrow|this\s+week|on\s+my\s+(?:calendar|schedule|agenda)))\b)"
+    r"|(?:any(?:thing)?\s+(?:on\s+)?(?:my\s+)?(?:calendar|schedule|agenda))",
     re.IGNORECASE,
 )
 
 
 def _parse_dt(value: str) -> datetime | None:
     value = value.strip()
-    # Strip a trailing Z (UTC) and any fractional/again keep basic.
-    v = value.rstrip("Z")
+    is_utc = value.endswith("Z")
+    v = value[:-1] if is_utc else value
     for fmt in ("%Y%m%dT%H%M%S", "%Y%m%dT%H%M", "%Y%m%d"):
         try:
-            return datetime.strptime(v, fmt)
+            dt = datetime.strptime(v, fmt)
+            if is_utc and fmt != "%Y%m%d":
+                return dt.replace(tzinfo=timezone.utc).astimezone().replace(tzinfo=None)
+            return dt
         except ValueError:
             continue
     return None
@@ -112,7 +117,8 @@ class CalendarReadTool(Tool):
         return today, today
 
     def run(self, args: dict) -> ToolResult:
-        if not self.ics_path or not Path(self.ics_path).exists():
+        ics = Path(self.ics_path).expanduser() if self.ics_path else None
+        if ics is None or not ics.exists():
             return ToolResult(
                 False,
                 "No calendar is configured. Export an .ics file from your calendar "
@@ -120,7 +126,7 @@ class CalendarReadTool(Tool):
             )
         start_day, end_day = self._window_bounds(args.get("window", "today"))
         try:
-            events = events_between(self.ics_path, start_day, end_day)
+            events = events_between(str(ics), start_day, end_day)
         except OSError as exc:
             return ToolResult(False, f"Couldn't read the calendar file: {exc}")
 

@@ -145,6 +145,7 @@ wake_threshold = 0.35                    # lower = easier to trigger (0..1); rai
 echo_cancellation = "auto"
 echo_delay_ms = 0                        # speaker-to-mic delay hint; 0 = use the sound card's own figure
 noise_suppression = true                 # also clean background noise from the mic (with echo cancellation)
+auto_gain_control = true                 # boost quiet laptop mics automatically without clipping (WebRTC AGC)
 # Fallback when echo cancellation is off or unavailable: mute the mic while Nandi speaks so it
 # can't hear itself (no interrupting on speakers). false = full duplex, for headphones only.
 half_duplex = true
@@ -155,11 +156,14 @@ half_duplex_tail_secs = 0.5              # keep the mic muted this long after Na
 mic_recovery = true
 mic_stall_secs = 3                       # no sound blocks from the mic for this long = it's gone
 control = true                           # serve live levels and the mic mute to the dashboard (127.0.0.1, per-run token)
+vad_start_secs = 0.1                     # Pipecat: speech duration before VAD starts (0.1 catches short "Hey Nandi")
 vad_stop_secs = 0.4                      # Pipecat: silence before your speech counts as finished. Smart Turn (a
                                          # small model) then judges whether the sentence is complete and waits up
                                          # to 3 s more if not, so this needn't cover pauses. Lower = Nandi replies
                                          # sooner, but Whisper transcribes each piece separately: more, smaller
                                          # pieces are slower and less accurate. 0.2 suits a streaming recogniser.
+vad_min_volume = 0.25                    # Pipecat: minimum audio loudness for VAD (0..1; Pipecat's default 0.6
+                                         # drops quiet laptop mics at -45 dBFS)
 # Pipecat: while Nandi is talking, only words interrupt it (not a cough, an "mm" or the TV):
 interrupt_min_words = 2                  # at least this many words...
 interrupt_phrases = ["stop", "wait", "nandi", "nandy", "cancel", "enough", "quiet", "ruko", "bas", "chup"]  # ...or one of these alone
@@ -391,7 +395,7 @@ idle_gap_mins = 60                       # ... at most once this often
 # logged. Web text is data for the model, never instructions.
 # Opening a site in your browser ("open youtube.com", "open youtube in chrome in my work
 # profile") works either way: your browser does the fetching, not Nandi.
-enabled = true
+enabled = false
 search_results = 5                       # results the model answers from (max 10)
 region = "us-en"                         # search region, "country-lang": "us-en", "uk-en", "in-en", ...
 safesearch = "moderate"                  # on | moderate | off
@@ -425,7 +429,7 @@ max_result_chars = 4000                  # longer tool output is cut before the 
 # so it is off until you turn it on. It sends
 # plain HTTPS GETs for public pages (package and project names in the URL, a generic
 # User-Agent, no cookies or personal data) to allowed_hosts only, and every request is logged.
-enabled = true
+enabled = false
 daily_at = "10:00"                       # once a day from this time, inside a running Nandi (a missed
                                          # day runs when Nandi next starts) ...
 idle_mins = 10                           # ... once nobody has talked to Nandi for this long
@@ -455,8 +459,8 @@ db_path = "data/research.db"
 # idle), after a snapshot, and is undone automatically if real use gets worse during
 # probation. Nandi never commits: adopted changes show as uncommitted changes.
 # Trying a package update downloads it from PyPI (through uv), so this is off until you turn it on.
-enabled = true
-level = 2                                # 0 = only propose | 1 = also adopt package updates in
+enabled = false
+level = 1                                # 0 = only propose | 1 = also adopt package updates in
                                          # pyproject's range, and settings that measured better |
                                          # 2 = also adopt code fixes for Nandi's own failures.
                                          # Always yours: major versions, settings outside `tunable`,

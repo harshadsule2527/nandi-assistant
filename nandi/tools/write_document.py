@@ -26,20 +26,53 @@ from .base import Tool, ToolResult, function_spec
 from .permissions import Permissions
 
 # Types that Windows runs on double-click. Code like .py/.js/.ps1 is fine to
-# write: Nandi always opens what it writes in an editor.
+# write: Nandi always opens what it writes in a safe editor (never an interpreter/shell).
 WRITE_BLOCKED = {".exe", ".com", ".scr", ".pif", ".msi", ".msp", ".lnk", ".url", ".reg", ".hta",
                  ".cpl", ".bat", ".cmd", ".vbs", ".vbe", ".wsf", ".wsh", ".jse", ".jar", ".dll", ".sys",
-                 ".appref-ms", ".application", ".gadget", ".inf"}
+                 ".appref-ms", ".application", ".gadget", ".inf", ".msc", ".chm", ".msix", ".appx",
+                 ".iso", ".vhd", ".vhdx", ".sct", ".library-ms", ".search-ms", ".diagcab"}
+
+# Apps that execute scripts or commands rather than editing documents.
+_BLOCKED_OPENERS = frozenset({
+    "python", "pythonw", "py", "cmd", "command prompt", "powershell", "pwsh",
+    "windows powershell", "wscript", "cscript", "mshta", "node", "deno", "bun",
+    "bash", "sh", "wsl", "git bash", "perl", "ruby", "php", "java", "javaw",
+    "regedit", "rundll32", "msiexec", "terminal", "windows terminal", "wt",
+    "explorer", "file explorer", "conhost",
+})
+_RESERVED_DEVICES = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{i}" for i in range(1, 10)}
+    | {f"lpt{i}" for i in range(1, 10)}
+)
 
 _BAD_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 _FENCE = re.compile(r"^\s*```[\w+-]*\s*\n(?P<body>.*?)\n\s*```\s*$", re.DOTALL)
 
 
+def _is_blocked_opener(name_or_path: str | None) -> bool:
+    if not name_or_path:
+        return False
+    low = str(name_or_path).strip().lower()
+    if low in _BLOCKED_OPENERS:
+        return True
+    p = Path(low)
+    if p.stem in _BLOCKED_OPENERS or p.name in _BLOCKED_OPENERS:
+        return True
+    if p.suffix in {".bat", ".cmd", ".ps1", ".vbs", ".js", ".py", ".pyw", ".msc"}:
+        return True
+    return False
+
+
 def _safe_filename(raw: str) -> str:
     name = Path(str(raw).replace("\\", "/")).name  # drop any folders the model added
     name = _BAD_CHARS.sub("_", name).strip(" .") or "note"
-    if not Path(name).suffix:
-        name += ".txt"
+    p = Path(name)
+    stem = p.stem
+    suffix = p.suffix or ".txt"
+    if stem.lower() in _RESERVED_DEVICES:
+        stem = f"{stem}_file"
+    name = f"{stem}{suffix}"
     return name[:120]
 
 
@@ -107,31 +140,46 @@ class WriteDocumentTool(Tool):
                 "open_with": str(open_with).strip() if open_with else None}
 
     def validate(self, args: dict) -> ToolResult | None:
-        if Path(args["filename"]).suffix.lower() in WRITE_BLOCKED:
-            return ToolResult(False, f"I won't write program or script files like {args['filename']}.")
+        filename = _safe_filename(args.get("filename") or "note.txt")
+        if Path(filename).suffix.lower() in WRITE_BLOCKED:
+            return ToolResult(False, f"I won't write program or script files like {filename}.")
+        open_with = args.get("open_with")
+        if _is_blocked_opener(open_with):
+            return ToolResult(False, f"I only open documents in a text editor, not {open_with}.")
+        if open_with and self.index is not None and "notepad" not in open_with.lower():
+            entry = self.index.find(open_with)
+            if entry is not None:
+                target = self.index.launch_target_for_file(entry)
+                if _is_blocked_opener(entry.name) or _is_blocked_opener(target):
+                    return ToolResult(False, f"I only open documents in a text editor, not {entry.name}.")
         return None
 
     def describe(self, args: dict) -> str:
-        return f"write {args['filename']}"
+        return f"write {_safe_filename(args.get('filename') or 'note.txt')}"
 
     def _app_target(self, open_with: str | None) -> tuple[str | None, str]:
         """(target that accepts a file, app display name)."""
         if not open_with or "notepad" in open_with.lower() or self.index is None:
             return None, "Notepad"
+        if _is_blocked_opener(open_with):
+            return None, "Notepad"
         entry = self.index.find(open_with)
-        if entry is None or self.index.is_denied(entry.name):
+        if entry is None or self.index.is_denied(entry.name) or _is_blocked_opener(entry.name):
             return None, "Notepad"
         target = self.index.launch_target_for_file(entry)
-        return (target, entry.name) if target else (None, "Notepad")
+        if not target or _is_blocked_opener(target):
+            return None, "Notepad"
+        return target, entry.name
 
     def run(self, args: dict) -> ToolResult:
         invalid = self.validate(args)
         if invalid is not None:
             return invalid
+        filename = _safe_filename(args.get("filename") or "note.txt")
         folder = self.permissions.documents_dir()
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            path = _unique(folder / args["filename"])
+            path = _unique(folder / filename)
             path.write_text(args["content"], encoding="utf-8")
         except OSError as exc:
             return ToolResult(False, f"I couldn't save the file: {exc}")

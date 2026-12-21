@@ -151,7 +151,13 @@ class SnapshotManager:
                 for db in self.db_paths:
                     if db.exists():
                         dst = work / "data" / db.name
-                        _backup_sqlite(db, dst)
+                        try:
+                            _backup_sqlite(db, dst)
+                        except sqlite3.DatabaseError:
+                            # If the live DB is corrupt (e.g. during pre-restore), preserve its raw bytes
+                            # rather than aborting disaster recovery.
+                            log.warning("SQLite online backup failed for %s; copying raw file instead", db)
+                            shutil.copy2(db, dst)
                         databases[self._rel(db)] = dst.stat().st_size
                 healthy = health_status in ("ok", "warn")
                 manifest = {
@@ -254,7 +260,7 @@ class SnapshotManager:
                     if target is None:
                         log.warning("snapshot %s has %s, which Nandi no longer uses; skipped", sid, rel)
                         continue
-                    _backup_sqlite(snap.path / "data" / Path(rel).name, target)
+                    _restore_sqlite(snap.path / "data" / Path(rel).name, target)
                     restored.append(rel)
             log.warning("restored snapshot %s", sid, extra={"snapshot": sid, "restored": restored,
                                                              "undo_with": before.id})
@@ -327,15 +333,42 @@ def _backup_sqlite(src: Path, dst: Path) -> None:
         source.close()
 
 
+def _restore_sqlite(src: Path, dst: Path) -> None:
+    """Restore ``src`` into ``dst``. Uses SQLite online backup for live healthy DBs; falls back
+    to atomic file replacement (cleaning stale -wal/-shm sidecars) when ``dst`` is corrupt."""
+    try:
+        _backup_sqlite(src, dst)
+    except sqlite3.DatabaseError:
+        log.warning("destination DB %s is corrupt; replacing atomically from snapshot", dst)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dst.with_name(dst.name + ".restoring")
+        try:
+            _backup_sqlite(src, tmp)
+            for suffix in ("-wal", "-shm"):
+                sidecar = Path(str(dst) + suffix)
+                try:
+                    if sidecar.exists():
+                        sidecar.unlink()
+                except OSError:
+                    pass
+            os.replace(tmp, dst)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+
+
 def _git_state(root: Path) -> dict | None:
     """Commit and dirty flag of the code Nandi runs, or None outside git."""
     try:
         commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True,
-                                text=True, timeout=10)
+                                text=True, encoding="utf-8", errors="replace", timeout=10)
         if commit.returncode != 0:
             return None
         status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=root,
-                                capture_output=True, text=True, timeout=10)
+                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
         return {"commit": commit.stdout.strip(), "dirty": bool(status.stdout.strip())}
     except (OSError, subprocess.SubprocessError):
         return None

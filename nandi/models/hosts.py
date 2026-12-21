@@ -11,10 +11,12 @@ something is actually listening there, and otherwise leaves the URL alone.
 from __future__ import annotations
 
 import socket
+import threading
+import time
 from urllib.parse import urlsplit, urlunsplit
 
 
-def prefer_ipv4_loopback(url: str, probe_timeout: float = 0.5) -> str:
+def prefer_ipv4_loopback(url: str, probe_timeout: float = 0.15) -> str:
     """``http://localhost:PORT`` -> ``http://127.0.0.1:PORT`` if that port is open on IPv4.
 
     Returns ``url`` unchanged for any other host, for https (the certificate
@@ -24,7 +26,10 @@ def prefer_ipv4_loopback(url: str, probe_timeout: float = 0.5) -> str:
     parts = urlsplit(url)
     if parts.scheme != "http" or (parts.hostname or "").lower() != "localhost":
         return url
-    port = parts.port or 80
+    try:
+        port = parts.port or 80
+    except ValueError:
+        return url
     try:
         socket.create_connection(("127.0.0.1", port), timeout=probe_timeout).close()
     except OSError:
@@ -36,22 +41,32 @@ def prefer_ipv4_loopback(url: str, probe_timeout: float = 0.5) -> str:
 class LocalEndpoint:
     """A base URL that settles on the fast loopback form once the service is up.
 
-    The probe is retried on each use until it succeeds, so starting Nandi before
-    Ollama still ends up on the fast address.
+    The probe is retried with a short cooldown until it succeeds, so starting Nandi
+    before Ollama still ends up on the fast address without stalling every access
+    while Ollama is down.
     """
 
-    def __init__(self, url: str):
+    def __init__(self, url: str, retry_secs: float = 0.0):
         self.configured = url.rstrip("/")
         self._resolved: str | None = None
+        self._retry_secs = float(retry_secs)
+        self._last_probe = 0.0
+        self._lock = threading.Lock()
 
     @property
     def url(self) -> str:
-        if self._resolved is not None:
-            return self._resolved
-        fast = prefer_ipv4_loopback(self.configured)
-        if fast != self.configured or urlsplit(self.configured).hostname != "localhost":
-            self._resolved = fast  # settled: either swapped, or there was nothing to swap
-        return fast
+        with self._lock:
+            if self._resolved is not None:
+                return self._resolved
+            if self._retry_secs > 0:
+                now = time.monotonic()
+                if self._last_probe and now - self._last_probe < self._retry_secs:
+                    return self.configured
+                self._last_probe = now
+            fast = prefer_ipv4_loopback(self.configured)
+            if fast != self.configured or (urlsplit(self.configured).hostname or "").lower() != "localhost":
+                self._resolved = fast  # settled: either swapped, or there was nothing to swap
+            return fast
 
     def __str__(self) -> str:
         return self.url

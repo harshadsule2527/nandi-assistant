@@ -59,7 +59,14 @@ def build_voice(config, orchestrator, mode: str = "auto") -> VoiceLoop:
         return VoiceLoop(ConsoleWakeWord(), ConsoleListener(), ConsoleTTS(),
                          orchestrator, session, wake_label="press Enter")
 
-    wake, listener, tts = _real_engines(config)
+    try:
+        wake, listener, tts = _real_engines(config)
+    except ImportError as exc:
+        if mode == "real":
+            raise
+        log.warning("Voice dependencies missing (%s); falling back to console voice.", exc)
+        return VoiceLoop(ConsoleWakeWord(), ConsoleListener(), ConsoleTTS(),
+                         orchestrator, session, wake_label="press Enter")
 
     if mode == "real":
         return VoiceLoop(wake, listener, tts, orchestrator, session, wake_label=wake_label)

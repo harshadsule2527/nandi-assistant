@@ -137,9 +137,14 @@ class Store {
     es.addEventListener("pulse", e => {
       const p = JSON.parse((e as MessageEvent).data) as { now: number; store: string; processes: Proc[] };
       this.skew = p.now - Date.now() / 1000;
-      this.processes = p.processes || [];
-      if (p.store) this.storeState = p.store;
-      this.changed();
+      const nextProcs = p.processes || [];
+      const nextStore = p.store || this.storeState;
+      const procSig = (ps: Proc[]) => ps.map(x => `${x.id}:${x.state}:${x.dropped}:${x.owner ? 1 : 0}`).join("|");
+      const diff = nextStore !== this.storeState || procSig(nextProcs) !== procSig(this.processes);
+      this.processes = nextProcs;
+      this.storeState = nextStore;
+      this.lastUpdate = this.now();
+      if (diff) this.changed();
     });
     es.addEventListener("error", () => {
       // EventSource retries by itself (sending Last-Event-ID). After repeated failures the
@@ -163,13 +168,19 @@ class Store {
   /** Without a stream: reload the window every 15 s, and say the view isn't live. */
   private startPolling(): void {
     this.setLink("polling");
+    if (this.poll !== undefined) return;
     this.poll = window.setInterval(() => {
       this.load(this.minutes).catch(err => this.failed(err));
     }, 15000);
   }
 
   failed(err: unknown): void {
-    this.setLink(err instanceof SignedOut ? "signed-out" : "polling");
+    if (err instanceof SignedOut) {
+      this.closeStream();
+      this.setLink("signed-out");
+      return;
+    }
+    this.startPolling();
   }
 
   private setLink(l: Link): void {
@@ -203,6 +214,12 @@ class Store {
     const lo = this.now() - this.minutes * 60;
     this.lo = lo;
     for (const [k, s] of this.spans) if (s.start + (s.dur || 0) / 1000 < lo) this.spans.delete(k);
+    // Drop orphaned running spans older than 1 hour (or from stopped processes).
+    const runLo = this.now() - 3600;
+    const alive = new Set(this.processes.filter(p => p.state === "running").map(p => p.id));
+    for (const [k, s] of this.running) {
+      if (s.start < runLo || (s.process != null && !alive.has(s.process))) this.running.delete(k);
+    }
     const hLo = lo - 2 * this.intervalSecs - 30;
     if (this.health.length && this.health[0].ts < hLo) this.health = this.health.filter(h => h.ts >= hLo);
     if (this.events.length && this.events[0].ts < lo) this.events = this.events.filter(e => e.ts >= lo);

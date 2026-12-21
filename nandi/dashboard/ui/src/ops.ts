@@ -30,13 +30,13 @@ export function turnSteps(trace: string, t: number): Step[] {
     const running = s.end > t;
     const st: OpStatus = running ? "running" : s.ok && s.attrs["nandi.tool.ok"] !== false ? "done" : "failed";
     const dur = running ? (t - s.start) * 1000 : s.dur;
-    if (s.name === "nandi.memory.recall") out.push({ at: s.start, text: `Recalled ${s.attrs["nandi.memory.hits"] ?? 0} fact${s.attrs["nandi.memory.hits"] === 1 ? "" : "s"} from memory`, status: st, dur });
+    if (s.name === "nandi.memory.recall") out.push({ at: s.start, text: `Recalled ${esc(s.attrs["nandi.memory.hits"] ?? 0)} fact${s.attrs["nandi.memory.hits"] === 1 ? "" : "s"} from memory`, status: st, dur });
     else if (s.name === "nandi.model") {
       const fc = s.attrs["nandi.first_chunk_ms"];
       const toks = s.attrs["nandi.tokens.out"];
       out.push({ at: s.start, status: st, dur, text: running ? `Asking ${esc(s.attrs["nandi.model"])}` + (fc == null ? ", waiting for its first word" : ", writing")
         : st === "failed" ? `${esc(s.attrs["nandi.model"])} failed: ${esc(s.error || "no answer")}`
-        : `${esc(s.attrs["nandi.model"])} answered${fc != null ? `, first word after ${fmtDur(fc)}` : ""}${toks != null ? `, ${toks} tokens` : ""}` });
+        : `${esc(s.attrs["nandi.model"])} answered${fc != null ? `, first word after ${fmtDur(fc)}` : ""}${toks != null ? `, ${esc(toks)} tokens` : ""}` });
     } else if (s.name === "nandi.tool") {
       out.push({ at: s.start, status: st, dur, text: running ? `Using <b>${esc(s.attrs["nandi.tool"])}</b>` : st === "failed" ? `<b>${esc(s.attrs["nandi.tool"])}</b> failed${s.error ? `: ${esc(s.error)}` : ""}` : `Used <b>${esc(s.attrs["nandi.tool"])}</b>` });
     }
@@ -60,7 +60,7 @@ export function operationsAt(t: number): Op[] {
   }
   const bgNames: Record<string, (s: any, done: boolean) => string> = {
     "nandi.health": (s, done) => !done ? "Running the health checks" : s.attrs["nandi.health.not_ok"] ? `Health checks: ${esc(String(s.attrs["nandi.health.not_ok"]).split(",").map(checkName).join(", "))} not passing` : "Health checks: all passing",
-    "nandi.research": (s, done) => done ? `Research: ${s.attrs["nandi.research.packages"] ?? 0} packages and ${s.attrs["nandi.research.feeds"] ?? 0} feeds checked, ${s.attrs["nandi.research.found"] ?? 0} findings` : "Research: checking packages and feeds",
+    "nandi.research": (s, done) => done ? `Research: ${esc(s.attrs["nandi.research.packages"] ?? 0)} packages and ${esc(s.attrs["nandi.research.feeds"] ?? 0)} feeds checked, ${esc(s.attrs["nandi.research.found"] ?? 0)} findings` : "Research: checking packages and feeds",
     "nandi.diagnosis": s => `Diagnosis written: ${esc(s.attrs["nandi.trigger"] || "")}`,
     "nandi.improve.cycle": () => "Self-improvement looked for mistakes",
     "nandi.snapshot.create": () => "Saved a known-good snapshot of config and data",

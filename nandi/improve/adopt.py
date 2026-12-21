@@ -32,8 +32,9 @@ from typing import Callable
 
 from ..logging_setup import get_logger
 from ..tools.coding_agent import Runner, _subprocess_runner
+from .policy import protected_path_reason
 from .store import Adoption, Candidate, ImproveStore, Trial
-from .trial import parse_freeze, sha256
+from .trial import _patch_paths, parse_freeze, sha256
 
 log = get_logger("nandi.improve.adopt")
 
@@ -79,6 +80,17 @@ def register_runtime(config) -> None:
         _runtime_lock = lock
     except Timeout:
         log.warning("could not register this Nandi process")
+
+
+def release_runtime() -> None:
+    """Release this process's runtime lock (e.g. before re-execing after a switchover)."""
+    global _runtime_lock
+    if _runtime_lock is not None:
+        try:
+            _runtime_lock.release()
+        except Exception:  # noqa: BLE001
+            pass
+        _runtime_lock = None
 
 
 def other_runtimes(config) -> list[int]:
@@ -196,7 +208,7 @@ class Switcher:
             raise RuntimeError(f"uv pip freeze failed: {out.strip()[-300:]}")
         return parse_freeze(out)
 
-    def _changed_since_trial(self, t: Trial) -> str | None:
+    def _changed_since_trial(self, t: Trial, patch_path: Path | None = None) -> str | None:
         for rel, digest in (t.pre.get("files") or {}).items():
             if sha256(self._path(rel)) != digest:
                 return f"{rel} changed"
@@ -206,8 +218,10 @@ class Switcher:
                 if installed.get(name) != version:
                     return f"{name} is now {installed.get(name) or 'not installed'}"
         if t.changes.get("patch"):
-            rc, out = self._run(["git", "apply", "--check", "--whitespace=nowarn",
-                                 t.changes["patch"]])
+            staged_patch = patch_path if (patch_path is not None and patch_path.exists()) else Path(t.changes["patch"])
+            if not staged_patch.exists():
+                return "the staged code patch is missing"
+            rc, out = self._run(["git", "apply", "--check", "--whitespace=nowarn", staged_patch])
             if rc != 0:
                 return f"the code change no longer applies: {out.strip()[-200:]}"
         return None
@@ -230,18 +244,52 @@ class Switcher:
         tmp.write_bytes(data)
         os.replace(tmp, target)
 
-    def _set_local(self, key: str, value) -> None:
+    def _set_local(self, key: str, value) -> dict:
+        """Set ``key`` in ``config/nandi.local.toml`` and return metadata for surgical undo."""
         import tomlkit
 
         path = self._path(LOCAL_CONFIG)
         doc = tomlkit.parse(path.read_text(encoding="utf-8")) if path.exists() else tomlkit.document()
         node = doc
         parts = key.split(".")
+        had_key = True
+        old_value = None
+        probe = doc
+        for part in parts:
+            if isinstance(probe, dict) and part in probe:
+                probe = probe[part]
+            else:
+                had_key = False
+                break
+        if had_key:
+            old_value = probe.unwrap() if hasattr(probe, "unwrap") else probe
         for part in parts[:-1]:
             if part not in node:
                 node[part] = tomlkit.table()
             node = node[part]
         node[parts[-1]] = value
+        self._replace(path, tomlkit.dumps(doc).encode("utf-8"))
+        return {"key": key, "had_key": had_key, "old_value": old_value,
+                "after_sha": sha256(path)}
+
+    def _revert_local_key(self, meta: dict) -> None:
+        """Surgically revert one adopted setting key without clobbering later user edits."""
+        import tomlkit
+
+        path = self._path(LOCAL_CONFIG)
+        if not path.exists():
+            return
+        doc = tomlkit.parse(path.read_text(encoding="utf-8"))
+        parts = meta["key"].split(".")
+        node = doc
+        for part in parts[:-1]:
+            if not isinstance(node, dict) or part not in node:
+                return
+            node = node[part]
+        if meta.get("had_key"):
+            node[parts[-1]] = meta.get("old_value")
+        elif parts[-1] in node:
+            del node[parts[-1]]
         self._replace(path, tomlkit.dumps(doc).encode("utf-8"))
 
     def _packages(self, python: str, install: dict[str, str], uninstall: list[str]) -> None:
@@ -257,13 +305,33 @@ class Switcher:
 
     def apply(self, a: Adoption, result: SwitchResult) -> None:
         c, t = self.store.candidate(a.candidate_id), self.store.trial(a.trial_id)
-        why = self._changed_since_trial(t)
+        folder = Path(a.backup_dir)
+        patch_file = folder / "change.patch"
+        try:
+            why = self._changed_since_trial(t, patch_path=patch_file if patch_file.exists() else None)
+        except Exception as exc:  # noqa: BLE001 - transient check failure must not abort other items
+            log.exception("pre-adoption check failed for %s", c.key)
+            result.failed.append(f"{c.title}: pre-check failed ({exc})")
+            return
         if why:
             self.store.update_adoption(int(a.id), status="stale", reason=why, done_ts=self.clock())
             self.store.update_candidate(int(c.id), status="stale", note=why, next_try=self.clock())
             result.stale.append(f"{c.title} ({why})")
             return
-        folder = Path(a.backup_dir)
+        # Defense in depth: re-verify code patches cannot touch protected security/policy files.
+        if t.changes.get("patch"):
+            raw_patch = (patch_file if patch_file.exists() else Path(t.changes["patch"])).read_text(
+                encoding="utf-8", errors="replace")
+            touched, deleted = _patch_paths(raw_patch)
+            for rel in touched:
+                bad = protected_path_reason(rel, deleted=rel in deleted)
+                if bad is not None:
+                    msg = f"refused by policy: {bad}"
+                    self.store.update_adoption(int(a.id), status="failed", reason=msg, done_ts=self.clock())
+                    self.store.update_candidate(int(c.id), status="rejected", note=msg)
+                    result.failed.append(f"{c.title}: {msg}")
+                    self._audit(c, "adopt", False, msg)
+                    return
         applied: dict = {"python": t.pre.get("python")}
         try:
             self._snapshot(f"pre-adopt #{c.id}")
@@ -272,11 +340,12 @@ class Switcher:
                 self._replace(self._path(rel), (folder / "new" / rel).read_bytes())
             if t.changes.get("setting"):
                 self._backup(folder, LOCAL_CONFIG, applied)
-                self._set_local(t.changes["setting"]["key"], t.changes["setting"]["value"])
+                applied["setting"] = self._set_local(
+                    t.changes["setting"]["key"], t.changes["setting"]["value"])
             if t.changes.get("patch"):
                 for rel in t.changes.get("files_touched", []):
                     self._backup(folder, rel, applied)
-                rc, out = self._run(["git", "apply", "--whitespace=nowarn", folder / "change.patch"])
+                rc, out = self._run(["git", "apply", "--whitespace=nowarn", patch_file])
                 if rc != 0:
                     raise RuntimeError(f"git apply failed: {out.strip()[-300:]}")
                 result.touched_code += list(t.changes.get("files_touched", []))
@@ -314,14 +383,21 @@ class Switcher:
                 self._packages(applied["python"], pk.get("restore", {}), pk.get("remove", []))
             except Exception as exc:  # noqa: BLE001
                 errors.append(str(exc))
+        setting_meta = applied.get("setting")
         for rel, existed in (applied.get("files") or {}).items():
             target = self._path(rel)
             try:
-                if existed:
+                # If nandi.local.toml was edited after adoption, surgically revert only our key
+                # so subsequent user edits or other adopted settings are not clobbered.
+                if (rel == LOCAL_CONFIG and isinstance(setting_meta, dict)
+                        and setting_meta.get("after_sha")
+                        and sha256(target) != setting_meta["after_sha"]):
+                    self._revert_local_key(setting_meta)
+                elif existed:
                     self._replace(target, (folder / "before" / rel).read_bytes())
                 elif target.exists():
                     target.unlink()
-            except OSError as exc:
+            except Exception as exc:  # noqa: BLE001
                 errors.append(f"{rel}: {exc}")
         return "; ".join(errors) or None
 
@@ -367,7 +443,9 @@ class Switcher:
                 result.waiting = (f"waiting for Nandi to stop (process {', '.join(map(str, others))} "
                                   "is running); it happens at the next restart")
                 return result
-            for a in sorted((x for x in todo if x.status == "rollback_pending"), key=lambda x: x.id):
+            # Roll back in reverse (LIFO) order so newer adoptions undo before older ones.
+            for a in sorted((x for x in todo if x.status == "rollback_pending"),
+                            key=lambda x: x.id, reverse=True):
                 self.rollback(a, result)
             for a in sorted((x for x in todo if x.status == "staged"), key=lambda x: x.id):
                 self.apply(a, result)
@@ -444,13 +522,14 @@ def switchover(config, *, notify=None, wait_secs: float = 60, runner: Runner | N
             store.close()
 
 
-def has_pending(config) -> bool:
+def has_pending(config, *, include_staged: bool = True) -> bool:
     path = config.resolve_path(config.get("improve", "db_path", default="data/improve.db"))
     if not path.exists():
         return False
     store = ImproveStore(path)
     try:
-        return bool(pending(store))
+        statuses = ("rollback_pending", "staged") if include_staged else ("rollback_pending",)
+        return bool(store.adoptions(statuses))
     finally:
         store.close()
 
@@ -459,7 +538,9 @@ def startup_switchover(config, argv: list[str], notify=None) -> int | None:
     """At the start of a Nandi runtime that isn't supervised: make any waiting switch.
     Returns an exit code when the command was re-run (a change touched code this process
     had already loaded), else None to carry on."""
-    if not config.get("improve", "enabled", default=False) or not has_pending(config):
+    enabled = bool(config.get("improve", "enabled", default=False))
+    # Even when [improve] is turned off, pending probation rollbacks still execute.
+    if not has_pending(config, include_staged=enabled):
         return None
     result = switchover(config, notify=notify, wait_secs=0)
     loaded = {Path(m.__file__).resolve() for m in list(sys.modules.values())
@@ -469,6 +550,7 @@ def startup_switchover(config, argv: list[str], notify=None) -> int | None:
         import subprocess
 
         log.warning("a change touched code already loaded; starting Nandi again")
+        release_runtime()
         return subprocess.call([sys.executable, "-m", "nandi", *argv])
     return None
 

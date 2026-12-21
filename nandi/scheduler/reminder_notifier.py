@@ -21,8 +21,9 @@ log = get_logger("nandi.scheduler.reminder")
 
 class ReminderNotifier:
     def __init__(self, store, poll_seconds: int = 15, tts=None,
-                 sink: Callable[[str, str], None] | None = None):
+                 sink: Callable[[str, str], None] | None = None, *, owns_store: bool = False):
         self.store = store
+        self._owns_store = owns_store
         self.poll = max(1, int(poll_seconds))
         self.tts = tts
         self.sink = sink or (lambda title, text: deliver(title, text, tts=self.tts))
@@ -91,6 +92,11 @@ class ReminderNotifier:
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=2)
+        if self._owns_store and hasattr(self.store, "close"):
+            try:
+                self.store.close()
+            except Exception:  # noqa: BLE001
+                log.debug("closing reminder store failed", exc_info=True)
 
     def run_forever(self) -> None:
         """Foreground run for a standalone notifier process."""

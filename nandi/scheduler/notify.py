@@ -79,6 +79,11 @@ def deliver(title: str, text: str, tts=None, spoken: str | None = None) -> None:
     ``spoken`` is what to say aloud when it should differ from the written
     text (a job summary with branch names and paths reads badly as speech).
     """
+    from ..redact import redact
+
+    title = redact(title)
+    text = redact(text)
+    spoken = redact(spoken) if spoken is not None else None
     _console(f"\n\U0001f514  {title}: {text}\n")
     _beep()
     _toast(title, text)

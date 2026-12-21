@@ -140,6 +140,7 @@ class UsageStore:
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=10)
         with self._conn:
             self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA busy_timeout=5000")
             self._conn.execute("PRAGMA synchronous=NORMAL")  # one tiny write every few seconds
             self._conn.executescript(self._SCHEMA)
 
@@ -199,6 +200,7 @@ class UsageTracker:
         self.idle = idle
         self._playing = playing
         self.clock = clock
+        self._use_monotonic = clock is time.time
         self._last: float | None = None
         self._ignore = {x.lower() for x in settings.ignore}
 
@@ -211,11 +213,11 @@ class UsageTracker:
 
     def sample(self) -> Foreground | None:
         """One look: the app it counted time for, or None."""
-        now = self.clock()
-        last, self._last = self._last, now
+        tick = time.monotonic() if self._use_monotonic else self.clock()
+        last, self._last = self._last, tick
         if last is None:
             return None
-        elapsed = now - last
+        elapsed = tick - last
         if elapsed <= 0 or elapsed > self.settings.interval_secs * 3:
             return None  # asleep, or the job just moved here from another Nandi: don't guess
         app = self.front()
@@ -223,7 +225,8 @@ class UsageTracker:
             return None
         if self.idle() >= self.settings.idle_mins * 60 and not self._media_playing():
             return None
-        self.store.add(dt.datetime.fromtimestamp(now), app.name, app.exe, elapsed)
+        wall = time.time() if self._use_monotonic else tick
+        self.store.add(dt.datetime.fromtimestamp(wall), app.name, app.exe, elapsed)
         return app
 
     def pause(self) -> None:

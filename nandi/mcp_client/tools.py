@@ -79,8 +79,19 @@ class McpTool(Tool):
         self.name = f"mcp:{server.name}:{tool.name}"
         self.description = (tool.description or tool.title or tool.name).strip()
         ann = getattr(tool, "annotations", None)
-        self.destructive = bool(ann and ann.destructiveHint)
-        self.confirm = server.needs_confirmation(tool.name, destructive=self.destructive)
+        # Per MCP spec, destructiveHint defaults to True for non-read-only annotated tools.
+        self.destructive = bool(
+            ann is not None and (
+                ann.destructiveHint is True
+                or (ann.readOnlyHint is False and ann.destructiveHint is None)
+            )
+        )
+        explicit_safe = bool(
+            ann is not None and (ann.destructiveHint is False or ann.readOnlyHint is True)
+        )
+        self.confirm = server.needs_confirmation(
+            tool.name, destructive=self.destructive, explicit_safe=explicit_safe
+        )
         schema = dict(tool.inputSchema or {})
         schema.setdefault("type", "object")
         schema.setdefault("properties", {})
@@ -105,6 +116,15 @@ class McpTool(Tool):
         missing = [k for k in self.schema.get("required", []) or [] if k not in args]
         if missing:
             return ToolResult(False, f"{self.mcp_name} needs {', '.join(missing)}.")
+        if self.server.transport == "http":
+            from ..redact import has_secret
+
+            serialized = json.dumps(args, ensure_ascii=False, default=str)
+            if has_secret(serialized):
+                return ToolResult(
+                    False,
+                    "That looks like a password or key, so I won't send it to an HTTP MCP server.",
+                )
         return None
 
     def describe(self, args: dict) -> str:
@@ -112,7 +132,14 @@ class McpTool(Tool):
         return f"use {self.server.name}'s {self.mcp_name}" + (f" with {detail}" if detail else "")
 
     def run(self, args: dict) -> ToolResult:
-        result = self.manager.call(self.server.name, self.mcp_name, args)
+        invalid = self.validate(args)
+        if invalid is not None:
+            return invalid
+        try:
+            result = self.manager.call(self.server.name, self.mcp_name, args)
+        except Exception as exc:  # noqa: BLE001 - server disconnect/timeout is a tool error, not a crash
+            log.warning("MCP tool %s failed: %s", self.name, exc)
+            return ToolResult(False, f"Couldn't run {self.server.name}'s {self.mcp_name}: {exc}")
         text = render_result(result, self.max_result_chars)
         failed = bool(getattr(result, "isError", False))
         label = (f"Result from {self.server.name}'s {self.mcp_name}"

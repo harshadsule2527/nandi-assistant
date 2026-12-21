@@ -160,6 +160,15 @@ def wsl_command(config, run: str, train_manifest: Path, val_manifest: Path, out:
     return ["wsl.exe", "-d", str(setting(config, "wsl_distro")), "--exec", "bash", "-c", script]
 
 
+def _pkill_pattern(cmd: list[str]) -> str:
+    """Narrow pkill target to this run's work directory when available."""
+    import re
+
+    script = cmd[6] if len(cmd) > 6 else ""
+    m = re.search(r"--work\s+\S+/([A-Za-z0-9._-]+)", script)
+    return f"train_adapter.py.*{m.group(1)}" if m else "train_adapter.py"
+
+
 def run_wsl(cmd: list[str], log_path: Path, on_event: Callable[[dict], None],
             popen=subprocess.Popen) -> int:
     """Run the training, writing everything it prints to ``log_path`` and handing each event
@@ -178,10 +187,23 @@ def run_wsl(cmd: list[str], log_path: Path, on_event: Callable[[dict], None],
                         log.warning("bad event line from training", extra={"line": line[:200]})
             return proc.wait()
         except KeyboardInterrupt:
-            proc.terminate()
-            subprocess.run([*cmd[:3], "--exec", "pkill", "-f", "train_adapter.py"],
-                           capture_output=True, timeout=30)
+            if hasattr(proc, "terminate"):
+                proc.terminate()
+            if len(cmd) >= 3:
+                subprocess.run([*cmd[:3], "--exec", "pkill", "-f", _pkill_pattern(cmd)],
+                               capture_output=True, timeout=30)
             raise
+        except Exception:
+            if hasattr(proc, "terminate"):
+                proc.terminate()
+            raise
+        finally:
+            if hasattr(proc, "poll") and proc.poll() is None:
+                try:
+                    proc.wait(timeout=5)
+                except Exception:  # noqa: BLE001
+                    if hasattr(proc, "kill"):
+                        proc.kill()
 
 
 def describe(event: dict) -> str | None:
@@ -267,6 +289,11 @@ def train(config, *, dry_run: bool = False, source: str | None = None, epochs: i
     if source and not dry_run:
         out("--from is only for a dry run: a real tuning uses your training set ([stt] train_dir).")
         return 2
+    engine = str(config.get("voice", "stt", "engine", default="sherpa-offline")).lower()
+    if not dry_run and engine != "sherpa-offline":
+        out(f"Can't tune [voice.stt] engine = {engine!r}: `nandi stt train` tunes Parakeet "
+            "(sherpa-offline). Switch [voice.stt] engine to \"sherpa-offline\" or use --dry-run.")
+        return 1
     root = config.resolve_path(source) if source else train_dir(config)
     items = takes(root)
     minutes = sum(t.speech_secs for t in items) / 60

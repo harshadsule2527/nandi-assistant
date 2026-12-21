@@ -23,6 +23,7 @@ class PiperTTS(TextToSpeech):
         self.voice_path = voice_path
         self.sample_rate = sample_rate
         self._voice = None
+        self._lock = threading.Lock()
 
     def available(self) -> bool:
         if not self.voice_path or not Path(self.voice_path).exists():
@@ -54,21 +55,28 @@ class PiperTTS(TextToSpeech):
     def speak(self, text: str, stop: threading.Event | None = None) -> None:
         import sounddevice as sd
 
-        self._ensure()
         text = text.strip()
         if not text:
             return
-        # Sample rate comes from the voice config (AudioChunk carries no rate).
-        sr = getattr(getattr(self._voice, "config", None), "sample_rate", self.sample_rate)
+        with self._lock:
+            self._ensure()
+            # Sample rate comes from the voice config (AudioChunk carries no rate).
+            sr = getattr(getattr(self._voice, "config", None), "sample_rate", self.sample_rate)
 
-        stream = sd.OutputStream(samplerate=sr, channels=1, dtype="int16")
-        stream.start()
-        try:
-            # piper-tts >=1.3: synthesize() yields AudioChunk objects with int16 audio.
-            for chunk in self._voice.synthesize(text):
-                if stop is not None and stop.is_set():
-                    break
-                stream.write(chunk.audio_int16_array)
-        finally:
-            stream.stop()
-            stream.close()
+            stream = sd.OutputStream(samplerate=sr, channels=1, dtype="int16")
+            try:
+                stream.start()
+                # piper-tts >=1.3: synthesize() yields AudioChunk objects with int16 audio.
+                for chunk in self._voice.synthesize(text):
+                    if stop is not None and stop.is_set():
+                        break
+                    stream.write(chunk.audio_int16_array)
+            finally:
+                try:
+                    stream.stop()
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    stream.close()
+                except Exception:  # noqa: BLE001
+                    pass

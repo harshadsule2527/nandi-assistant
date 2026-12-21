@@ -32,10 +32,12 @@ import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-
-import numpy as np
+from typing import TYPE_CHECKING
 
 from ..logging_setup import get_logger
+
+if TYPE_CHECKING:
+    import numpy as np
 
 log = get_logger("nandi.voice.asr")
 
@@ -107,7 +109,14 @@ def ensure_model(folder: str | Path, progress=print) -> Path:
     of sherpa-onnx's released models (its name starts with ``sherpa-onnx-``)."""
     folder = Path(folder)
     if folder.is_dir():
-        return folder
+        try:
+            model_files(folder)
+            return folder
+        except FileNotFoundError:
+            if any(folder.iterdir()):
+                raise
+            # Empty leftover directory: remove and re-download if it is a known release.
+            folder.rmdir()
     name = folder.name
     if not name.startswith("sherpa-onnx-") or "/" in name or "\\" in name:
         raise FileNotFoundError(f"speech model folder not found: {folder}")
@@ -231,10 +240,13 @@ def _create_stream(rec, hotwords: HotwordSource):
     return rec.create_stream(current) if current else rec.create_stream()
 
 
-def to_float(pcm: bytes | np.ndarray) -> np.ndarray:
+def to_float(pcm: bytes | "np.ndarray") -> "np.ndarray":
     """16-bit PCM (bytes or an int16 array) or float audio -> float32 in [-1, 1]."""
+    import numpy as np
+
     if isinstance(pcm, (bytes, bytearray, memoryview)):
-        return np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+        n = len(pcm) // 2 * 2
+        return np.frombuffer(pcm[:n], dtype=np.int16).astype(np.float32) / 32768.0
     a = np.asarray(pcm)
     if a.dtype == np.int16:
         return a.astype(np.float32) / 32768.0
@@ -325,31 +337,33 @@ class StreamingSession:
 
     def feed(self, audio) -> bool:
         """Add audio; decode what is ready. True when the partial text changed."""
-        if self.finished:
-            raise RuntimeError("the session already finished")
         rec = self._owner._rec
         with self._owner._lock:
+            if self.finished:
+                raise RuntimeError("the session already finished")
             self._stream.accept_waveform(RATE, to_float(audio))
             while rec.is_ready(self._stream):
                 rec.decode_stream(self._stream)
             text = rec.get_result(self._stream).strip()
-        changed, self.text = text != self.text, text
+            changed, self.text = text != self.text, text
         return changed
 
     def finish(self) -> str:
         """The speech has ended: flush the last words and return the final text."""
-        if self.finished:
-            return self.text
+        import numpy as np
+
         rec = self._owner._rec
         tail = np.zeros(int(self._owner.cfg.tail_secs * RATE), dtype=np.float32)
         with self._owner._lock:
+            if self.finished:
+                return self.text
             self._stream.accept_waveform(RATE, tail)
             self._stream.input_finished()
             while rec.is_ready(self._stream):
                 rec.decode_stream(self._stream)
             self.text = rec.get_result(self._stream).strip()
-        self.finished = True
-        return self.text
+            self.finished = True
+            return self.text
 
 
 def make_recognizer(cfg: ASRConfig, extra_hotwords: Callable[[], Iterable[str]] | None = None):

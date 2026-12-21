@@ -13,10 +13,17 @@ from __future__ import annotations
 
 from .checks import FAIL, OK, WARN, CheckResult, HealthCheck, build_checks, worst
 from .monitor import HealthMonitor, HealthReport
-from .runtime import SelfHealing, start_self_healing
 from .watchdog import Watchdog
 
 __all__ = [
     "FAIL", "OK", "WARN", "CheckResult", "HealthCheck", "HealthMonitor", "HealthReport",
     "SelfHealing", "Watchdog", "build_checks", "start_self_healing", "worst",
 ]
+
+
+def __getattr__(name: str):
+    if name in ("SelfHealing", "start_self_healing"):
+        from . import runtime
+
+        return getattr(runtime, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

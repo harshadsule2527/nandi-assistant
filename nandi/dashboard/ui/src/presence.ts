@@ -41,6 +41,10 @@ export function mountPresence(onProbe: () => void): void {
     applyMotion();
   });
   $<HTMLFormElement>("#ask-nandi")!.addEventListener("submit", e => { e.preventDefault(); send(); });
+  $<HTMLInputElement>("#ask-input-nandi")!.addEventListener("input", () => {
+    const input = $<HTMLInputElement>("#ask-input-nandi")!, btn = $<HTMLButtonElement>("#ask-send")!;
+    btn.disabled = !probe?.reachable || btn.dataset.busy === "1" || !input.value.trim();
+  });
   $("#mic-toggle")!.addEventListener("click", toggleMute);
   // Levels arrive about ten times a second: they go straight to the hologram and the meter.
   // Only a change of mute, availability or a pending request redraws the rest.

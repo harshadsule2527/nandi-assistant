@@ -146,10 +146,12 @@ class MicRecovery:
     # -- the watch -------------------------------------------------------------------------
     def _run(self) -> None:
         watcher = None
+        com_initialized = False
         if self.com_init and sys.platform == "win32":
             try:
                 import comtypes
                 comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+                com_initialized = True
             except Exception:  # noqa: BLE001 - already initialized: fine
                 pass
         if self.watcher_factory is not None:
@@ -167,6 +169,12 @@ class MicRecovery:
         finally:
             if watcher is not None:
                 watcher.close()
+            if com_initialized:
+                try:
+                    import comtypes
+                    comtypes.CoUninitialize()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def problem(self) -> str | None:
         """Why the devices should be reopened now, or None."""
@@ -188,13 +196,14 @@ class MicRecovery:
         if reason is None:
             return False
         now = self.clock()
-        if now < self._next_try:
+        device_event = self._changed.is_set()
+        if not device_event and now < self._next_try:
             return False
-        if not self._changed.is_set():
+        if not device_event:
             # Not a plug or unplug: the mic or a stream went quiet (the cause of silence to report).
             from .diagnostics import emit_voice_outcome
             emit_voice_outcome("device_stalled", {})
-        if self._changed.is_set():
+        if device_event:
             # Let the burst of events for one plug or unplug finish first.
             if self._stop.wait(DEBOUNCE_SECS):
                 return False

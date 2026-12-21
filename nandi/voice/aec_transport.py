@@ -70,11 +70,15 @@ class EchoCancellingAudioTransport(BaseTransport):
         return self._output
 
 
+_MAX_PENDING_MIC = 50
+
+
 class _Input(BaseInputTransport):
     def __init__(self, transport: EchoCancellingAudioTransport, params: TransportParams):
         super().__init__(params)
         self._transport = transport
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._pending = 0
 
     async def start(self, frame: StartFrame):
         await super().start(frame)
@@ -87,13 +91,25 @@ class _Input(BaseInputTransport):
     def deliver(self, audio: bytes) -> None:
         """Echo-cancelled mic audio, from the sound card's thread."""
         loop = self._loop
-        if loop is None or loop.is_closed():
+        if loop is None or loop.is_closed() or self._pending >= _MAX_PENDING_MIC:
             return
         frame = InputAudioRawFrame(audio=audio, sample_rate=APM_RATE, num_channels=1)
+        self._pending += 1
         try:
-            asyncio.run_coroutine_threadsafe(self.push_audio_frame(frame), loop)
+            fut = asyncio.run_coroutine_threadsafe(self.push_audio_frame(frame), loop)
         except RuntimeError:  # the loop closed between the check and the call
-            pass
+            self._pending = max(0, self._pending - 1)
+            return
+
+        def _done(f):
+            self._pending = max(0, self._pending - 1)
+            try:
+                if not f.cancelled():
+                    f.exception()
+            except Exception:  # noqa: BLE001
+                pass
+
+        fut.add_done_callback(_done)
 
     async def cleanup(self):
         self._loop = None
@@ -105,12 +121,18 @@ class _Output(BaseOutputTransport):
     def __init__(self, transport: EchoCancellingAudioTransport, params: TransportParams):
         super().__init__(params)
         self._transport = transport
+        self._wake: asyncio.Event | None = None
+
+    def _signal_wake(self) -> None:
+        if self._wake is not None:
+            self._wake.set()
 
     async def start(self, frame: StartFrame):
         await super().start(frame)
         if self.sample_rate != self._transport.device.device_rate:
             raise ValueError(f"speaker audio must be {self._transport.device.device_rate} Hz, "
                              f"the pipeline asked for {self.sample_rate}")
+        self._wake = asyncio.Event()
         self._transport.start_device()
         await self.set_transport_ready(frame)
 
@@ -118,19 +140,28 @@ class _Output(BaseOutputTransport):
         device = self._transport.device
         if not device.running:
             return False
+        if self._wake is None:
+            self._wake = asyncio.Event()
         device.play(frame.audio)
-        while (ahead := device.buffered_secs() - PLAY_AHEAD_SECS) > 0:
-            await asyncio.sleep(ahead)
-        return True
+        while device.running and (ahead := device.buffered_secs() - PLAY_AHEAD_SECS) > 0:
+            self._wake.clear()
+            try:
+                await asyncio.wait_for(self._wake.wait(), timeout=min(ahead, 0.05))
+            except asyncio.TimeoutError:
+                pass
+        return device.running
 
     async def process_frame(self, frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
         if isinstance(frame, InterruptionFrame):
             self._transport.device.clear()
+            self._signal_wake()
 
     async def cleanup(self):
+        self._signal_wake()
         await super().cleanup()
         self._transport.stop_device()
+        self._signal_wake()
 
 
 __all__ = ["DEVICE_RATE", "EchoCancellingAudioTransport", "PLAY_AHEAD_SECS"]

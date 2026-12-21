@@ -22,6 +22,6 @@ def start_reminder_notifier(config, tts=None) -> ReminderNotifier:
 
     store = ReminderStore(config.resolve_path(config.get("memory", "db_path", default="data/nandi.db")))
     poll = int(config.get("reminders", "poll_seconds", default=15))
-    notifier = ReminderNotifier(store, poll_seconds=poll, tts=tts)
+    notifier = ReminderNotifier(store, poll_seconds=poll, tts=tts, owns_store=True)
     notifier.start()
     return notifier

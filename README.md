@@ -179,7 +179,7 @@ or "take your time" to use the bigger model.
 | `.venv\Scripts\python -m nandi stt record --wake` | Record "Hey Nandi" on its own, said many ways (quickly, quietly, from across the room...), hands-free: 36 takes, about 3 minutes. Teaches the recogniser the name as you say it; `nandi bench` scores how often it would wake Nandi. |
 | `.venv\Scripts\python -m nandi stt status` | How far your speech test and training sets have come: prompts recorded, by kind and by place, your "Hey Nandi" takes, your kept conversation turns (how often Nandi heard you wrong, the words it misses most), and minutes of training speech. |
 | `.venv\Scripts\python -m nandi stt review` | Check the turns Nandi kept from your conversations (`[stt] keep_turns`): each plays, then shows what Nandi heard. Enter if right, type what you said if not, `n` to delete one that wasn't you. Reviewed turns join the test set (a quarter) and training (the rest). |
-| `.venv\Scripts\python -m nandi stt train` | Tune speech recognition to your voice (needs about 20 minutes of training speech, with Nandi stopped). It trains in WSL, scores the result on your test set, and hands it to self-improvement only if it's clearly better. `--dry-run [--from DIR]` tests the pipeline without changing anything; `--epochs N`, `--batch N`, `--no-trial`. |
+| `.venv\Scripts\python -m nandi stt train` | Tune speech recognition to your voice (needs at least 4 minutes of training speech, 45 is a good amount; Nandi stopped). It trains in WSL, scores the result on your test set, and hands it to self-improvement only if it's clearly better. `--dry-run [--from DIR]` tests the pipeline without changing anything; `--epochs N`, `--batch N`, `--no-trial`. |
 
 **Tools, models and development**
 
@@ -416,8 +416,10 @@ the test still measures speech it never trained on.
   app names come up most, numbers least, and about a third of other prompts start with
   "Hey Nandi", "Okay Nandi" and so on. Numbers are written as words, as Parakeet writes them.
 - **How much**: `nandi stt status` counts minutes of speech (not the silence around it). About
-  20 minutes (roughly 400 takes, four sessions) is enough to try a first tuning; 45 is a
-  good amount. Do sessions in different places, as with the test set.
+  4 minutes (roughly 100 takes, one session) is enough to try a first tuning; 45 is a
+  good amount. The minimum was 20 until 2026-12-20, when a dry run on 4.3 minutes already
+  beat the untuned model on the test set (15.5% -> 12.5% words wrong, "Hey Nandi" 60% -> 0%;
+  Hinglish and app names barely moved, so more speech still helps). Do sessions in different places, as with the test set.
 - **Saved** under `[stt] train_dir` (`data/stt/train/<session>/`), the same layout as the
   test set. `nandi bench` never reads it. Like all of `data/`, it's kept out of git.
 
@@ -442,7 +444,7 @@ saying the name can fix that.
   reports `stt.wake_pct`: how many the recogniser heard well enough to wake Nandi (your
   `[voice] wake_phrases`, matched the way Pipecat matches them).
 - **What it can't do on its own**: they're only about a minute of speech, so they don't get
-  you to the 20 minutes `nandi stt train` needs. They go in alongside the training takes.
+  you to the 4 minutes `nandi stt train` needs. They go in alongside the training takes.
 
 #### Your real conversations (`[stt] keep_turns`, `nandi stt review`)
 
@@ -468,16 +470,16 @@ problems tuning can't fix, such as the start of a turn cut off or Nandi's voice 
   wrong word learned. Expect 2-3 minutes of reviewing per minute of your speech.
 - **Where they go**: a quarter of reviewed turns (by a hash of the name, so always the same
   ones) join the test set that `nandi bench` and `nandi stt train` score, as "conversations
-  with Nandi". The rest join the training takes and count towards the 20 minutes. No turn is
+  with Nandi". The rest join the training takes and count towards the training minutes. No turn is
   both trained on and scored.
 - **What they tell you**: review and `nandi stt status` show how often Nandi heard your words
   wrong live, and the words it misses most.
 - **How much**: in a 15-minute conversation, maybe 4-6 minutes are you talking. An hour
-  of conversation gives roughly the 20 minutes training needs.
+  of conversation gives roughly 20 minutes of training speech.
 
 #### Tuning it to your voice (`nandi stt train`)
 
-Once there are about 20 minutes of training speech, stop Nandi and run
+Once there are at least 4 minutes of training speech (more is better), stop Nandi and run
 `nandi stt train`. Expect 10-30 minutes in all. What it does:
 
 1. **Splits your takes**: your training recordings, plus the training sides of your reviewed

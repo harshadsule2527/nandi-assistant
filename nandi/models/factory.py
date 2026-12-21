@@ -75,8 +75,9 @@ def build_live_backend(config) -> ModelBackend:
         return build_backend(config)
     primary = _make("ollama", config)
     if is_cloud_model(getattr(primary, "model", "")):
-        log.warning("[models.ollama] model %s is an Ollama cloud model: conversations go to "
-                    "Ollama's servers, not just this machine", primary.model)
+        log.error("[models.ollama] model %s is an Ollama cloud model and is refused (Nandi is local-first); "
+                  "using fallback %r instead", primary.model, fallback_name)
+        return _make(fallback_name, config)
     up = start_local_ollama(config, primary)
     from .failover import FailoverBackend
     o = config.get("models", "ollama", default={})
@@ -95,8 +96,12 @@ def build_backend(config, which: str | None = None) -> ModelBackend:
     chosen = which or config.get("models", "default", default="ollama")
     backend = _make(chosen, config)
     if is_cloud_model(getattr(backend, "model", "")):
-        log.warning("[models.ollama] model %s is an Ollama cloud model: conversations go to "
-                    "Ollama's servers, not just this machine", backend.model)
+        log.error("[models.ollama] model %s is an Ollama cloud model and is refused (Nandi is local-first)",
+                  backend.model)
+        fallback_name = config.get("models", "fallback", default="mock")
+        if fallback_name and fallback_name != chosen:
+            return _make(fallback_name, config)
+        raise ValueError(f"Ollama cloud model {backend.model!r} is not allowed (Nandi runs local models only)")
     if backend.available():
         log.info("Using model backend: %s", backend.name)
         return backend

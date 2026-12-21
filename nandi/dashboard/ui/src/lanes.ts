@@ -25,7 +25,7 @@ export function segTip(s: Seg, t: number): string {
   else if (s.lane === "act") { head = s.attrs["nandi.tool"] || "Tool"; kind = s.running ? "Tool running" : s.attrs["nandi.tool.ok"] === false || !s.ok ? "Tool failed" : "Tool ran"; }
   else if (s.name === "nandi.memory.recall") { head = "Memory recall"; kind = `${s.attrs["nandi.memory.hits"] ?? 0} facts found`; }
   else { head = s.attrs["nandi.model"] || "Model call"; kind = s.bg ? `${JOB[s.name] || "Background job"}, in the background` : "Model call for a turn"; }
-  const toks = s.attrs["nandi.tokens.out"] != null ? `<br>${s.attrs["nandi.tokens.in"] ?? "?"} tokens in, ${s.attrs["nandi.tokens.out"]} out${s.attrs["nandi.tokens_per_sec"] ? `, ${Number(s.attrs["nandi.tokens_per_sec"]).toFixed(1)} per second` : ""}` : "";
+  const toks = s.attrs["nandi.tokens.out"] != null ? `<br>${esc(s.attrs["nandi.tokens.in"] ?? "?")} tokens in, ${esc(s.attrs["nandi.tokens.out"])} out${s.attrs["nandi.tokens_per_sec"] ? `, ${Number(s.attrs["nandi.tokens_per_sec"]).toFixed(1)} per second` : ""}` : "";
   return `<b>${esc(head)}</b><span class="dim">${esc(kind)}</span><br>${fmtT(s.start)}, ${s.running ? "running for" : "took"} ${fmtDur(durAt(s, t))}`
     + `${fc != null ? `<br>First word after ${fmtDur(fc)}` : ""}${toks}${!s.ok && s.error ? `<br><span style="color:#ff8b8c">${esc(s.error)}</span>` : ""}`
     + `${model().turnOf(s) ? '<br><span class="dim">Click to open this turn</span>' : ""}`;

@@ -19,23 +19,21 @@ from ..logging_setup import get_logger
 
 log = get_logger("nandi.scheduler.jobs")
 
-try:
-    from apscheduler.schedulers.background import BackgroundScheduler
-    from apscheduler.triggers.cron import CronTrigger
-
-    _APS = True
-except ImportError:
-    _APS = False
-
-
 def scheduler_available() -> bool:
-    return _APS
+    try:
+        import apscheduler.schedulers.background  # noqa: F401
+        import apscheduler.triggers.cron  # noqa: F401
+        return True
+    except ImportError:
+        return False
 
 
 class JobScheduler:
     def __init__(self):
-        if not _APS:
-            raise RuntimeError('APScheduler is not installed (pip install -e ".[ops]")')
+        try:
+            from apscheduler.schedulers.background import BackgroundScheduler
+        except ImportError as exc:
+            raise RuntimeError('APScheduler is not installed (pip install -e ".[ops]")') from exc
         self._s = BackgroundScheduler(job_defaults={
             "coalesce": True,          # several missed runs -> one run
             "max_instances": 1,        # never overlap a slow run with the next
@@ -68,6 +66,8 @@ class JobScheduler:
 
     def cron(self, name: str, expression: str, fn: Callable[[], object]) -> None:
         """Run ``fn`` at the times a crontab expression names (``"0 9 * * *"`` = 09:00 daily)."""
+        from apscheduler.triggers.cron import CronTrigger
+
         trigger = CronTrigger.from_crontab(expression)  # raises ValueError on a bad expression
         self._s.add_job(self._guard(name, fn), trigger, id=name, name=name, replace_existing=True)
 

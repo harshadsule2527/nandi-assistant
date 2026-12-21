@@ -202,7 +202,7 @@ def test_training_adds_your_reviewed_turns(tmp_path, monkeypatch):
     config = _config(tmp_path)
     _reviewed(tmp_path, 40)
     lines = []
-    assert train.train(config, out=lines.append) == 1          # far from 20 minutes yet
+    assert train.train(config, out=lines.append) == 1          # far from the minimum yet
     trained = len(train.takes(tmp_path / "talk", keep=turns.for_training))
     assert any(line.startswith(f"Reviewed conversation turns: {trained},") for line in lines)
 

@@ -98,6 +98,8 @@ def _make_handler(orch: Orchestrator, token: str, allowed_hosts: set[str] | None
     ``monitor`` (a HealthMonitor) backs ``/status``."""
 
     class Handler(BaseHTTPRequestHandler):
+        timeout = 30  # prevent stalled clients from pinning worker threads forever
+
         def _send(self, code: int, obj: dict) -> None:
             body = json.dumps(obj).encode("utf-8")
             self.send_response(code)
@@ -157,7 +159,16 @@ def _make_handler(orch: Orchestrator, token: str, allowed_hosts: set[str] | None
                 return
             with span("nandi.http.chat"):
                 try:
-                    data = json.loads(body or b"{}")
+                    try:
+                        data = json.loads(body or b"{}")
+                    except ValueError:
+                        set_attributes(**{"http.status_code": 400})
+                        self._send(400, {"error": "invalid JSON body"})
+                        return
+                    if not isinstance(data, dict):
+                        set_attributes(**{"http.status_code": 400})
+                        self._send(400, {"error": "JSON body must be an object"})
+                        return
                     message = str(data.get("message", "")).strip()
                     session = str(data.get("session") or orch.config.get(
                         "app", "default_session", default="default"))

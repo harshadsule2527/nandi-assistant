@@ -33,15 +33,13 @@ from __future__ import annotations
 import ctypes
 import re
 import sys
-import threading
 import warnings
-from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass
 from typing import Callable, Protocol
 
 from ..logging_setup import get_logger
 from .base import Tool, ToolResult, function_spec
+from .com_worker import ReplaceableWorker
 
 log = get_logger("nandi.tools.system_control")
 
@@ -92,8 +90,11 @@ class WindowsSystemBackend:
 
     def __init__(self, timeout: float = CALL_TIMEOUT):
         self.timeout = timeout
-        self._pool: ThreadPoolExecutor | None = None
-        self._lock = threading.Lock()
+        self._worker = ReplaceableWorker(
+            prefix="nandi-system",
+            initializer=self._init_thread,
+            timeout=timeout,
+        )
 
     @staticmethod
     def _init_thread() -> None:
@@ -104,21 +105,17 @@ class WindowsSystemBackend:
         comtypes.CoInitialize()
 
     def _call(self, fn: Callable, *args):
-        with self._lock:
-            if self._pool is None:
-                self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nandi-system",
-                                                initializer=self._init_thread)
-        try:
-            return self._pool.submit(fn, *args).result(timeout=self.timeout)
-        except FutureTimeout:
-            raise TimeoutError("Windows didn't answer in time") from None
+        return self._worker.call(fn, *args)
 
     # volume ----------------------------------------------------------------------------
     @staticmethod
     def _endpoint():
         from pycaw.pycaw import AudioUtilities
         # Asked afresh every call: the default speakers change when headphones go in.
-        return AudioUtilities.GetSpeakers().EndpointVolume
+        speakers = AudioUtilities.GetSpeakers()
+        if speakers is None:
+            raise OSError("no audio output device is available")
+        return speakers.EndpointVolume
 
     def get_volume(self) -> tuple[int, bool]:
         def get():
@@ -438,9 +435,14 @@ class SystemControlTool(Tool):
             return ToolResult(False, "This screen doesn't let me change its brightness.")
         except TimeoutError:
             return ToolResult(False, "Windows didn't respond in time. Try again in a moment.")
-        except OSError as exc:
+        except (OSError, RuntimeError) as exc:
             log.warning("system control %s failed: %s", args, exc)
             return ToolResult(False, f"That didn't work: {exc}")
+        except Exception as exc:  # noqa: BLE001 - COMError from pycaw/winrt/wmi
+            if type(exc).__name__ == "COMError":
+                log.warning("system control COM error %s: %s", args, exc)
+                return ToolResult(False, f"Windows audio/display error: {exc}")
+            raise
 
     def _volume(self, action: str, level: int | None) -> ToolResult:
         current, muted = self.backend.get_volume()
@@ -461,9 +463,10 @@ class SystemControlTool(Tool):
                               {"volume": current, "muted": False})
         target = level if action == "set" else _clamp(
             current + (level or self.step) * (1 if action == "up" else -1))
-        if muted and action != "down":  # asking for sound means wanting to hear it
+        should_unmute = muted and action != "down" and target != 0
+        if should_unmute:  # asking for sound means wanting to hear it
             self.backend.set_mute(False)
-        if target == current and not (muted and action != "down"):
+        if target == current and not should_unmute:
             edge = {100: "already at maximum", 0: "already at zero"}.get(current, f"already at {current}%")
             return ToolResult(True, f"The volume is {edge}.", {"volume": current})
         self.backend.set_volume(target)

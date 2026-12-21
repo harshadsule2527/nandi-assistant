@@ -65,8 +65,10 @@ class VoiceLink:
                                 return
                             line = raw.decode("utf-8", "replace").strip()
                             if line.startswith("data:"):
-                                self._set({"available": True, **json.loads(line[5:])})
-                except (OSError, ValueError) as exc:
+                                payload = json.loads(line[5:])
+                                if isinstance(payload, dict):
+                                    self._set({"available": True, **payload})
+                except (OSError, ValueError, TypeError) as exc:
                     # The socket error is for the log; the page gets plain words.
                     log.debug("voice control stream: %s", exc)
                     self._set({"available": False, "reason": "voice isn't answering"})

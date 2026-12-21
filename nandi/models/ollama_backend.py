@@ -6,6 +6,7 @@ Streams responses from POST /api/chat (newline-delimited JSON).
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import time
@@ -19,6 +20,7 @@ from .base import Message, ModelBackend, ToolCall
 from .hosts import LocalEndpoint
 
 log = get_logger("nandi.models.ollama")
+_ORIG_URLOPEN = urllib.request.urlopen
 
 
 def is_cloud_model(name: str | None) -> bool:
@@ -62,20 +64,27 @@ class OllamaBackend(ModelBackend):
     def host(self) -> str:
         return self._endpoint.url
 
+    def _urlopen(self, req: urllib.request.Request, timeout: float):
+        """Open ``req`` without inheriting OS/env HTTP proxies for local Ollama endpoints."""
+        if urllib.request.urlopen is not _ORIG_URLOPEN:
+            return urllib.request.urlopen(req, timeout=timeout)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        return opener.open(req, timeout=timeout)
+
     def available(self) -> bool:
         """True if the Ollama server responds on /api/tags."""
         try:
             req = urllib.request.Request(f"{self.host}/api/tags", method="GET")
-            with urllib.request.urlopen(req, timeout=3) as resp:
+            with self._urlopen(req, timeout=3) as resp:
                 return resp.status == 200
         except Exception as exc:  # noqa: BLE001 - availability probe must never raise
             log.debug("Ollama not available: %s", exc)
             return False
 
     def _get_json(self, path: str, timeout: float = 3) -> dict:
-        with urllib.request.urlopen(urllib.request.Request(f"{self.host}{path}", method="GET"),
-                                    timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        with self._urlopen(urllib.request.Request(f"{self.host}{path}", method="GET"),
+                           timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8", "replace"))
 
     @staticmethod
     def _names(models: list[dict]) -> set[str]:
@@ -113,7 +122,7 @@ class OllamaBackend(ModelBackend):
         body = json.dumps({"model": name, "keep_alive": 0}).encode("utf-8")
         req = urllib.request.Request(f"{self.host}/api/generate", data=body, method="POST",
                                      headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with self._urlopen(req, timeout=30) as resp:
             resp.read()
         deadline = time.monotonic() + wait_secs
         while name in self._names(self._get_json("/api/ps").get("models", [])):
@@ -131,7 +140,7 @@ class OllamaBackend(ModelBackend):
             body = json.dumps({"model": name, "keep_alive": 0}).encode("utf-8")
             req = urllib.request.Request(f"{self.host}/api/generate", data=body, method="POST",
                                          headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with self._urlopen(req, timeout=30) as resp:
                 resp.read()
         deadline = time.monotonic() + wait_secs
         while self._get_json("/api/ps").get("models"):
@@ -215,12 +224,15 @@ class OllamaBackend(ModelBackend):
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with self._urlopen(req, timeout=self.timeout) as resp:
                 for raw in resp:
-                    line = raw.decode("utf-8").strip()
+                    line = raw.decode("utf-8", "replace").strip()
                     if not line:
                         continue
-                    obj = json.loads(line)
+                    try:
+                        obj = json.loads(line)
+                    except ValueError as exc:
+                        raise RuntimeError(f"Malformed JSON from Ollama: {line[:160]}") from exc
                     if obj.get("error"):
                         raise RuntimeError(f"Ollama error: {obj['error']}")
                     msg = obj.get("message", {})
@@ -240,9 +252,12 @@ class OllamaBackend(ModelBackend):
                         _record_usage(obj)
                         break
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", "replace")
+            try:
+                detail = exc.read(4096).decode("utf-8", "replace")
+            finally:
+                exc.close()
             raise RuntimeError(f"Ollama returned {exc.code}: {detail}") from exc
-        except urllib.error.URLError as exc:
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as exc:
             msg = (f"Could not reach Ollama at {self.host} ({exc}). "
                    "Install it from https://ollama.com, then run: "
                    f"ollama pull {model}")

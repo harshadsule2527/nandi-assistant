@@ -19,6 +19,7 @@ import struct
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 from ..logging_setup import get_logger
 from .embeddings import Embedder
@@ -60,8 +61,13 @@ class LongTermMemory:
     def __init__(self, db_path, embedder: Embedder, reindex: bool = True):
         self.embedder = embedder
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
+        db_str = str(db_path)
+        if db_str != ":memory:":
+            Path(db_str).parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(db_str, timeout=10, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA busy_timeout=5000")
         with self._conn:
             self._conn.executescript(self._SCHEMA)
         self._vec = self._load_sqlite_vec()
@@ -75,8 +81,10 @@ class LongTermMemory:
         try:
             import sqlite_vec
             self._conn.enable_load_extension(True)
-            sqlite_vec.load(self._conn)
-            self._conn.enable_load_extension(False)
+            try:
+                sqlite_vec.load(self._conn)
+            finally:
+                self._conn.enable_load_extension(False)
             return True
         except Exception as exc:  # noqa: BLE001 - not installed / extensions disabled
             log.debug("sqlite-vec unavailable (%s); using the Python scan", exc)
@@ -96,24 +104,38 @@ class LongTermMemory:
             log.info("re-embedded %d memories with %s", len(rows), self.embedder.name)
         return len(rows)
 
-    def _rank(self, qvec: list[float], k: int, min_score: float) -> list[MemoryHit]:
-        with self._lock:
-            if self._vec:
+    def _rank_locked(self, qvec: list[float], k: int, min_score: float) -> list[MemoryHit]:
+        if not qvec:
+            return []
+        if self._vec:
+            try:
                 rows = self._conn.execute(
                     "SELECT id, text, meta, 1.0 - vec_distance_cosine(vec, ?) AS score FROM ltm "
                     "WHERE embedder = ? ORDER BY score DESC LIMIT ?",
                     (_pack(qvec), self.embedder.name, int(k)),
                 ).fetchall()
                 scored = [(float(r["score"]), r) for r in rows]
-            else:
+            except sqlite3.OperationalError:
+                # Fall back to Python scan if legacy JSON rows exist for this embedder.
                 rows = self._conn.execute(
                     "SELECT id, text, meta, vec FROM ltm WHERE embedder = ?",
                     (self.embedder.name,),
                 ).fetchall()
                 scored = sorted(((_dot(qvec, _unpack(r["vec"])), r) for r in rows),
                                 key=lambda pair: pair[0], reverse=True)[:k]
+        else:
+            rows = self._conn.execute(
+                "SELECT id, text, meta, vec FROM ltm WHERE embedder = ?",
+                (self.embedder.name,),
+            ).fetchall()
+            scored = sorted(((_dot(qvec, _unpack(r["vec"])), r) for r in rows),
+                            key=lambda pair: pair[0], reverse=True)[:k]
         return [MemoryHit(score, r["text"], json.loads(r["meta"] or "{}"), r["id"])
                 for score, r in scored if score >= min_score]
+
+    def _rank(self, qvec: list[float], k: int, min_score: float) -> list[MemoryHit]:
+        with self._lock:
+            return self._rank_locked(qvec, k, min_score)
 
     def add(self, text: str, meta: dict | None = None) -> int:
         """Store a fact. If an existing one says the same thing, it is replaced
@@ -122,8 +144,8 @@ class LongTermMemory:
         from ..redact import redact
         text = redact(text)
         vec = self.embedder.embed(text)
-        same = self._rank(vec, 1, self.embedder.duplicate_floor)
         with self._lock, self._conn:
+            same = self._rank_locked(vec, 1, self.embedder.duplicate_floor)
             if same:
                 self._conn.execute("UPDATE ltm SET text = ?, meta = ?, vec = ?, ts = ? WHERE id = ?",
                                    (text, json.dumps(meta or {}), _pack(vec), time.time(), same[0].id))

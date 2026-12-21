@@ -28,24 +28,40 @@ def _running_instance(path: Path) -> dict | None:
     """The dashboard already running on this PC (its state file, if it still answers)."""
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
-        with urllib.request.urlopen(f"http://127.0.0.1:{int(state['port'])}/api/window", timeout=1.5):
-            pass
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{int(state['port'])}/api/window", timeout=1.5) as resp:
+            if resp.headers.get("X-Nandi-Dashboard-Server") != "1":
+                return None
+            return state
     except urllib.error.HTTPError as exc:
-        return state if exc.code == 401 else None   # it answers, and wants sign-in: it's ours
+        try:
+            is_nandi = exc.headers.get("X-Nandi-Dashboard-Server") == "1"
+            return state if exc.code == 401 and is_nandi else None
+        finally:
+            exc.close()
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    return state
 
 
 def _write_state(path: Path, state: dict) -> None:
+    import tempfile
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state), encoding="utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=".dashboard-", suffix=".tmp", dir=str(path.parent))
+    tmp = Path(tmp_name)
     try:
-        os.chmod(tmp, 0o600)   # only this user may read the sign-in code (best effort on Windows)
-    except OSError:
-        pass
-    os.replace(tmp, path)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(state))
+        try:
+            os.chmod(tmp, 0o600)   # only this user may read the sign-in code (best effort on Windows)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def run_dashboard(config, port: int | None = None, open_browser: bool = True) -> int:
@@ -79,9 +95,10 @@ def run_dashboard(config, port: int | None = None, open_browser: bool = True) ->
                             lambda: client_token(config))
     from ..voice.control import run_file
     from .voice import VoiceLink
+    voice_link = VoiceLink(run_file(config))
     app = create_app(stores, code, port=port,
                      interval_secs=float(config.get("health", "interval_secs", default=300)),
-                     service=service, voice=VoiceLink(run_file(config)))
+                     service=service, voice=voice_link)
     url = f"http://127.0.0.1:{port}/?code={code}"
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning",
                                            access_log=False, lifespan="off"))
@@ -102,6 +119,7 @@ def run_dashboard(config, port: int | None = None, open_browser: bool = True) ->
     try:
         server.run()
     finally:
+        voice_link.stop()
         try:
             state = json.loads(state_file.read_text(encoding="utf-8"))
             if state.get("pid") == os.getpid():

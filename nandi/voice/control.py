@@ -45,7 +45,16 @@ STREAM_INTERVAL = 0.1     # seconds between snapshots on /stream
 RELEASE_SECS = 0.15       # how fast a level falls back after a sound stops
 FLOOR_DB = -60.0          # this quiet, or quieter, reads as 0
 MAX_STREAMS = 4           # readers of /stream at once (the dashboard needs one)
-_LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
+_LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1"}
+
+
+def _host_name(raw: str) -> str:
+    """Extract the hostname from a Host header, handling IPv6 literals like ``[::1]:8765``."""
+    raw = (raw or "").strip().lower()
+    if raw.startswith("["):
+        end = raw.find("]")
+        return raw[: end + 1] if end != -1 else raw
+    return raw.rsplit(":", 1)[0]
 
 
 def run_file(config) -> Path:
@@ -103,6 +112,7 @@ class VoiceMeter:
 
     def __init__(self, store: MuteStore | None = None, clock=time.monotonic):
         self._lock = threading.Lock()
+        self._mute_lock = threading.Lock()
         self._clock = clock
         self._store = store
         saved = store.read() if store else {"muted": False, "at": None, "by": None}
@@ -131,24 +141,34 @@ class VoiceMeter:
 
     def set_muted(self, muted: bool, by: str | None = None) -> dict:
         muted = bool(muted)
-        with self._lock:
-            changed = muted != self._muted
-            self._muted = muted
+        with self._mute_lock:
+            with self._lock:
+                changed = muted != self._muted
+                self._muted = muted
+                if changed:
+                    self._levels["mic"] = (0.0, self._clock())
             if changed:
-                self._levels["mic"] = (0.0, self._clock())
-        if changed:
-            saved = self._store.write(muted, by) if self._store else {"at": time.time(), "by": by}
-            self._muted_at, self._muted_by = saved["at"], saved["by"]
-            log.info("microphone %s", "muted" if muted else "unmuted", extra={"by": by})
-            from ..observability import emit_event
-            emit_event("mic.muted" if muted else "mic.unmuted", "audio", status="ok", trace_id="",
-                       span_id="", summary=f"Microphone {'muted' if muted else 'unmuted'}"
-                       + (f" from the {by}" if by else ""), details={"by": by})
-            if muted:
-                from .diagnostics import emit_voice_outcome
-                emit_voice_outcome("muted", {})   # why Nandi won't answer (never raises)
-            print(f"[microphone {'muted: Nandi hears nothing until you unmute' if muted else 'on'}"
-                  f"{f' (from the {by})' if by else ''}]", flush=True)
+                saved = (self._store.write(muted, by)
+                         if self._store else {"at": time.time(), "by": by})
+                with self._lock:
+                    self._muted_at, self._muted_by = saved["at"], saved["by"]
+                log.info("microphone %s", "muted" if muted else "unmuted", extra={"by": by})
+                try:
+                    from ..observability import emit_event
+                    emit_event("mic.muted" if muted else "mic.unmuted", "audio", status="ok",
+                               trace_id="", span_id="",
+                               summary=f"Microphone {'muted' if muted else 'unmuted'}"
+                               + (f" from the {by}" if by else ""), details={"by": by})
+                except Exception:  # noqa: BLE001
+                    log.debug("could not emit mic mute event", exc_info=True)
+                if muted:
+                    try:
+                        from .diagnostics import emit_voice_outcome
+                        emit_voice_outcome("muted", {})   # why Nandi won't answer (never raises)
+                    except Exception:  # noqa: BLE001
+                        log.debug("could not report muted outcome", exc_info=True)
+                print(f"[microphone {'muted: Nandi hears nothing until you unmute' if muted else 'on'}"
+                      f"{f' (from the {by})' if by else ''}]", flush=True)
         return self.snapshot()
 
     def snapshot(self) -> dict:
@@ -188,6 +208,8 @@ class ControlServer:
         self.stopping.set()
         self._httpd.shutdown()
         self._httpd.server_close()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=2)
         try:
             if json.loads(self.run_path.read_text(encoding="utf-8")).get("pid") == os.getpid():
                 self.run_path.unlink()
@@ -198,12 +220,13 @@ class ControlServer:
 def _handler(server: ControlServer):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = 15
 
         def log_message(self, *args):   # requests aren't worth a log line each
             pass
 
         def _refuse(self) -> bool:
-            host = self.headers.get("Host", "").rsplit(":", 1)[0].lower()
+            host = _host_name(self.headers.get("Host", ""))
             if host not in _LOCAL_HOSTS:
                 self._json(403, {"error": "unexpected Host header"})
             elif self.headers.get("Origin") is not None:
@@ -363,10 +386,14 @@ def _describe(state: dict) -> str:
 
 def _write_private(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data), encoding="utf-8")
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
     try:
-        os.chmod(tmp, 0o600)   # only this user may read the token (best effort on Windows)
-    except OSError:
-        pass
-    os.replace(tmp, path)
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)   # only this user may read the token (best effort on Windows)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise

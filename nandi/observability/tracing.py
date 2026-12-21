@@ -62,15 +62,19 @@ _NOOP = _NoopSpan()
 
 
 def _clean(attrs: dict) -> dict:
-    """OpenTelemetry accepts only primitives; keep values short."""
+    """OpenTelemetry accepts only primitives; redact before truncating so partial secrets never leak."""
+    from ..redact import redact
+
     out = {}
     for key, val in attrs.items():
         if val is None:
             continue
         if not isinstance(val, (bool, int, float, str)):
             val = str(val)
-        if isinstance(val, str) and len(val) > _MAX_ATTR_CHARS:
-            val = val[:_MAX_ATTR_CHARS] + "..."
+        if isinstance(val, str):
+            val = redact(val)
+            if len(val) > _MAX_ATTR_CHARS:
+                val = val[:_MAX_ATTR_CHARS] + "..."
         out[key] = val
     return out
 
@@ -82,8 +86,13 @@ class SQLiteSpanExporter(SpanExporter):
         self.store = store
 
     def export(self, spans) -> "SpanExportResult":
+        import sqlite3
+
         try:
             self.store.add_spans([_to_record(s) for s in spans])
+            return SpanExportResult.SUCCESS
+        except sqlite3.ProgrammingError:
+            # Store already closed during process shutdown.
             return SpanExportResult.SUCCESS
         except Exception:  # noqa: BLE001 - telemetry must never take Nandi down
             log.exception("could not store %d spans", len(spans))
@@ -219,7 +228,6 @@ def traced_iter(name: str, iterable: Iterable[T], **attrs) -> Iterator[T]:
             sp.set_attribute("nandi.cancelled", True)
             raise
         sp.record_exception(exc)
-        sp.record_exception(exc)
         sp.set_status(Status(StatusCode.ERROR, f"{type(exc).__name__}: {exc}"))
         raise
     finally:
@@ -243,7 +251,10 @@ def set_attributes(**attrs) -> None:
 def mark_error(message: str) -> None:
     """Mark the current span failed, for errors the code handles itself."""
     if _tracer is not None:
-        trace.get_current_span().set_status(Status(StatusCode.ERROR, message[:_MAX_ATTR_CHARS]))
+        from ..redact import redact
+
+        msg = redact(str(message))
+        trace.get_current_span().set_status(Status(StatusCode.ERROR, msg[:_MAX_ATTR_CHARS]))
 
 
 def current_ids() -> tuple[str, str] | None:

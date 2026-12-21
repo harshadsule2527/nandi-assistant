@@ -85,6 +85,9 @@ class RememberTool(Tool):
         return None
 
     def run(self, args: dict) -> ToolResult:
+        invalid = self.validate(args)
+        if invalid is not None:
+            return invalid
         rid = self.ltm.add(args["fact"], meta={"source": "user"})
         return ToolResult(True, "Got it - I'll remember that.", {"id": rid})
 
@@ -150,15 +153,24 @@ class ForgetTool(Tool):
         return hits[0] if hits else None
 
     def validate(self, args: dict) -> ToolResult | None:
-        if self._find(args["topic"]) is None:
+        hit = self._find(args["topic"])
+        if hit is None:
             return ToolResult(False, f"I don't have anything saved about \"{args['topic']}\".")
+        args["found"] = {"id": hit.id, "text": hit.text}
         return None
 
     def describe(self, args: dict) -> str:
+        found = args.get("found")
+        if found:
+            return f"forget \"{found['text']}\""
         hit = self._find(args["topic"])
         return f"forget \"{hit.text}\"" if hit else f"forget \"{args['topic']}\""
 
     def run(self, args: dict) -> ToolResult:
+        found = args.get("found")
+        if found is not None:
+            self.ltm.delete(found["id"])
+            return ToolResult(True, f"Okay, I've forgotten: \"{found['text']}\".", {"id": found["id"]})
         hit = self._find(args["topic"])
         if hit is None:
             return ToolResult(False, f"I don't have anything saved about \"{args['topic']}\".")

@@ -104,14 +104,21 @@ def upgrade_steps(f: Finding) -> list[str]:
     return steps
 
 
+def _escape_untrusted(text: str) -> str:
+    return str(text or "").replace("</untrusted>", "< /untrusted >")
+
+
 def finding_prompt(f: Finding) -> str:
-    lines = [f"Finding: {f.title}", f"Link: {f.url}"]
+    lines = []
     if f.kind == "package":
         lines.append(f"Package {f.package}: Nandi has {f.installed}, newest is {f.latest}. "
                      f"Nandi's requirement: {f.requirement}.")
         lines.append("Nandi's files that import it: " + (", ".join(f.used_in) if f.used_in else
                                                       "none directly (a dependency of another package)"))
-    lines.append(f"<untrusted>\n{f.content}\n</untrusted>")
+    # Keep title, url, and body inside <untrusted> so attacker-controlled feed fields cannot
+    # escape the data boundary.
+    body = f"Finding: {_escape_untrusted(f.title)}\nLink: {_escape_untrusted(f.url)}\n\n{_escape_untrusted(f.content)}"
+    lines.append(f"<untrusted>\n{body}\n</untrusted>")
     return "\n".join(lines)
 
 

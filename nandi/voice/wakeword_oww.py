@@ -61,6 +61,8 @@ class OpenWakeWordDetector(WakeWord):
                 data, _ = stream.read(frame)
                 scores = self._model.predict(data[:, 0])
                 if scores.get(self.model_name, 0.0) >= self.threshold:
+                    if hasattr(self._model, "reset"):
+                        self._model.reset()
                     log.info("wake word detected", extra={"phrase": self.model_name})
                     return True
         return False

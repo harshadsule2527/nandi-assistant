@@ -27,8 +27,11 @@ from .permissions import Permissions
 
 # Never open these: they run code instead of showing a document.
 BLOCKED_EXTENSIONS = {
-    ".exe", ".bat", ".cmd", ".com", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse", ".wsf",
-    ".wsh", ".msi", ".msp", ".scr", ".pif", ".lnk", ".url", ".reg", ".hta", ".cpl", ".jar",
+    ".exe", ".bat", ".cmd", ".com", ".ps1", ".psm1", ".ps2", ".psd1", ".ps1xml",
+    ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".msi", ".msp", ".scr", ".pif",
+    ".lnk", ".url", ".reg", ".hta", ".cpl", ".jar", ".py", ".pyw", ".msc", ".chm",
+    ".msix", ".appx", ".iso", ".vhd", ".vhdx", ".docm", ".xlsm", ".pptm", ".xll",
+    ".sct", ".library-ms", ".search-ms", ".diagcab",
     ".appref-ms", ".application", ".gadget", ".inf", ".sys", ".dll",
 }
 
@@ -145,7 +148,12 @@ class OpenFileTool(Tool):
                     s = score(name, normalize(path.stem if not is_dir else entry)) if name else 75.0
                     if s >= _MIN_SCORE:
                         try:
-                            mtime = path.stat().st_mtime
+                            resolved = path.resolve()
+                            if not self.permissions.is_read_allowed(resolved):
+                                continue
+                            if not is_dir and resolved.suffix.lower() in BLOCKED_EXTENSIONS:
+                                continue
+                            mtime = resolved.stat().st_mtime
                         except OSError:
                             continue
                         hits.append((s, mtime, path))
@@ -193,13 +201,19 @@ class OpenFileTool(Tool):
                 if not hits:
                     return ToolResult(False, f"I couldn't find anything matching \"{query}\" in your folders.")
                 target, others = hits[0][2], [h[2] for h in hits[1:]]
-        if target.suffix.lower() in BLOCKED_EXTENSIONS:
+        try:
+            resolved = target.resolve()
+        except OSError as exc:
+            return ToolResult(False, f"I couldn't inspect {target.name}: {exc}")
+        if not self.permissions.is_read_allowed(resolved):
+            return ToolResult(False, f"I'm not allowed to open things in {resolved.parent}.")
+        if target.suffix.lower() in BLOCKED_EXTENSIONS or resolved.suffix.lower() in BLOCKED_EXTENSIONS:
             return ToolResult(False, f"{target.name} is a program or script; I only open documents and folders.")
         try:
-            self.opener(str(target))
+            self.opener(str(resolved))
         except OSError as exc:
             return ToolResult(False, f"I found {target.name} but couldn't open it: {exc}")
         msg = f"Opening {target.name} from {target.parent}."
         if others:
             msg += f" (Also found: {', '.join(p.name for p in others[:3])}.)"
-        return ToolResult(True, msg, {"path": str(target), "others": [str(p) for p in others]})
+        return ToolResult(True, msg, {"path": str(resolved), "others": [str(p) for p in others]})

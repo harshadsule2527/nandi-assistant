@@ -34,9 +34,12 @@ def shutting_down() -> bool:
     return _SHUTDOWN.is_set()
 
 
+def reset_shutdown() -> None:
+    """Clear the module shutdown flag (for tests or controlled in-process restarts)."""
+    _SHUTDOWN.clear()
+
+
 def _kill_tree(proc: subprocess.Popen) -> None:
-    if proc.poll() is not None:
-        return
     try:
         if os.name == "nt":
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
@@ -44,7 +47,8 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         else:
             os.killpg(proc.pid, signal.SIGKILL)
     except (OSError, subprocess.SubprocessError):
-        proc.kill()
+        if proc.poll() is None:
+            proc.kill()
     try:
         proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
@@ -53,8 +57,8 @@ def _kill_tree(proc: subprocess.Popen) -> None:
 
 def stop_children() -> None:
     """Nandi is exiting: stop every running step, and start no more."""
-    _SHUTDOWN.set()
     with _active_lock:
+        _SHUTDOWN.set()
         procs = list(_active)
     for proc in procs:
         _kill_tree(proc)
@@ -71,9 +75,11 @@ def stoppable_runner(stopped: Callable[[], bool], poll_secs: float = 1.0):
                  else {"start_new_session": True})
         # Output goes to a file, not a pipe: nothing to drain while we wait.
         with tempfile.TemporaryFile() as out:
-            proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdout=out,
-                                    stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **extra)
             with _active_lock:
+                if shutting_down() or stopped():
+                    return STOPPED_RC, "[not started: Nandi is busy or exiting]"
+                proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdout=out,
+                                        stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **extra)
                 _active.add(proc)
             note, rc = "", None
             deadline = time.monotonic() + timeout

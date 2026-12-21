@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import base64
 import ctypes
+import http.client
 import io
 import re
 import sys
@@ -86,6 +87,30 @@ def pick_monitor(monitors: list[dict], point: tuple[int, int] | None) -> dict:
             if m["left"] <= x < m["left"] + m["width"] and m["top"] <= y < m["top"] + m["height"]:
                 return m
     return next((m for m in screens if m.get("is_primary")), screens[0])
+
+
+def _sensitive_foreground_app() -> str | None:
+    """Display name of the foreground app if it's a password manager / credential prompt."""
+    if sys.platform != "win32":
+        return None
+    try:
+        from ..windows import AppNamer, window_process
+        from .desktop_click import SENSITIVE_APPS
+        from .fuzzy import normalize
+
+        hwnd = ctypes.windll.user32.GetForegroundWindow()
+        if not hwnd:
+            return None
+        owner = window_process(hwnd)
+        if owner is None:
+            return None
+        app, exe = AppNamer().name(owner[1])
+        names = {normalize(app), exe}
+        if (names & SENSITIVE_APPS) or any(d and d in n for d in SENSITIVE_APPS for n in names):
+            return app or exe
+    except Exception:  # noqa: BLE001
+        return None
+    return None
 
 
 def capture_png(max_side: int = 1920) -> bytes:
@@ -296,6 +321,10 @@ class ScreenReadTool(Tool):
 
     def _look(self, args: dict) -> ToolResult:
         question = str(args.get("question") or DEFAULT_QUESTION)
+        if self.capture is capture_png:
+            sensitive = _sensitive_foreground_app()
+            if sensitive:
+                return ToolResult(False, f"I won't look at your screen while {sensitive} is in front.")
         try:
             if not self.backend.has_model(self.settings.model):
                 return ToolResult(False, "I can't see your screen yet: the vision model isn't "
@@ -325,7 +354,7 @@ class ScreenReadTool(Tool):
                                                num_ctx=self.settings.num_ctx,
                                                num_predict=self.settings.num_predict,
                                                temperature=self.settings.temperature)).strip()
-        except (RuntimeError, OSError) as exc:
+        except (RuntimeError, OSError, ValueError, http.client.HTTPException) as exc:
             log.warning("vision model failed: %s", exc)
             return ToolResult(False, f"I couldn't read your screen: {exc}")
         finally:

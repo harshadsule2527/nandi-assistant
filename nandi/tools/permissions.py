@@ -55,18 +55,40 @@ class Permissions:
 
     @staticmethod
     def _within(path: Path, bases: list[Path]) -> bool:
-        path = path.resolve()
+        try:
+            resolved = path.resolve()
+        except OSError:
+            return False
         for base in bases:
             try:
-                path.relative_to(base.resolve())
+                resolved.relative_to(base.resolve())
                 return True
-            except ValueError:
+            except (ValueError, OSError):
                 continue
         return False
 
+    @staticmethod
+    def _dedup_dirs(paths: list[Path]) -> list[Path]:
+        """Deduplicate directories and drop paths already covered by a parent in the list."""
+        resolved: list[tuple[Path, Path]] = []
+        for p in paths:
+            try:
+                rp = p.resolve()
+            except OSError:
+                continue
+            if any(rp == existing for _, existing in resolved):
+                continue
+            resolved.append((p, rp))
+        out: list[Path] = []
+        for orig, rp in resolved:
+            if any(rp != other and rp.is_relative_to(other) for _, other in resolved):
+                continue
+            out.append(orig)
+        return out
+
     def allow_read_dirs(self) -> list[Path]:
         # Anywhere Nandi may write, it may also read.
-        return self._dirs("allow_read") + self._dirs("allow_write")
+        return self._dedup_dirs(self._dirs("allow_read") + self._dirs("allow_write"))
 
     def allow_write_dirs(self) -> list[Path]:
         return self._dirs("allow_write")
@@ -123,7 +145,11 @@ class Permissions:
         except ValueError:
             return False
         for entry in self._section("commands").get("allow", []) or []:
-            prefix = [t.lower() for t in split_command(entry)]
+            try:
+                prefix = [t.lower() for t in split_command(str(entry))]
+            except ValueError:
+                log.warning("ignoring malformed command allow entry: %r", entry)
+                continue
             if prefix and tokens[:len(prefix)] == prefix:
                 return True
         return False

@@ -68,7 +68,7 @@ def _run_in_process(session: str) -> None:
                 print(f"\n[error] {exc}")
             print("\n")
     finally:
-        memory.close()
+        orch.close()
         print("bye.")
 
 
@@ -85,14 +85,18 @@ def _run_remote(url: str, session: str) -> None:
     while True:
         try:
             user = input("you> ").lstrip("﻿").strip()
-        except EOFError:
+        except (EOFError, KeyboardInterrupt):
+            print()
             break
         if not user:
             continue
-        if user in ("/exit", "/quit"):
+        if user.lower() in ("/exit", "/quit", "exit", "quit", "bye", "bye."):
             break
         if user == "/help":
             _print_help()
+            continue
+        if user == "/clear":
+            print("[/clear is only available in local chat; start a new --session instead]\n")
             continue
         payload = json.dumps({"message": user, "session": session}).encode("utf-8")
         req = urllib.request.Request(f"{url}/chat", data=payload,

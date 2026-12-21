@@ -293,7 +293,7 @@ def main(config, models: list[str] | None = None, cases_path: str | None = None,
                 report = run_eval(orch, cases, model=model,
                                   progress=lambda r: print("." if r.ok else "x", end="", flush=True))
             finally:
-                orch.memory.close()
+                orch.close()
                 for tool in orch.registry.tools:
                     for attr in ("store", "ltm"):
                         handle = getattr(tool, attr, None)

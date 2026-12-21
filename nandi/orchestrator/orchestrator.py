@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from dataclasses import dataclass
 from typing import Callable, Iterator
@@ -278,6 +279,7 @@ class Orchestrator:
         self.audit = audit
         self.confirm_timeout = float(config.get("tools", "confirm_timeout_secs", default=60))
         self.keep_request_text = bool(config.get("dashboard", "keep_request_text", default=True))
+        self._state_lock = threading.Lock()
         self._pending: dict[str, _Pending] = {}
         self.persona = config.get("app", "persona", default="You are Nandi, a helpful assistant.")
         self.context_turns = int(config.get("memory", "context_turns", default=12))
@@ -390,7 +392,8 @@ class Orchestrator:
     def awaiting_answer(self, session: str) -> bool:
         """Whether ``session`` has a "Should I ...?" waiting for a yes or no (and not yet
         expired), so a bare "okay" or "yeah" is an answer, not filler."""
-        pending = self._pending.get(session)
+        with self._state_lock:
+            pending = self._pending.get(session)
         return pending is not None and time.monotonic() < pending.expires
 
     def handle_stream(self, user_text: str, session: str,
@@ -418,7 +421,8 @@ class Orchestrator:
     def _turn(self, user_text: str, session: str, extra_system: str | None,
               cancelled: Callable[[], bool] = _never) -> Iterator[str]:
         # 0) A parked confirmation gets first claim on this turn.
-        pending = self._pending.pop(session, None)
+        with self._state_lock:
+            pending = self._pending.pop(session, None)
         if pending is not None:
             msg = self._resolve_pending(pending, user_text, session, cancelled)
             if msg is not None:
@@ -799,8 +803,9 @@ class Orchestrator:
             return invalid.message
         self._stop_if(cancelled, session, tool, action, args)
         if self._needs_confirmation(action):
-            self._pending[session] = _Pending(tool, args, action,
-                                              time.monotonic() + self.confirm_timeout)
+            with self._state_lock:
+                self._pending[session] = _Pending(tool, args, action,
+                                                  time.monotonic() + self.confirm_timeout)
             self._audit(session, tool, action, args, "awaiting_confirmation")
             return f"Should I {tool.describe(args)}? Say yes or no."
         return self._execute(tool, args, action, session)
@@ -847,3 +852,31 @@ class Orchestrator:
     def handle(self, user_text: str, session: str, extra_system: str | None = None) -> str:
         """Non-streaming convenience used by the HTTP service and voice loop."""
         return "".join(self.handle_stream(user_text, session, extra_system=extra_system)).strip()
+
+    def close(self) -> None:
+        """Release owned DB handles, heavy-model rewarm timer, and tool stores cleanly."""
+        if self.heavy is not None:
+            try:
+                self.heavy.cancel_rewarm()
+            except Exception:  # noqa: BLE001
+                pass
+        if hasattr(self.backend, "stop"):
+            try:
+                self.backend.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        for handle in (self.memory, self.ltm, self.audit):
+            if handle is not None and hasattr(handle, "close"):
+                try:
+                    handle.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        if self.registry is not None:
+            for tool in getattr(self.registry, "_static", []):
+                for attr in ("store", "usage"):
+                    h = getattr(tool, attr, None)
+                    if h is not None and hasattr(h, "close"):
+                        try:
+                            h.close()
+                        except Exception:  # noqa: BLE001
+                            pass

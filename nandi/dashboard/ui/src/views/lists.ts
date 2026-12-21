@@ -10,8 +10,12 @@ const crumbs = (...parts: [string, string?][]) =>
 const loading = (view: HTMLElement, crumb: string) => { view.innerHTML = `${crumb}<section class="panel"><p class="quiet">Loading…</p></section>`; };
 const failedTo = (view: HTMLElement, what: string, err: unknown) => {
   const s = view.querySelector("section");
-  if (s) s.innerHTML = `<p class="quiet">Couldn't load ${what}: ${esc((err as Error).message)}</p>`;
+  if (s) s.innerHTML = `<p class="quiet">Couldn't load ${esc(what)}: ${esc((err as Error).message)}</p>`;
 };
+
+let capsSeq = 0;
+let svcsSeq = 0;
+let logsSeq = 0;
 
 // ---------------------------------------------------------------- capabilities
 
@@ -23,10 +27,12 @@ interface Capability {
 const CAP_STATUS: Record<string, StatusKey> = { Executing: "running", Failed: "failed", Disabled: "unknown", Idle: "idle", "Never used": "unknown" };
 
 export async function renderCapabilities(view: HTMLElement, name?: string): Promise<void> {
+  const seq = ++capsSeq;
   const crumb = name ? crumbs(["Capabilities", "#/capabilities"], [name]) : crumbs(["Capabilities"]);
   loading(view, crumb);
   let data: { store: string; capabilities: Capability[] };
-  try { data = await api(`/api/capabilities?days=7`); } catch (err) { return failedTo(view, "capabilities", err); }
+  try { data = await api(`/api/capabilities?days=7`); } catch (err) { if (seq === capsSeq) failedTo(view, "capabilities", err); return; }
+  if (seq !== capsSeq) return;
   const now = store.now();
   if (!name) {
     const caps = data.capabilities;
@@ -93,12 +99,14 @@ interface Service { name: string; state: string; status: string; detail: string;
 const SERVICE_KEY: Record<string, StatusKey> = { Online: "ok", Degraded: "warn", Offline: "fail", Unknown: "unknown" };
 
 export async function renderServices(view: HTMLElement, name?: string): Promise<void> {
+  const seq = ++svcsSeq;
   const crumb = name ? crumbs(["System", "#/system"], [checkName(name)]) : crumbs(["Services"]);
   loading(view, crumb);
   const now = store.now();
   if (!name) {
     let data: { services: Service[]; interval_secs: number };
-    try { data = await api(`/api/services`); } catch (err) { return failedTo(view, "services", err); }
+    try { data = await api(`/api/services`); } catch (err) { if (seq === svcsSeq) failedTo(view, "services", err); return; }
+    if (seq !== svcsSeq) return;
     const procs = store.processes;
     view.innerHTML = `${crumb}
     <section class="panel enter">
@@ -126,7 +134,8 @@ export async function renderServices(view: HTMLElement, name?: string): Promise<
     return;
   }
   let data: { history: { ts: number; status: string; detail: string; ms: number | null }[]; since: number };
-  try { data = await api(`/api/services/${encodeURIComponent(name)}?hours=24`); } catch (err) { return failedTo(view, checkName(name), err); }
+  try { data = await api(`/api/services/${encodeURIComponent(name)}?hours=24`); } catch (err) { if (seq === svcsSeq) failedTo(view, checkName(name), err); return; }
+  if (seq !== svcsSeq) return;
   const hist = data.history;
   const last = hist[hist.length - 1];
   const stale = !last || now - last.ts > 2 * store.intervalSecs;
@@ -158,7 +167,8 @@ function drawStrip(hist: { ts: number; status: string; detail: string; ms: numbe
   const svg = $<SVGSVGElement>("#svc-strip");
   if (!svg) return;
   const w = svg.clientWidth || 1000, H = 70, pad = 8;
-  const xs = (ts: number) => pad + ((ts - lo) / (hi - lo)) * (w - 2 * pad);
+  const span = Math.max(1e-6, hi - lo);
+  const xs = (ts: number) => pad + ((ts - lo) / span) * (w - 2 * pad);
   svg.setAttribute("viewBox", `0 0 ${w} ${H}`);
   const ns = "http://www.w3.org/2000/svg";
   const add = (name: string, a: Record<string, string | number>) => { const n = document.createElementNS(ns, name); for (const [k, v] of Object.entries(a)) n.setAttribute(k, String(v)); svg.appendChild(n); return n; };
@@ -221,6 +231,7 @@ export async function renderLogs(view: HTMLElement, trace?: string): Promise<voi
 }
 
 export async function loadLogs(view: HTMLElement): Promise<void> {
+  const seq = ++logsSeq;
   const f = logFilters, box = $("#log-box", view);
   if (!box) return;
   const p = new URLSearchParams({ since: String(store.now() - f.since * 60), level: String(f.level), limit: "500" });
@@ -228,7 +239,8 @@ export async function loadLogs(view: HTMLElement): Promise<void> {
   if (f.trace && /^[0-9a-zA-Z]+$/.test(f.trace)) p.set("trace", f.trace);
   if (f.q) p.set("q", f.q);
   let data: { logs: LogRow[] };
-  try { data = await api(`/api/logs?${p}`); } catch (err) { box.innerHTML = `<p class="quiet">Couldn't load the logs: ${esc((err as Error).message)}</p>`; return; }
+  try { data = await api(`/api/logs?${p}`); } catch (err) { if (seq === logsSeq) box.innerHTML = `<p class="quiet">Couldn't load the logs: ${esc((err as Error).message)}</p>`; return; }
+  if (seq !== logsSeq) return;
   const now = store.now();
   const html = data.logs.length ? `<p class="hint" style="margin-bottom:8px">${data.logs.length}${data.logs.length === 500 ? "+ (the newest 500)" : ""} lines</p>
     <div class="logs loglist">${data.logs.map(l => `<div class="logrow ${l.level === "WARNING" ? "w" : l.level === "ERROR" || l.level === "CRITICAL" ? "e" : ""}">

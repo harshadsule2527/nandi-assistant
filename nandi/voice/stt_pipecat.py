@@ -60,6 +60,28 @@ from .transcript_filter import phantom_reason, weak_segment
 log = get_logger("nandi.voice.stt")
 
 
+def _discard_check(check: asyncio.Future | None) -> None:
+    """Cancel or consume any exception on an abandoned OwnerCheck future."""
+    if check is None:
+        return
+    if not check.done():
+        check.cancel()
+
+        def _swallow(f: asyncio.Future) -> None:
+            try:
+                if not f.cancelled():
+                    f.exception()
+            except Exception:  # noqa: BLE001
+                pass
+
+        check.add_done_callback(_swallow)
+    elif not check.cancelled():
+        try:
+            check.exception()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 class OwnerCheck:
     """Scores a stretch of speech against your voice profile (in a thread, alongside the
     transcription) and marks its transcript ``user_id = "owner"`` when it is you.
@@ -84,11 +106,16 @@ class OwnerCheck:
         """Mark ``frame`` as yours if it is; False when it must be dropped instead."""
         mine = False
         if check is not None:
-            score = await check
-            mine = score >= self.threshold
-            tag_frame(frame, score=score)   # the wake gate reports it (voice/diagnostics.py)
-            log.info("voice check", extra={"score": round(score, 3), "yours": mine,
-                                           "heard": frame.text.strip()[:80]})
+            try:
+                score = await check
+            except Exception:  # noqa: BLE001 - speaker check failure must never crash STT
+                log.exception("voice check failed; treating speech as unverified")
+                score = 0.0
+            else:
+                mine = score >= self.threshold
+                tag_frame(frame, score=score)   # the wake gate reports it (voice/diagnostics.py)
+                log.info("voice check", extra={"score": round(score, 3), "yours": mine,
+                                               "heard": frame.text.strip()[:80]})
         if mine:
             frame.user_id = OWNER
             return True
@@ -183,8 +210,7 @@ class NandiWhisperSTT(WhisperSTTService):
             if keep_turn:
                 await _keep(self._keeper, audio, text)
         finally:
-            if check is not None and not check.done():
-                check.cancel()
+            _discard_check(check)
 
 
 # -- sherpa-onnx, offline (Parakeet) ------------------------------------------------------
@@ -192,7 +218,8 @@ class NandiWhisperSTT(WhisperSTTService):
 class SherpaSegmentedSTT(SegmentedSTTService):
     def __init__(self, *, recognizer: SherpaOfflineRecognizer, owner: OwnerCheck | None = None,
                  keeper: TurnKeeper | None = None, **kwargs):
-        super().__init__(settings=STTSettings(model=recognizer.cfg.model, language="en"),
+        super().__init__(settings=STTSettings(model=recognizer.cfg.model,
+                                              language=recognizer.cfg.language or "en"),
                          **kwargs)
         self._rec = recognizer
         self._owner = owner
@@ -230,11 +257,13 @@ class SherpaSegmentedSTT(SegmentedSTTService):
             if keep_turn:
                 await _keep(self._keeper, audio, text)
         finally:
-            if check is not None and not check.done():
-                check.cancel()
+            _discard_check(check)
 
 
 # -- sherpa-onnx, streaming (Nemotron) ------------------------------------------------------
+
+_MAX_SEGMENT_BYTES = 60 * RATE * 2     # cap single-turn buffer at 60 s (~1.9 MB)
+
 
 class SherpaStreamingSTT(STTService):
     """A session opens when voice detection hears speech (fed the last ``preroll_secs`` of
@@ -278,7 +307,9 @@ class SherpaStreamingSTT(STTService):
             while self._preroll_bytes > self._preroll_max and len(self._preroll) > 1:
                 self._preroll_bytes -= len(self._preroll.popleft())
             return
-        self._segment += audio
+        if len(self._segment) < _MAX_SEGMENT_BYTES:
+            room = _MAX_SEGMENT_BYTES - len(self._segment)
+            self._segment += audio[:room]
         self._pending += audio
         if len(self._pending) < self._batch_bytes:
             return
@@ -334,8 +365,7 @@ class SherpaStreamingSTT(STTService):
             log.exception("streaming transcription failed")
             await self.push_error(f"{self}: transcription failed: {exc}", exception=exc)
         finally:
-            if check is not None and not check.done():
-                check.cancel()
+            _discard_check(check)
 
 
 # -- choosing one ----------------------------------------------------------------------------
@@ -350,7 +380,8 @@ def build_stt(config, owner: OwnerCheck | None = None,
     if cfg.engine == "whisper":
         return NandiWhisperSTT(
             owner=owner, keeper=keeper, device="cpu", compute_type=cfg.compute_type,
-            settings=WhisperSTTService.Settings(model=cfg.model, hotwords=cfg.hotwords or None))
+            settings=WhisperSTTService.Settings(
+                model=cfg.model, language=cfg.language or None, hotwords=cfg.hotwords or None))
     from .asr import make_recognizer
 
     log.info("loading speech recogniser", extra={"engine": cfg.engine, "model": cfg.model})

@@ -148,15 +148,27 @@ def _last_user_text(context) -> str:
 
 
 def strip_wake_phrase(text: str, phrases: list[str]) -> str:
-    """Drop a leading wake phrase ("Hey Nandi, open notepad" -> "open notepad")."""
+    """Drop leading wake phrase(s) ("Hey Nandi, hey Nandi, open notepad" -> "open notepad")."""
     import re
 
-    for phrase in sorted(phrases, key=len, reverse=True):  # longest first: "hey nandi" before "nandi"
-        pattern = r"^\W*" + r"\W*\s*".join(re.escape(w) for w in phrase.split()) + r"\b[\s,.!?:;-]*"
-        stripped = re.sub(pattern, "", text, count=1, flags=re.IGNORECASE)
-        if stripped != text:
-            return stripped.strip()
-    return text.strip()
+    valid = sorted((p.strip() for p in phrases if p and p.strip()), key=len, reverse=True)
+    patterns = [
+        re.compile(r"^\W*" + r"\W*\s*".join(re.escape(w) for w in p.split()) + r"\b[\s,.!?:;-]*",
+                   re.IGNORECASE)
+        for p in valid
+    ]
+    current = text.strip()
+    while current:
+        changed = False
+        for pat in patterns:
+            stripped = pat.sub("", current, count=1).strip()
+            if stripped != current:
+                current = stripped
+                changed = True
+                break
+        if not changed:
+            break
+    return current
 
 
 def normalize_phrase(text: str) -> str:
@@ -198,6 +210,38 @@ def _count_user_messages(context) -> int:
         return 0
 
 
+_MAX_CONTEXT_MESSAGES = 80
+_UNSPOKEN_MERGE_SECS = 15.0
+
+
+def _prev_role_before_last_user(context) -> str | None:
+    """Role of the message immediately preceding the latest user message, if any."""
+    try:
+        msgs = list(context.get_messages())
+    except Exception:  # noqa: BLE001
+        return None
+    for idx in range(len(msgs) - 1, -1, -1):
+        m = msgs[idx]
+        role = m.get("role") if isinstance(m, dict) else getattr(m, "role", None)
+        if role == "user":
+            if idx == 0:
+                return None
+            prev = msgs[idx - 1]
+            return prev.get("role") if isinstance(prev, dict) else getattr(prev, "role", None)
+    return None
+
+
+def _trim_context(context, max_messages: int = _MAX_CONTEXT_MESSAGES) -> int:
+    """Keep Pipecat's LLMContext bounded in long sessions; return the new user-message count."""
+    try:
+        msgs = context.get_messages()
+        if isinstance(msgs, list) and len(msgs) > max_messages:
+            del msgs[:-max_messages]
+    except Exception:  # noqa: BLE001
+        pass
+    return _count_user_messages(context)
+
+
 def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[str] | None = None,
                              call_phrases: list[str] | None = None,
                              sleep_phrases: list[str] | None = None,
@@ -208,9 +252,13 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
     phrase on its own ("go to sleep") gets ``sleep_reply`` and calls ``on_sleep`` (only
     when there is a wake gate to put to sleep).
     """
+    import time
+
     calls = {normalize_phrase(p) for p in call_phrases or []}
     sleeps = {normalize_phrase(p) for p in sleep_phrases or []} if on_sleep else set()
     from pipecat.frames.frames import (
+        BotSpeakingFrame,
+        BotStartedSpeakingFrame,
         Frame,
         LLMContextFrame,
         LLMFullResponseEndFrame,
@@ -226,13 +274,37 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
             self._session = session
             self._answered = 0  # user messages already answered (never answer one twice)
             self._asked = False  # Nandi's last reply asked something: filler may answer it
+            # Pause-split recovery: if a continuation arrives before the previous reply ever
+            # started playing on the speakers, roll back the unspoken turn and answer once.
+            self._unspoken: tuple[str, int | None, float, bool] | None = None
 
         async def process_frame(self, frame: "Frame", direction: "FrameDirection"):
             await super().process_frame(frame, direction)
+            if isinstance(frame, (BotStartedSpeakingFrame, BotSpeakingFrame)):
+                self._unspoken = None
             if isinstance(frame, LLMContextFrame):
                 await self._answer(frame)
             else:
                 await self.push_frame(frame, direction)
+
+        def _memory_mark(self) -> int | None:
+            memory = getattr(self._orch, "memory", None)
+            if memory is not None and hasattr(memory, "last_id"):
+                try:
+                    return int(memory.last_id(self._session))
+                except Exception:  # noqa: BLE001
+                    return None
+            return None
+
+        def _rollback_memory(self, mark: int | None) -> None:
+            if mark is None:
+                return
+            memory = getattr(self._orch, "memory", None)
+            if memory is not None and hasattr(memory, "delete_after"):
+                try:
+                    memory.delete_after(self._session, mark)
+                except Exception:  # noqa: BLE001
+                    log.debug("could not roll back unspoken turn from memory", exc_info=True)
 
         async def _answer(self, frame):
             context = getattr(frame, "context", None)
@@ -266,6 +338,7 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
                      else CALL_REPLY if said_alone in calls
                      else None)
             if quick is not None:
+                self._unspoken = None
                 if not text:
                     _report_wake(raw)
                 print(f"nandi> {quick}\n", flush=True)
@@ -276,6 +349,21 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
                     on_sleep()
                 return
 
+            # If the previous reply never started speaking (no BotStartedSpeakingFrame) and a
+            # continuation fragment arrived right after, combine them into one request and
+            # drop the unspoken first turn from memory so history keeps only what was spoken.
+            unspoken, self._unspoken = self._unspoken, None
+            if (unspoken is not None
+                    and text == raw.strip()
+                    and time.monotonic() - unspoken[2] <= _UNSPOKEN_MERGE_SECS
+                    and (unspoken[3] or _prev_role_before_last_user(context) == "assistant")):
+                prev_text, prev_mark, _ts, _interrupted = unspoken
+                self._rollback_memory(prev_mark)
+                text = f"{prev_text} {text}".strip()
+                log.info("merged pause-split voice turn",
+                         extra={"session": self._session, "merged": text})
+
+            mem_mark = self._memory_mark()
             said: list[str] = []
 
             async def speak(chunk: str) -> None:
@@ -292,13 +380,16 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
                 # Barge-in: Pipecat cancels this task when you start talking over Nandi.
                 # relay_stream has set ``stop``: the model stops, and an action it chose
                 # but hasn't run yet is skipped.
+                self._unspoken = (text, mem_mark, time.monotonic(), True)
                 log.info("voice turn interrupted", extra={"session": self._session})
                 print(f"nandi> {''.join(said).strip()} [interrupted]\n", flush=True)
                 raise
             reply = "".join(said).strip()
+            self._unspoken = (text, mem_mark, time.monotonic(), False)
             self._asked = "?" in reply
             print(f"nandi> {reply}\n", flush=True)
             await self.push_frame(LLMFullResponseEndFrame())
+            self._answered = _trim_context(context)
 
         def _awaiting_answer(self) -> bool:
             try:
@@ -331,6 +422,7 @@ def setup_echo_cancellation(config):
     return EchoCanceller(
         rate=DEVICE_RATE,
         noise_suppression=bool(config.get("voice", "noise_suppression", default=True)),
+        auto_gain_control=bool(config.get("voice", "auto_gain_control", default=True)),
     )
 
 
@@ -530,7 +622,26 @@ def _turn_keeper(config, wake, verifier, force: bool = False):
     return TurnKeeper(root, model=ASRConfig.from_config(config).model, wanted=wanted)
 
 
-async def _run(config, announcer: VoiceAnnouncer | None = None, keep_turns: bool = False) -> None:
+def _build_transcript_observer(on_transcript):
+    """Observe every final TranscriptionFrame passing downstream (used by ``echo-check``)."""
+    from pipecat.frames.frames import Frame, TranscriptionFrame
+    from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+
+    class TranscriptObserver(FrameProcessor):
+        async def process_frame(self, frame: "Frame", direction: "FrameDirection"):
+            await super().process_frame(frame, direction)
+            if direction == FrameDirection.DOWNSTREAM and isinstance(frame, TranscriptionFrame):
+                try:
+                    on_transcript(frame.text)
+                except Exception:  # noqa: BLE001
+                    log.debug("transcript observer failed", exc_info=True)
+            await self.push_frame(frame, direction)
+
+    return TranscriptObserver()
+
+
+async def _run(config, announcer: VoiceAnnouncer | None = None, keep_turns: bool = False, *,
+               on_transcript=None) -> None:
     from pipecat.audio.vad.silero import SileroVADAnalyzer
     from pipecat.pipeline.pipeline import Pipeline
     from pipecat.pipeline.worker import PipelineParams, PipelineWorker, ProcessorUnusablePolicy
@@ -544,149 +655,153 @@ async def _run(config, announcer: VoiceAnnouncer | None = None, keep_turns: bool
 
     session = config.get("app", "default_session", default="default")
     orchestrator = nandi_app.build_orchestrator(config)
-
-    # Warm the model so the FIRST reply isn't a cold-load (first turn was ~13s).
-    print("[warming up model... a moment on first start]")
+    control = None
     try:
-        orchestrator.warmup(extra_system=VOICE_STYLE)
-    except Exception as exc:  # noqa: BLE001
-        log.debug("model warmup failed: %s", exc)
+        # Warm the model so the FIRST reply isn't a cold-load (first turn was ~13s).
+        print("[warming up model... a moment on first start]")
+        try:
+            orchestrator.warmup(extra_system=VOICE_STYLE)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("model warmup failed: %s", exc)
 
-    # Live levels and the mic mute, served to the dashboard (nandi/voice/control.py).
-    from .voice.control import MuteStore, VoiceMeter, mute_file, start_control
-    meter = VoiceMeter(MuteStore(mute_file(config)))
-    transport, mic_stages = _audio_io(config, meter)
-    if meter.muted:
-        print("[microphone muted: Nandi hears nothing. Unmute from the dashboard or with "
-              "python -m nandi mic on]", flush=True)
+        # Live levels and the mic mute, served to the dashboard (nandi/voice/control.py).
+        from .voice.control import MuteStore, VoiceMeter, mute_file, start_control
+        meter = VoiceMeter(MuteStore(mute_file(config)))
+        transport, mic_stages = _audio_io(config, meter)
+        if meter.muted:
+            print("[microphone muted: Nandi hears nothing. Unmute from the dashboard or with "
+                  "python -m nandi mic on]", flush=True)
 
-    wake_phrases = [str(p) for p in config.get("voice", "wake_phrases", default=[]) or []]
-    # Your voice, once you've enrolled: to wake on it in any words ([voice] voice_wake) and to
-    # answer only you once awake ([voice] voice_follow_ups). Both need a wake gate.
-    from .voice.speaker import setup_voice_check
-    owner_only = _owner_follow_ups(config)
-    verifier, voice_threshold, wake_on_voice = (setup_voice_check(config, owner_only)
-                                                if wake_phrases else (None, 0.0, False))
-    wake = None
-    if wake_phrases:
-        from .voice.voice_wake import VoiceWakeStrategy
-        wake = VoiceWakeStrategy(
-            phrases=wake_phrases,
-            timeout=float(config.get("voice", "wake_timeout_secs", default=30)),
-            voice=wake_on_voice,
-            verify=verifier is not None,
-            owner_follow_ups=owner_only,
-            guests_can_wake=bool(config.get("voice", "guests_can_wake", default=False)),
+        wake_phrases = [str(p) for p in config.get("voice", "wake_phrases", default=[]) or []]
+        # Your voice, once you've enrolled: to wake on it in any words ([voice] voice_wake) and to
+        # answer only you once awake ([voice] voice_follow_ups). Both need a wake gate.
+        from .voice.speaker import setup_voice_check
+        owner_only = _owner_follow_ups(config)
+        verifier, voice_threshold, wake_on_voice = (setup_voice_check(config, owner_only)
+                                                    if wake_phrases else (None, 0.0, False))
+        wake = None
+        if wake_phrases:
+            from .voice.voice_wake import VoiceWakeStrategy
+            wake = VoiceWakeStrategy(
+                phrases=wake_phrases,
+                timeout=float(config.get("voice", "wake_timeout_secs", default=30)),
+                voice=wake_on_voice,
+                verify=verifier is not None,
+                owner_follow_ups=owner_only,
+                guests_can_wake=bool(config.get("voice", "guests_can_wake", default=False)),
+            )
+
+        # Speech-to-text: [voice.stt] engine (Parakeet by default; see voice/asr.py). It also
+        # checks whether the speech is your voice: to wake on it, and once you have woken Nandi,
+        # to drop other voices (TV, other people) until it sleeps (voice/voice_wake.py).
+        from .voice.stt_pipecat import OwnerCheck, build_stt
+        owner = (OwnerCheck(verifier, voice_threshold, wanted=lambda: wake.needs_voice_check,
+                            only_owner=lambda: wake.only_owner)
+                 if verifier is not None else None)
+        stt = build_stt(config, owner=owner, app_names=_app_names(orchestrator),
+                        keeper=_turn_keeper(config, wake, verifier, keep_turns))
+
+        # Text-to-speech: [voice.tts] engine (Pocket TTS by default; see voice/tts_pipecat.py).
+        from .voice.tts_pipecat import build_tts
+        tts = build_tts(config)
+
+        wake_name = wake_phrases[0].title() if wake_phrases else ""
+        nandi_llm = _build_nandi_llm_processor(
+            orchestrator, session, wake_phrases,
+            call_phrases=[str(p) for p in config.get("voice", "call_phrases", default=[]) or []],
+            sleep_phrases=[str(p) for p in config.get("voice", "sleep_phrases", default=[]) or []],
+            on_sleep=wake.sleep if wake is not None else None,
+            sleep_reply=f'Okay. Say "{wake_name}" when you need me.')
+
+        from pipecat.audio.vad.vad_analyzer import VADParams
+        from pipecat.turns.user_turn_strategies import UserTurnStrategies
+
+        from .voice.barge_in import BargeInStartStrategy
+
+        # Silence before voice detection calls your speech finished. Pipecat's Smart Turn model
+        # (its default end-of-turn check) then decides whether the sentence is complete, and
+        # waits up to 3 s more if it isn't, so this needn't cover mid-sentence pauses. Parakeet and
+        # Whisper transcribe each piece of speech separately, though, so shorter means more and
+        # smaller pieces, each slower and less accurate; see [voice] vad_stop_secs.
+        vad = SileroVADAnalyzer(params=VADParams(
+            start_secs=float(config.get("voice", "vad_start_secs", default=0.1)),
+            stop_secs=float(config.get("voice", "vad_stop_secs", default=0.4)),
+            min_volume=float(config.get("voice", "vad_min_volume", default=0.25)),
+        ))
+
+        # Wake gate: ignore speech (TV, other people) until "Hey Nandi" or, once enrolled, until
+        # you talk to Nandi in any words; then stay awake for follow-ups until
+        # wake_timeout_secs of inactivity.
+        # Your turn starts as soon as you speak, but while Nandi is talking only real words
+        # interrupt it (not a cough, an "mm" or the TV).
+        start_strategies = [BargeInStartStrategy(
+            min_words=int(config.get("voice", "interrupt_min_words", default=2)),
+            phrases=[str(p) for p in config.get("voice", "interrupt_phrases", default=[]) or []],
+        )]
+        if wake is not None:
+            # Say in the terminal when Nandi starts and stops listening, so silence
+            # after the window closes doesn't look like a hang.
+            @wake.event_handler("on_wake_phrase_detected")
+            async def _on_wake(_strategy, phrase):
+                log.info("woke up", extra={"by": phrase})
+                _report_wake(str(phrase))
+                print(f"[listening{_cause_suffix(' - ')}]", flush=True)
+
+            @wake.event_handler("on_wake_phrase_timeout")
+            async def _on_sleep(strategy):
+                log.info("wake window closed")
+                cause = _cause_suffix("; last: ")
+                if strategy.listening_for_voice:
+                    print(f'[asleep - just talk to me, or say "{wake_name}"{cause}]', flush=True)
+                else:
+                    print(f'[asleep - say "{wake_name}" to wake me{cause}]', flush=True)
+
+            start_strategies = [wake, *start_strategies]
+
+        context = LLMContext()
+        user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
+            context,
+            user_params=LLMUserAggregatorParams(
+                vad_analyzer=vad,
+                user_turn_strategies=UserTurnStrategies(start=start_strategies),
+            ),
         )
 
-    # Speech-to-text: [voice.stt] engine (Parakeet by default; see voice/asr.py). It also
-    # checks whether the speech is your voice: to wake on it, and once you have woken Nandi,
-    # to drop other voices (TV, other people) until it sleeps (voice/voice_wake.py).
-    from .voice.stt_pipecat import OwnerCheck, build_stt
-    owner = (OwnerCheck(verifier, voice_threshold, wanted=lambda: wake.needs_voice_check,
-                        only_owner=lambda: wake.only_owner)
-             if verifier is not None else None)
-    stt = build_stt(config, owner=owner, app_names=_app_names(orchestrator),
-                    keeper=_turn_keeper(config, wake, verifier, keep_turns))
+        stt_stages = [stt, _build_transcript_observer(on_transcript)] if on_transcript else [stt]
+        stages = [*mic_stages, *stt_stages, user_aggregator, nandi_llm, tts, transport.output(),
+                  assistant_aggregator]
+        pipeline = Pipeline(stages)
 
-    # Text-to-speech: [voice.tts] engine (Pocket TTS by default; see voice/tts_pipecat.py).
-    from .voice.tts_pipecat import build_tts
-    tts = build_tts(config)
+        from .observability import tracing_enabled
 
-    wake_name = wake_phrases[0].title() if wake_phrases else ""
-    nandi_llm = _build_nandi_llm_processor(
-        orchestrator, session, wake_phrases,
-        call_phrases=[str(p) for p in config.get("voice", "call_phrases", default=[]) or []],
-        sleep_phrases=[str(p) for p in config.get("voice", "sleep_phrases", default=[]) or []],
-        on_sleep=wake.sleep if wake is not None else None,
-        sleep_reply=f'Okay. Say "{wake_name}" when you need me.')
+        worker = PipelineWorker(
+            pipeline,
+            params=PipelineParams(enable_metrics=True),
+            processor_unusable_policy=ProcessorUnusablePolicy.END,
+            # Pipecat's own spans (conversation, turn, STT, TTS) go to Nandi's telemetry store.
+            enable_tracing=tracing_enabled(),
+            conversation_id=session,
+        )
 
-    from pipecat.audio.vad.vad_analyzer import VADParams
-    from pipecat.turns.user_turn_strategies import UserTurnStrategies
-
-    from .voice.barge_in import BargeInStartStrategy
-
-    # Silence before voice detection calls your speech finished. Pipecat's Smart Turn model
-    # (its default end-of-turn check) then decides whether the sentence is complete, and
-    # waits up to 3 s more if it isn't, so this needn't cover mid-sentence pauses. Parakeet and
-    # Whisper transcribe each piece of speech separately, though, so shorter means more and
-    # smaller pieces, each slower and less accurate; see [voice] vad_stop_secs.
-    vad = SileroVADAnalyzer(params=VADParams(
-        stop_secs=float(config.get("voice", "vad_stop_secs", default=0.4)),
-    ))
-
-    # Wake gate: ignore speech (TV, other people) until "Hey Nandi" or, once enrolled, until
-    # you talk to Nandi in any words; then stay awake for follow-ups until
-    # wake_timeout_secs of inactivity.
-    # Your turn starts as soon as you speak, but while Nandi is talking only real words
-    # interrupt it (not a cough, an "mm" or the TV).
-    start_strategies = [BargeInStartStrategy(
-        min_words=int(config.get("voice", "interrupt_min_words", default=2)),
-        phrases=[str(p) for p in config.get("voice", "interrupt_phrases", default=[]) or []],
-    )]
-    if wake is not None:
-        # Say in the terminal when Nandi starts and stops listening, so silence
-        # after the window closes doesn't look like a hang.
-        @wake.event_handler("on_wake_phrase_detected")
-        async def _on_wake(_strategy, phrase):
-            log.info("woke up", extra={"by": phrase})
-            _report_wake(str(phrase))
-            print(f"[listening{_cause_suffix(' - ')}]", flush=True)
-
-        @wake.event_handler("on_wake_phrase_timeout")
-        async def _on_sleep(strategy):
-            log.info("wake window closed")
-            cause = _cause_suffix("; last: ")
-            if strategy.listening_for_voice:
-                print(f'[asleep - just talk to me, or say "{wake_name}"{cause}]', flush=True)
-            else:
-                print(f'[asleep - say "{wake_name}" to wake me{cause}]', flush=True)
-
-        start_strategies = [wake, *start_strategies]
-
-    context = LLMContext()
-    user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
-        context,
-        user_params=LLMUserAggregatorParams(
-            vad_analyzer=vad,
-            user_turn_strategies=UserTurnStrategies(start=start_strategies),
-        ),
-    )
-
-    stages = [*mic_stages, stt, user_aggregator, nandi_llm, tts, transport.output(),
-              assistant_aggregator]
-    pipeline = Pipeline(stages)
-
-    from .observability import tracing_enabled
-
-    worker = PipelineWorker(
-        pipeline,
-        params=PipelineParams(enable_metrics=True),
-        processor_unusable_policy=ProcessorUnusablePolicy.END,
-        # Pipecat's own spans (conversation, turn, STT, TTS) go to Nandi's telemetry store.
-        enable_tracing=tracing_enabled(),
-        conversation_id=session,
-    )
-
-    if verifier is not None:
-        followers = ("only you, until I sleep" if owner_only
-                     else "anyone, for follow-ups")
-        start = (f'Just talk to me (I know your voice), or say "{wake_name}"' if wake_on_voice
-                 else f'Say "{wake_name}" to start')
-        pause = ' "Go to sleep" pauses that.' if wake_on_voice else ""
-        print(f'Nandi (Pipecat) ready. {start}; once you wake me I listen to {followers}.'
-              f'{pause} Ctrl+C to stop.')
-    elif wake_phrases:
-        print(f'Nandi (Pipecat) ready. Say "{wake_name}" to start; it stays awake for '
-              'follow-ups. Ctrl+C to stop.')
-    else:
-        print('Nandi (Pipecat) ready. Just start talking. Ctrl+C to stop.')
-    control = start_control(config, meter)
-    try:
+        if verifier is not None:
+            followers = ("only you, until I sleep" if owner_only
+                         else "anyone, for follow-ups")
+            start = (f'Just talk to me (I know your voice), or say "{wake_name}"' if wake_on_voice
+                     else f'Say "{wake_name}" to start')
+            pause = ' "Go to sleep" pauses that.' if wake_on_voice else ""
+            print(f'Nandi (Pipecat) ready. {start}; once you wake me I listen to {followers}.'
+                  f'{pause} Ctrl+C to stop.')
+        elif wake_phrases:
+            print(f'Nandi (Pipecat) ready. Say "{wake_name}" to start; it stays awake for '
+                  'follow-ups. Ctrl+C to stop.')
+        else:
+            print('Nandi (Pipecat) ready. Just start talking. Ctrl+C to stop.')
+        control = start_control(config, meter)
         await _run_workers(worker, announcer)
     finally:
         if control is not None:
             control.stop()
+        orchestrator.close()
 
 
 def run_pipecat_voice(config=None, announcer: VoiceAnnouncer | None = None,

@@ -31,28 +31,28 @@ _NOBODY_SAYS = "zebra pineapple quartz"
 
 
 def run_echo_check(config, no_aec: bool = False) -> int:
-    from pipecat.frames.frames import TranscriptionFrame
-    from pipecat.services.whisper.stt import WhisperSTTService
+    import copy
 
     from .. import voice_pipecat as vp
+    from ..config import Config
 
-    voice = config.data.setdefault("voice", {})
+    data = copy.deepcopy(config.data)
+    voice = data.setdefault("voice", {})
     voice["wake_phrases"] = [_NOBODY_SAYS]
     voice["pipecat_log_level"] = "ERROR"
     voice["voice_wake"] = "off"             # count every transcript, whoever it sounds like
     if no_aec:
         voice["echo_cancellation"] = "off"
         voice["half_duplex"] = False
+    check_config = Config(data, root=config.root)
 
     heard: list[str] = []
-    original = WhisperSTTService.run_stt
 
-    async def run_stt(self, audio):
-        async for frame in original(self, audio):
-            if isinstance(frame, TranscriptionFrame) and frame.text.strip():
-                heard.append(frame.text.strip())
-                print(f"   mic heard: {frame.text.strip()!r}", flush=True)
-            yield frame
+    def on_transcript(text: str) -> None:
+        cleaned = text.strip()
+        if cleaned:
+            heard.append(cleaned)
+            print(f"   mic heard: {cleaned!r}", flush=True)
 
     announcer = vp.VoiceAnnouncer()
     done = threading.Event()
@@ -60,16 +60,20 @@ def run_echo_check(config, no_aec: bool = False) -> int:
     def speak_all():
         while announcer._worker is None and not done.is_set():
             time.sleep(0.2)
-        time.sleep(5)                       # models finish loading; a moment of room noise
+        if done.wait(5):                    # models finish loading; a moment of room noise
+            return
         for sentence in SENTENCES:
+            if done.is_set():
+                return
             print(f"Nandi says: {sentence}", flush=True)
             announcer.speak(sentence)
-            time.sleep(len(sentence) / 14 + 3)   # ~14 characters a second, then a pause
-        time.sleep(2)
+            if done.wait(len(sentence) / 14 + 3):  # ~14 characters a second, then a pause
+                return
+        done.wait(2)
         done.set()
 
     async def main():
-        task = asyncio.create_task(vp._run(config, announcer))
+        task = asyncio.create_task(vp._run(check_config, announcer, on_transcript=on_transcript))
         while not done.is_set():
             if task.done():                 # the pipeline failed to start
                 done.set()
@@ -82,12 +86,13 @@ def run_echo_check(config, no_aec: bool = False) -> int:
             pass
 
     print("Keep the room quiet for about a minute; Nandi will talk through the speakers.\n")
-    WhisperSTTService.run_stt = run_stt
+    speaker = threading.Thread(target=speak_all, daemon=True)
+    speaker.start()
     try:
-        threading.Thread(target=speak_all, daemon=True).start()
         asyncio.run(main())
     finally:
-        WhisperSTTService.run_stt = original
+        done.set()
+        speaker.join(timeout=2)
 
     mode = "echo cancellation and mic mute OFF" if no_aec else "normal settings"
     print(f"\n[{mode}] Nandi said {len(SENTENCES)} sentences; the mic picked up its voice "

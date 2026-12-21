@@ -142,9 +142,14 @@ def train(args) -> object:
     except torch.OutOfMemoryError as exc:
         raise SystemExit(f"the GPU ran out of memory ({str(exc).splitlines()[0][:120]}); try a "
                          f"smaller batch: nandi stt train --batch {max(1, args.batch // 2)}") from exc
-    state = torch.load(best.best_model_path, map_location="cpu", weights_only=False)["state_dict"]
-    model.load_state_dict(state)
-    emit("best", val_wer=round(float(best.best_model_score), 4), path=best.best_model_path)
+    if best.best_model_path:
+        state = torch.load(best.best_model_path, map_location="cpu", weights_only=False)["state_dict"]
+        model.load_state_dict(state)
+        emit("best", val_wer=(None if best.best_model_score is None
+                              else round(float(best.best_model_score), 4)),
+             path=best.best_model_path)
+    else:
+        emit("best", val_wer=None, path="")
     model.save_adapters(str(args.out / "adapter.pt"), name=ADAPTER)
     return model
 
@@ -209,7 +214,10 @@ def export(model, work: Path, out: Path, check_wav: Path) -> dict:
     got = ort.InferenceSession(str(out / "encoder.int8.onnx"), providers=["CPUExecutionProvider"]).run(
         None, {"audio_signal": feats.numpy(), "length": feat_len.numpy()})[0]
     shutil.rmtree(fp32, ignore_errors=True)            # 2.4 GB, not needed once quantised
-    return {"vocab_size": vocab, "int8_rel_diff": float(np.linalg.norm(got - want) / np.linalg.norm(want)),
+    shutil.rmtree(work / "checkpoints", ignore_errors=True)
+    denom = float(np.linalg.norm(want))
+    rel_diff = float(np.linalg.norm(got - want) / denom) if denom > 0 else 0.0
+    return {"vocab_size": vocab, "int8_rel_diff": rel_diff,
             "mb": {p.name: round(p.stat().st_size / 2**20, 1) for p in sorted(out.glob("*.onnx"))}}
 
 

@@ -65,6 +65,18 @@ class _JsonFormatter(logging.Formatter):
 _RESERVED = set(vars(logging.makeLogRecord({})).keys()) | {"message", "asctime"}
 
 
+class _SafeRotatingFileHandler(logging.handlers.RotatingFileHandler):
+    """RotatingFileHandler that tolerates Windows WinError 32 when another Nandi process
+    holds the log file open during rotation: keeps writing rather than crashing the log call."""
+
+    def doRollover(self) -> None:
+        try:
+            super().doRollover()
+        except PermissionError:
+            if self.stream is None and not self.delay:
+                self.stream = self._open()
+
+
 def setup_logging(level: str = "INFO", log_dir: str | Path = "logs",
                   console_level: str | None = None) -> None:
     """Configure root logging once. Safe to call multiple times."""
@@ -85,7 +97,7 @@ def setup_logging(level: str = "INFO", log_dir: str | Path = "logs",
         console.setLevel(getattr(logging, str(console_level).upper(), logging.WARNING))
     root.addHandler(console)
 
-    file_handler = logging.handlers.RotatingFileHandler(
+    file_handler = _SafeRotatingFileHandler(
         log_path / "nandi.log", maxBytes=2_000_000, backupCount=5, encoding="utf-8"
     )
     file_handler.setFormatter(_JsonFormatter())

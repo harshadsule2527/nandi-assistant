@@ -118,13 +118,20 @@ class FailoverBackend(ModelBackend):
 
     # -- the background check -------------------------------------------------------
     def start(self) -> "FailoverBackend":
-        if self._thread is None:
-            self._thread = threading.Thread(target=self._loop, name="nandi-backend-check", daemon=True)
-            self._thread.start()
+        with self._lock:
+            if self._thread is None:
+                self._stop.clear()
+                self._thread = threading.Thread(target=self._loop, name="nandi-backend-check", daemon=True)
+                self._thread.start()
         return self
 
     def stop(self) -> None:
         self._stop.set()
+        with self._lock:
+            t = self._thread
+            self._thread = None
+        if t is not None and t.is_alive():
+            t.join(timeout=2)
 
     def _loop(self) -> None:
         while not self._stop.wait(self.probe_secs):

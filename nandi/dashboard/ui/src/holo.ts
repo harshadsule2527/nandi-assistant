@@ -120,6 +120,10 @@ export class Hologram {
       this.hue[i] = (x + y) / 420 + (Math.random() - 0.5) * 0.06;
     }
     this.draw = this.makeSurface();
+    this.canvas.addEventListener("webglcontextlost", e => { e.preventDefault(); });
+    this.canvas.addEventListener("webglcontextrestored", () => {
+      try { this.draw = this.makeSurface(); this.stillFrames = 0; this.kick(); } catch { /* wait for next frame */ }
+    });
     new ResizeObserver(() => this.resize()).observe(stage);
     stage.addEventListener("pointermove", e => { const r = stage.getBoundingClientRect(); this.aim = [(e.clientX - r.left) / r.width - 0.5, (e.clientY - r.top) / r.height - 0.5]; });
     stage.addEventListener("pointerleave", () => { this.aim = null; });
@@ -192,6 +196,7 @@ export class Hologram {
       const uHalo = gl.getUniformLocation(prog, "uHalo");
       gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
       return () => {
+        if (gl.isContextLost()) return;
         gl.viewport(0, 0, canvas.width, canvas.height);
         gl.clearColor(0.016, 0.024, 0.051, 1); gl.clear(gl.COLOR_BUFFER_BIT);
         gl.bufferSubData(gl.ARRAY_BUFFER, 0, out);
@@ -199,7 +204,8 @@ export class Hologram {
         gl.uniform1f(uHalo, 0); gl.drawArrays(gl.POINTS, 0, N);
       };
     }
-    const c2 = canvas.getContext("2d")!;
+    const c2 = canvas.getContext("2d");
+    if (!c2) throw new Error("neither WebGL2 nor 2D canvas is available");
     return () => {
       const w = canvas.width, h = canvas.height;
       c2.globalCompositeOperation = "source-over"; c2.fillStyle = "#04060d"; c2.fillRect(0, 0, w, h);

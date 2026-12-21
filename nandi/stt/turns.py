@@ -24,7 +24,6 @@ often Nandi heard you wrong live, and which words it misses most.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import threading
 import time
@@ -36,13 +35,20 @@ from pathlib import Path
 import numpy as np
 
 from ..logging_setup import get_logger
-from .record import RATE, SpeechTracker, clip_meta, new_session_folder, sessions
+from .common import (
+    RATE,
+    TEST_SHARE,
+    SpeechTracker,
+    clip_meta,
+    new_session_folder,
+    sessions,
+    side,
+)
 
 log = get_logger("nandi.stt.turns")
 
 DEFAULT_DIR = "data/stt/conversations"
 KIND = "conversations with Nandi"   # the clips' kind in the test set's by-kind scores
-TEST_SHARE = 0.25                   # of reviewed turns, scored in the test set; the rest trained on
 RIGHT, FIXED, NOT_ME = "right", "fixed", "not me"   # what review decided about a turn
 
 
@@ -127,12 +133,6 @@ def turns(root: Path) -> list[Turn]:
     """Every kept turn, oldest first (turns deleted in review keep their notes only)."""
     return [Turn(j.with_suffix(".wav"), clip_meta(j.with_suffix(".wav")))
             for s in sessions(root) for j in sorted(s.glob("clip-*.json"))]
-
-
-def side(name: str) -> str:
-    """"test" or "train": a hash of the turn's name, so a turn never changes sides."""
-    bucket = int(hashlib.sha1(name.encode("utf-8")).hexdigest()[:8], 16) / 2**32
-    return "test" if bucket < TEST_SHARE else "train"
 
 
 def usable(root: Path, which: str) -> list[Turn]:

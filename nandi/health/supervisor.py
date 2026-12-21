@@ -139,7 +139,18 @@ def supervise(args: list[str], max_restarts: int = 5, window_secs: float = 600,
             try:
                 proc.wait(timeout=15)
             except subprocess.TimeoutExpired:
-                proc.kill()
+                if os.name == "nt" and getattr(proc, "pid", None):
+                    try:
+                        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                                       capture_output=True, timeout=15)
+                    except (OSError, subprocess.SubprocessError):
+                        proc.kill()
+                else:
+                    proc.kill()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
             return 0
         if tee is not None:
             tee.join(timeout=5)
@@ -148,12 +159,17 @@ def supervise(args: list[str], max_restarts: int = 5, window_secs: float = 600,
             return code
         if code == RESTART_EXIT:
             log.info("child asked to restart (a change is waiting to switch over)")
+            now = clock()
+            # Guard against tight restart loops (e.g. a broken switchover) with a short floor.
+            if now - started < 5.0:
+                sleep(2.0)
             continue
 
         now = clock()
         if now - started > window_secs:  # it had been running fine: start counting afresh
             crashes.clear()
             delay = 1.0
+            rolled_back = None
         crashes.append(now)
         while crashes and now - crashes[0] > window_secs:
             crashes.popleft()

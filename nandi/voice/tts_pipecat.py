@@ -12,12 +12,14 @@ Everything runs on this PC. Models download once on first use; after that nothin
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
 from ..logging_setup import get_logger
 
 log = get_logger("nandi.voice.tts")
+_HF_OFFLINE_LOCK = threading.Lock()
 
 ENGINES = ("pocket", "kokoro", "piper")
 DEFAULT_VOICES = {"pocket": "alba", "kokoro": "af_heart", "piper": "en_US-lessac-medium"}
@@ -62,16 +64,17 @@ def offline_first(make):
     from huggingface_hub import constants
     from huggingface_hub.errors import LocalEntryNotFoundError
 
-    was = constants.HF_HUB_OFFLINE
-    constants.HF_HUB_OFFLINE = True
-    try:
-        return make()
-    except LocalEntryNotFoundError:
-        constants.HF_HUB_OFFLINE = was
-        log.info("downloading the voice model (first run only)")
-        return make()
-    finally:
-        constants.HF_HUB_OFFLINE = was
+    with _HF_OFFLINE_LOCK:
+        was = constants.HF_HUB_OFFLINE
+        constants.HF_HUB_OFFLINE = True
+        try:
+            return make()
+        except LocalEntryNotFoundError:
+            constants.HF_HUB_OFFLINE = was
+            log.info("downloading the voice model (first run only)")
+            return make()
+        finally:
+            constants.HF_HUB_OFFLINE = was
 
 
 def build_tts(config):

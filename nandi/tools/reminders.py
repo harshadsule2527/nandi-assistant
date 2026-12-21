@@ -28,16 +28,38 @@ from datetime import datetime, timedelta
 from .base import Tool, ToolResult, function_spec
 from .fuzzy import normalize, score
 
-try:
-    import dateparser
-    from dateparser.search import search_dates
-except ImportError:  # pragma: no cover - optional dependency
-    dateparser = search_dates = None
-try:
-    from dateutil.rrule import rrulestr
-    from recurrent.event_parser import RecurringEvent
-except ImportError:  # pragma: no cover - optional dependency
-    rrulestr = RecurringEvent = None
+_DATEPARSER_LOADED = False
+dateparser = None
+search_dates = None
+_RECURRENT_LOADED = False
+rrulestr = None
+RecurringEvent = None
+
+
+def _ensure_dateparser() -> None:
+    global _DATEPARSER_LOADED, dateparser, search_dates
+    if _DATEPARSER_LOADED:
+        return
+    _DATEPARSER_LOADED = True
+    try:
+        import dateparser as _dp
+        from dateparser.search import search_dates as _sd
+        dateparser, search_dates = _dp, _sd
+    except ImportError:  # pragma: no cover - optional dependency
+        pass
+
+
+def _ensure_recurrent() -> None:
+    global _RECURRENT_LOADED, rrulestr, RecurringEvent
+    if _RECURRENT_LOADED:
+        return
+    _RECURRENT_LOADED = True
+    try:
+        from dateutil.rrule import rrulestr as _rr
+        from recurrent.event_parser import RecurringEvent as _re
+        rrulestr, RecurringEvent = _rr, _re
+    except ImportError:  # pragma: no cover - optional dependency
+        pass
 
 _CREATE_RE = re.compile(
     r"^\s*(?:remind me(?:\s+to)?|set(?:\s+up)?\s+(?:a\s+)?reminder(?:\s+to)?|reminder:?)\s+(?P<body>.+)$",
@@ -149,6 +171,7 @@ def _prepare(text: str, now: datetime) -> str:
 
 def next_occurrence(rrule: str, after: datetime) -> datetime | None:
     """Next time a stored recurrence fires after ``after``."""
+    _ensure_recurrent()
     if rrulestr is None:
         return None
     try:
@@ -158,6 +181,9 @@ def next_occurrence(rrule: str, after: datetime) -> datetime | None:
 
 
 def _recurrence_rule(phrase: str, now: datetime) -> str | None:
+    _ensure_recurrent()
+    if RecurringEvent is None:
+        return None
     event = RecurringEvent(now_date=now)
     try:
         rule = event.parse(phrase)
@@ -169,6 +195,7 @@ def _recurrence_rule(phrase: str, now: datetime) -> str | None:
 
 
 def _parse_recurrence(text: str, now: datetime) -> When | None:
+    _ensure_recurrent()
     m = _RECUR_CUE.search(text)
     if m is None or RecurringEvent is None:
         return None
@@ -237,16 +264,17 @@ def _parse_basic(body: str, now: datetime) -> When:
     if m:
         hour = int(m.group(1)) % 24
         minute = int(m.group(2) or 0)
-        ampm = (m.group(3) or "").lower()
-        if ampm == "pm" and hour < 12:
-            hour += 12
-        elif ampm == "am" and hour == 12:
-            hour = 0
-        cand = base_day.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        if cand <= now and not _TOMORROW_RE.search(body):
-            cand += timedelta(days=1)  # time already passed today -> tomorrow
-        due = cand
-        text = _AT_RE.sub("", text)
+        if 0 <= minute <= 59:
+            ampm = (m.group(3) or "").lower()
+            if ampm == "pm" and hour < 12:
+                hour += 12
+            elif ampm == "am" and hour == 12:
+                hour = 0
+            cand = base_day.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if cand <= now and not _TOMORROW_RE.search(body):
+                cand += timedelta(days=1)  # time already passed today -> tomorrow
+            due = cand
+            text = _AT_RE.sub("", text)
     elif due is None and base_day != now:
         due = base_day.replace(hour=9, minute=0, second=0, microsecond=0)  # "tomorrow" -> 9am
     return When(due, _clean(text))
@@ -255,6 +283,7 @@ def _parse_basic(body: str, now: datetime) -> When:
 def parse_when(body: str, now: datetime | None = None) -> When:
     """Split a reminder into what and when (one-off or recurring)."""
     now = now or datetime.now()
+    _ensure_dateparser()
     if dateparser is None:
         return _parse_basic(body, now)
     text = _prepare(body, now)
@@ -298,9 +327,15 @@ class ReminderStore:
                    "last_fired_ts": "REAL"}
 
     def __init__(self, db_path):
+        from pathlib import Path
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
+        db_str = str(db_path)
+        if db_str != ":memory:":
+            Path(db_str).parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(db_str, timeout=10, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA busy_timeout=5000")
         with self._conn:
             self._conn.executescript(self._SCHEMA)
             cols = {row[1] for row in self._conn.execute("PRAGMA table_info(reminders)")}
@@ -310,10 +345,11 @@ class ReminderStore:
 
     def add(self, text: str, due_ts: float | None, rrule: str | None = None,
             repeat: str | None = None) -> int:
+        from ..redact import redact
         with self._lock, self._conn:
             cur = self._conn.execute(
                 "INSERT INTO reminders (text, due_ts, created_ts, rrule, repeat) VALUES (?, ?, ?, ?, ?)",
-                (text, due_ts, time.time(), rrule, repeat),
+                (redact(text), due_ts, time.time(), rrule, repeat),
             )
             return int(cur.lastrowid)
 
@@ -351,22 +387,29 @@ class ReminderStore:
         another Nandi process polling the same database. A recurring reminder is
         moved on to its next occurrence instead of being retired."""
         now_ts = now_ts if now_ts is not None else time.time()
-        with self._lock, self._conn:
-            row = self._conn.execute(
-                "SELECT due_ts, rrule FROM reminders WHERE id = ? AND done = 0 AND fired = 0",
-                (rid,)).fetchone()
-            if row is None:
-                return False
-            nxt = next_occurrence(row["rrule"], datetime.fromtimestamp(now_ts)) if row["rrule"] else None
-            if nxt is not None:
-                cur = self._conn.execute(
-                    "UPDATE reminders SET due_ts = ?, last_fired_ts = ? WHERE id = ? AND due_ts = ?",
-                    (nxt.timestamp(), now_ts, rid, row["due_ts"]))
-            else:
-                cur = self._conn.execute(
-                    "UPDATE reminders SET fired = 1, last_fired_ts = ? WHERE id = ? AND fired = 0",
-                    (now_ts, rid))
-            return cur.rowcount == 1
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute(
+                    "SELECT due_ts, rrule FROM reminders WHERE id = ? AND done = 0 AND fired = 0",
+                    (rid,)).fetchone()
+                if row is None:
+                    self._conn.rollback()
+                    return False
+                nxt = next_occurrence(row["rrule"], datetime.fromtimestamp(now_ts)) if row["rrule"] else None
+                if nxt is not None:
+                    cur = self._conn.execute(
+                        "UPDATE reminders SET due_ts = ?, last_fired_ts = ? WHERE id = ? AND due_ts = ?",
+                        (nxt.timestamp(), now_ts, rid, row["due_ts"]))
+                else:
+                    cur = self._conn.execute(
+                        "UPDATE reminders SET fired = 1, last_fired_ts = ? WHERE id = ? AND fired = 0",
+                        (now_ts, rid))
+                self._conn.commit()
+                return cur.rowcount == 1
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def last_fired(self) -> sqlite3.Row | None:
         with self._lock:

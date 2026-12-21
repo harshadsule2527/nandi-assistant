@@ -25,6 +25,18 @@ from ..logging_setup import get_logger
 from .config import McpServerConfig
 
 log = get_logger("nandi.mcp")
+_MAX_TOOL_PAGES = 50
+_MAX_STDERR_LOG_BYTES = 5 * 1024 * 1024
+
+
+def _trim_log(path: Path, max_bytes: int = _MAX_STDERR_LOG_BYTES) -> None:
+    """Rotate a single-backup log file when it grows past ``max_bytes``."""
+    try:
+        if path.exists() and path.stat().st_size > max_bytes:
+            backup = path.with_suffix(path.suffix + ".1")
+            path.replace(backup)
+    except OSError:
+        pass
 
 
 @dataclass
@@ -61,43 +73,63 @@ class McpManager:
     def start(self) -> "McpManager":
         """Start the loop and connect every server (in parallel). Never raises:
         a server that won't start is logged and left out."""
-        if self._loop is None:
-            ready = threading.Event()
+        with self._lock:
+            if self._loop is None:
+                ready = threading.Event()
 
-            def run() -> None:
-                self._loop = asyncio.new_event_loop()  # Proactor on Windows: subprocesses work
-                asyncio.set_event_loop(self._loop)
-                ready.set()
-                self._loop.run_forever()
+                def run() -> None:
+                    self._loop = asyncio.new_event_loop()  # Proactor on Windows: subprocesses work
+                    asyncio.set_event_loop(self._loop)
+                    ready.set()
+                    self._loop.run_forever()
 
-            self._thread = threading.Thread(target=run, name="nandi-mcp", daemon=True)
-            self._thread.start()
-            ready.wait(5)
+                self._thread = threading.Thread(target=run, name="nandi-mcp", daemon=True)
+                self._thread.start()
+                ready.wait(5)
         futures = {name: self._submit(self._open(cfg)) for name, cfg in self.servers.items()}
         for name, fut in futures.items():
             try:
                 fut.result(self.startup_timeout + 5)
             except Exception as exc:  # noqa: BLE001
+                fut.cancel()
                 log.error("MCP server %s did not start: %s", name, exc)
         return self
 
     def close(self) -> None:
         """Close every session (servers started by Nandi are stopped)."""
-        if self._loop is None:
-            return
+        with self._lock:
+            loop = self._loop
+            thread = self._thread
+            if loop is None:
+                return
         try:
             self._submit(self._close_all()).result(10)
         except Exception:  # noqa: BLE001 - shutting down anyway
             log.exception("closing MCP servers")
-        self._loop.call_soon_threadsafe(self._loop.stop)
-        if self._thread is not None:
-            self._thread.join(timeout=5)
-        self._loop = None
+        with self._lock:
+            loop = self._loop
+            self._loop = None
+            self._thread = None
+        if loop is not None:
+            try:
+                loop.call_soon_threadsafe(loop.stop)
+            except RuntimeError:
+                pass
+            if thread is not None:
+                thread.join(timeout=5)
+            if not loop.is_running():
+                try:
+                    loop.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def _submit(self, coro):
-        if self._loop is None:
+        with self._lock:
+            loop = self._loop
+        if loop is None:
+            coro.close()
             raise RuntimeError("the MCP manager isn't running")
-        return asyncio.run_coroutine_threadsafe(coro, self._loop)
+        return asyncio.run_coroutine_threadsafe(coro, loop)
 
     # -- one server --------------------------------------------------------------
 
@@ -114,6 +146,11 @@ class McpManager:
         except asyncio.TimeoutError:
             conn.error = f"no answer within {self.startup_timeout:.0f}s"
             conn.stop.set()
+            conn.task.cancel()
+            try:
+                await asyncio.wait_for(asyncio.gather(conn.task, return_exceptions=True), 5)
+            except asyncio.TimeoutError:
+                pass
             raise RuntimeError(conn.error) from None
 
     async def _serve(self, conn: _Conn, ready: asyncio.Future) -> None:
@@ -132,7 +169,9 @@ class McpManager:
                     from mcp.client.stdio import stdio_client
 
                     self.log_dir.mkdir(parents=True, exist_ok=True)
-                    errlog = open(self.log_dir / f"mcp-{cfg.name}.log", "a",  # noqa: SIM115
+                    log_path = self.log_dir / f"mcp-{cfg.name}.log"
+                    _trim_log(log_path)
+                    errlog = open(log_path, "a",  # noqa: SIM115
                                   encoding="utf-8", errors="replace")
                     params = StdioServerParameters(command=cfg.command, args=cfg.args, env=cfg.env,
                                                    cwd=cfg.cwd)
@@ -163,13 +202,16 @@ class McpManager:
 
     @staticmethod
     async def _list_tools(session) -> list:
-        tools, cursor = [], None
-        while True:
+        tools, cursor, seen_cursors = [], None, set()
+        for _ in range(_MAX_TOOL_PAGES):
             result = await session.list_tools(cursor)
             tools.extend(result.tools)
             cursor = result.nextCursor
-            if not cursor:
+            if not cursor or cursor in seen_cursors:
                 return tools
+            seen_cursors.add(cursor)
+        log.warning("MCP server exceeded %d tool pages; truncating tool list", _MAX_TOOL_PAGES)
+        return tools
 
     async def _close(self, name: str) -> None:
         conn = self._conns.get(name)
@@ -180,6 +222,10 @@ class McpManager:
             await asyncio.wait_for(conn.task, 10)
         except (asyncio.TimeoutError, Exception):  # noqa: BLE001
             conn.task.cancel()
+            try:
+                await asyncio.wait_for(asyncio.gather(conn.task, return_exceptions=True), 5)
+            except asyncio.TimeoutError:
+                pass
 
     async def _close_all(self) -> None:
         await asyncio.gather(*(self._close(n) for n in list(self._conns)), return_exceptions=True)
@@ -202,19 +248,25 @@ class McpManager:
                                + (f" ({conn.error})" if conn and conn.error else ""))
         coro = conn.session.call_tool(tool, arguments,
                                       read_timeout_seconds=timedelta(seconds=self.call_timeout))
+        fut = self._submit(coro)
         try:
-            return self._submit(coro).result(self.call_timeout + 5)
+            return fut.result(self.call_timeout + 5)
         except TimeoutError:
+            fut.cancel()
             raise RuntimeError(f"{server} didn't answer {tool} within {self.call_timeout:.0f}s") from None
 
     def ping(self, server: str, timeout: float = 5.0) -> bool:
         conn = self._conns.get(server)
         if conn is None or conn.session is None:
             return False
+        fut = None
         try:
-            self._submit(conn.session.send_ping()).result(timeout)
+            fut = self._submit(conn.session.send_ping())
+            fut.result(timeout)
             return True
         except Exception:  # noqa: BLE001
+            if fut is not None:
+                fut.cancel()
             return False
 
     def reconnect(self, server: str) -> None:

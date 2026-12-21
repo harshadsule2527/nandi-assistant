@@ -288,15 +288,8 @@ def _main(argv: list[str] | None = None) -> int:
     # The dashboard and `nandi mic` are tools, not Nandi: they don't trace themselves or count as a Nandi process.
     _init_logging(config, service=f"nandi-{service}", live=args.command in _RUNTIMES,
                   tracing=args.command not in ("dashboard", "mic", "audit"))
-    # Nor do they run Nandi: a self-improvement switch needn't wait for them.
-    if args.command not in ("supervise", "start", "autostart", "dashboard", "mic", "audit"):
-        from .improve.adopt import register_runtime
-
-        register_runtime(config)   # a self-improvement switch waits while Nandi runs
-    if (args.command == "voice" and not args.check and not args.sim
-            and not _hold_voice(config)):
-        # Exit 0: a supervisor (nandi start) takes it as a clean stop, not a crash to retry.
-        return 0
+    # Perform any waiting switchover BEFORE acquiring runtime or voice locks, so a re-exec
+    # after a code change does not deadlock against the parent's own locks.
     if args.command in _RUNTIMES and not getattr(args, "remote", None):
         from .improve.restart import supervised
 
@@ -307,6 +300,15 @@ def _main(argv: list[str] | None = None) -> int:
             rerun = startup_switchover(config, list(sys.argv[1:] if argv is None else argv), deliver)
             if rerun is not None:
                 return rerun
+    # Nor do they run Nandi: a self-improvement switch needn't wait for them.
+    if args.command not in ("supervise", "start", "autostart", "dashboard", "mic", "audit"):
+        from .improve.adopt import register_runtime
+
+        register_runtime(config)   # a self-improvement switch waits while Nandi runs
+    if (args.command == "voice" and not args.check and not args.sim
+            and not _hold_voice(config)):
+        # Exit 0: a supervisor (nandi start) takes it as a clean stop, not a crash to retry.
+        return 0
     session = getattr(args, "session", None) or config.get("app", "default_session", default="default")
 
     if args.command == "start":
@@ -363,6 +365,7 @@ def _main(argv: list[str] | None = None) -> int:
         finally:
             healing.stop()
             notifier.stop()
+            orch.close()
         return 0
 
     if args.command == "voice" and args.engine == "pipecat":
@@ -413,6 +416,7 @@ def _main(argv: list[str] | None = None) -> int:
         finally:
             healing.stop()
             notifier.stop()
+            orch.close()
         return 0
 
     if args.command == "audit":
@@ -583,6 +587,7 @@ def _main(argv: list[str] | None = None) -> int:
             notifier.run_forever()
         finally:
             healing.stop()
+            store.close()
         print("notifier stopped.")
         return 0
 

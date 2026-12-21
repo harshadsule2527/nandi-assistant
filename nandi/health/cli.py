@@ -134,40 +134,51 @@ def snapshot_restore(config, sid: str, only: str | None = None, yes: bool = Fals
     return 0
 
 
+def _scoped_store(config):
+    """Return ``(store, owned)`` so CLI commands close stores they opened themselves."""
+    existing = telemetry_store()
+    if existing is not None:
+        return existing, False
+    return open_store(config), True
+
+
 def print_status(config, window_mins: float = 60, errors: int = 10) -> int:
     """Latest health, per-operation metrics, and recent errors from the telemetry store."""
-    store = telemetry_store() or open_store(config)
+    store, owned = _scoped_store(config)
     window = window_mins * 60
+    try:
+        latest = store.latest_health()
+        print("Last health checks:")
+        if not latest:
+            print("  none recorded yet (run: python -m nandi health)")
+        for row in latest:
+            print(f"  {_MARK.get(row['status'], row['status']):4}  {row['name']:<12} {row['detail']}"
+                  f"  ({_when(row['ts'])})")
 
-    latest = store.latest_health()
-    print("Last health checks:")
-    if not latest:
-        print("  none recorded yet (run: python -m nandi health)")
-    for row in latest:
-        print(f"  {_MARK.get(row['status'], row['status']):4}  {row['name']:<12} {row['detail']}"
-              f"  ({_when(row['ts'])})")
+        stats = store.operation_stats(window)
+        print(f"\nOperations, last {window_mins:g} min:")
+        if not stats:
+            print("  no traces in this window (is tracing on? pip install -e \".[ops]\")")
+        else:
+            print(f"  {'operation':<28}{'count':>7}{'errors':>8}{'p50 ms':>10}{'p95 ms':>10}{'max ms':>10}")
+            for s in stats:
+                print(f"  {s.name[:27]:<28}{s.count:>7}{s.errors:>8}{s.p50_ms:>10.0f}{s.p95_ms:>10.0f}"
+                      f"{s.max_ms:>10.0f}")
+        first = store.attribute_values("nandi.turn", "nandi.first_chunk_ms", window)
+        if first:
+            print(f"  time to first word: p50 {store.percentile(first, 0.5):.0f} ms, "
+                  f"p95 {store.percentile(first, 0.95):.0f} ms ({len(first)} turns)")
 
-    stats = store.operation_stats(window)
-    print(f"\nOperations, last {window_mins:g} min:")
-    if not stats:
-        print("  no traces in this window (is tracing on? pip install -e \".[ops]\")")
-    else:
-        print(f"  {'operation':<28}{'count':>7}{'errors':>8}{'p50 ms':>10}{'p95 ms':>10}{'max ms':>10}")
-        for s in stats:
-            print(f"  {s.name[:27]:<28}{s.count:>7}{s.errors:>8}{s.p50_ms:>10.0f}{s.p95_ms:>10.0f}"
-                  f"{s.max_ms:>10.0f}")
-    first = store.attribute_values("nandi.turn", "nandi.first_chunk_ms", window)
-    if first:
-        print(f"  time to first word: p50 {store.percentile(first, 0.5):.0f} ms, "
-              f"p95 {store.percentile(first, 0.95):.0f} ms ({len(first)} turns)")
-
-    recent = store.recent_errors(limit=errors, since=time.time() - window)
-    print(f"\nRecent errors, last {window_mins:g} min:")
-    if not recent:
-        print("  none")
-    for e in recent:
-        print(f"  {_when(e.start_ts)}  {e.name}: {e.error or 'error'}  [trace {e.trace_id[:12]}]")
-    return 0
+        recent = store.recent_errors(limit=errors, since=time.time() - window)
+        print(f"\nRecent errors, last {window_mins:g} min:")
+        if not recent:
+            print("  none")
+        for e in recent:
+            print(f"  {_when(e.start_ts)}  {e.name}: {e.error or 'error'}  [trace {e.trace_id[:12]}]")
+        return 0
+    finally:
+        if owned:
+            store.close()
 
 
 # -- diagnosis -------------------------------------------------------------------
@@ -216,36 +227,50 @@ def _print_diagnosis(d, full: bool = False) -> None:
 def diagnose_run(config, window_mins: float | None = None) -> int:
     from .diagnosis import Diagnoser
 
-    store = _diag_store(config)
-    snapshots = _snapshots(config)
-    report = _check(config, snapshots)
-    diagnoser = Diagnoser.from_config(config, store=store, snapshots=snapshots)
-    print("Diagnosing (this can take a minute when the local model is asked)...", flush=True)
-    d = diagnoser.diagnose("manual (nandi diagnose)", report=report,
-                           window_secs=window_mins * 60 if window_mins else None)
-    _print_diagnosis(d, full=True)
-    return 0
+    store, owned = _scoped_store(config)
+    try:
+        snapshots = _snapshots(config)
+        report = _check(config, snapshots)
+        diagnoser = Diagnoser.from_config(config, store=store, snapshots=snapshots)
+        print("Diagnosing (this can take a minute when the local model is asked)...", flush=True)
+        d = diagnoser.diagnose("manual (nandi diagnose)", report=report,
+                               window_secs=window_mins * 60 if window_mins else None)
+        _print_diagnosis(d, full=True)
+        return 0
+    finally:
+        if owned:
+            store.close()
 
 
 def diagnose_list(config) -> int:
-    rows = _diag_store(config).diagnoses(limit=20)
-    if not rows:
-        print("No diagnoses yet. Run one with: python -m nandi diagnose")
+    store, owned = _scoped_store(config)
+    try:
+        rows = store.diagnoses(limit=20)
+        if not rows:
+            print("No diagnoses yet. Run one with: python -m nandi diagnose")
+            return 0
+        for d in rows:
+            flag = " [code fix proposed]" if d.code_change and d.status == "open" else \
+                (f" [{d.status}]" if d.status != "open" else "")
+            print(f"#{d.id:<4} {_when(d.ts)}  {d.source:<8} {d.summary[:90]}{flag}")
         return 0
-    for d in rows:
-        flag = " [code fix proposed]" if d.code_change and d.status == "open" else \
-            (f" [{d.status}]" if d.status != "open" else "")
-        print(f"#{d.id:<4} {_when(d.ts)}  {d.source:<8} {d.summary[:90]}{flag}")
-    return 0
+    finally:
+        if owned:
+            store.close()
 
 
 def diagnose_show(config, diag_id: int) -> int:
-    d = _diag_store(config).get_diagnosis(diag_id)
-    if d is None:
-        print(f"No diagnosis #{diag_id}.")
-        return 1
-    _print_diagnosis(d, full=True)
-    return 0
+    store, owned = _scoped_store(config)
+    try:
+        d = store.get_diagnosis(diag_id)
+        if d is None:
+            print(f"No diagnosis #{diag_id}.")
+            return 1
+        _print_diagnosis(d, full=True)
+        return 0
+    finally:
+        if owned:
+            store.close()
 
 
 def _fix_task(d) -> str:
@@ -268,23 +293,27 @@ def diagnose_fix(config, diag_id: int, yes: bool = False) -> int:
     """Hand a proposed code change to the coding agent, after you approve it."""
     from ..tools.self_fix import run_self_fix
 
-    store = _diag_store(config)
-    d = store.get_diagnosis(diag_id)
-    if d is None:
-        print(f"No diagnosis #{diag_id}.")
-        return 1
-    if not d.code_change:
-        print(f"Diagnosis #{diag_id} doesn't propose a code change; its fix steps are for you:")
-        _print_diagnosis(d)
-        return 1
-    if d.status not in ("open", "fix_failed"):
-        print(f"Diagnosis #{diag_id} already has a fix: {d.status} {d.fix_ref or ''}".strip())
-        return 1
+    store, owned = _scoped_store(config)
+    try:
+        d = store.get_diagnosis(diag_id)
+        if d is None:
+            print(f"No diagnosis #{diag_id}.")
+            return 1
+        if not d.code_change:
+            print(f"Diagnosis #{diag_id} doesn't propose a code change; its fix steps are for you:")
+            _print_diagnosis(d)
+            return 1
+        if d.status not in ("open", "fix_failed"):
+            print(f"Diagnosis #{diag_id} already has a fix: {d.status} {d.fix_ref or ''}".strip())
+            return 1
 
-    result = run_self_fix(config, _fix_task(d), source="diagnose", audit_args={"diagnosis": diag_id},
-                          yes=yes, on_start=lambda: store.set_diagnosis_status(diag_id, "fix_started"))
-    if result.started:
-        store.set_diagnosis_status(diag_id, "fix_done" if result.made_changes else "fix_failed",
-                                   result.branch)
-    print(result.message)
-    return 0 if result.made_changes else 1
+        result = run_self_fix(config, _fix_task(d), source="diagnose", audit_args={"diagnosis": diag_id},
+                              yes=yes, on_start=lambda: store.set_diagnosis_status(diag_id, "fix_started"))
+        if result.started:
+            store.set_diagnosis_status(diag_id, "fix_done" if result.made_changes else "fix_failed",
+                                       result.branch)
+        print(result.message)
+        return 0 if result.made_changes else 1
+    finally:
+        if owned:
+            store.close()

@@ -48,6 +48,7 @@ def echo_cancellation_available() -> bool:
     try:
         from livekit import rtc  # noqa: F401
         import sounddevice  # noqa: F401
+        import soxr  # noqa: F401
         return True
     except Exception:  # noqa: BLE001 - ImportError, or a native library that won't load
         return False
@@ -104,11 +105,18 @@ class EchoCanceller:
                 self.capture_frames += 1
         return bytes(out)
 
+    def reset_buffers(self) -> None:
+        """Drop buffered partial frames and resampler state (e.g. after device reopen)."""
+        with self._lock:
+            self._capture_buf.clear()
+            self._render_buf.clear()
+            self._resamplers.clear()
+
     def render(self, audio: bytes, sample_rate: int | None = None) -> None:
         """Speaker audio (16-bit mono, any rate): what the echo will sound like."""
-        if sample_rate and sample_rate != self.rate:
-            audio = self._resample(audio, sample_rate)
         with self._lock:
+            if sample_rate and sample_rate != self.rate:
+                audio = self._resample(audio, sample_rate)
             self._render_buf += audio
             while len(self._render_buf) >= self.frame_bytes:
                 chunk = bytearray(self._render_buf[:self.frame_bytes])
@@ -120,6 +128,9 @@ class EchoCanceller:
         import numpy as np
         import soxr
 
+        audio = audio[: len(audio) // 2 * 2]
+        if not audio:
+            return b""
         stream = self._resamplers.get(sample_rate)
         if stream is None:
             stream = self._resamplers[sample_rate] = soxr.ResampleStream(
@@ -194,8 +205,20 @@ class DeviceAudio:
             except Exception:
                 out.close()
                 raise
-            out.start()
-            inp.start()
+            try:
+                out.start()
+                inp.start()
+            except Exception:
+                for s in (inp, out):
+                    try:
+                        s.stop()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    try:
+                        s.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                raise
             self._streams = [out, inp]
             self.last_mic = time.monotonic()
             log.info("audio devices open with echo cancellation",
@@ -204,6 +227,7 @@ class DeviceAudio:
     def stop(self) -> None:
         with self._state_lock:
             streams, self._streams = self._streams, []
+        self.clear()
         for stream in streams:
             try:
                 stream.stop()
@@ -242,6 +266,11 @@ class DeviceAudio:
     def _reopen(self) -> dict:
         self.stop()
         self.clear()
+        self.canceller.reset_buffers()
+        if self.mic_rate != self.device_rate:
+            import soxr
+            self._mic_resampler = soxr.ResampleStream(
+                self.device_rate, self.mic_rate, 1, dtype="int16")
         refresh = getattr(self._sd, "_terminate", None), getattr(self._sd, "_initialize", None)
         if all(refresh):
             try:

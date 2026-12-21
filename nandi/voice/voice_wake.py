@@ -32,6 +32,8 @@ from __future__ import annotations
 
 from pipecat.frames.frames import (
     BotSpeakingFrame,
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
     Frame,
     InterimTranscriptionFrame,
     TranscriptionFrame,
@@ -120,6 +122,10 @@ class VoiceWakeStrategy(WakePhraseUserTurnStartStrategy):
             self._transition_to_idle()
 
     async def _process_idle(self, frame: Frame) -> ProcessFrameResult:
+        if isinstance(frame, (BotStartedSpeakingFrame, BotStoppedSpeakingFrame)):
+            # Let downstream strategies (BargeInStartStrategy) track bot speech even when
+            # the wake window closes mid-reply, so _bot_speaking never gets stuck True.
+            return ProcessFrameResult.CONTINUE
         if isinstance(frame, TranscriptionFrame):
             mine = frame.user_id == OWNER
             if self.listening_for_voice and mine and frame.text.strip():
@@ -153,6 +159,7 @@ class VoiceWakeStrategy(WakePhraseUserTurnStartStrategy):
             if frame.user_id != OWNER:   # defensive: an unchecked one got through
                 log.info("ignored speech that isn't your voice",
                          extra={"heard": frame.text.strip()[:80]})
+                await self.trigger_reset_aggregation()
                 return ProcessFrameResult.STOP
             self._refresh_timeout()
             return ProcessFrameResult.CONTINUE

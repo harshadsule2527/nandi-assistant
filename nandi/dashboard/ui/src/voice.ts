@@ -21,17 +21,27 @@ export const voice = {
   error: "",
   listeners: [] as Listener[],
   es: null as EventSource | null,
+  retryTimer: undefined as number | undefined,
 
   start(): void {
     if (this.es) return;
+    if (this.retryTimer !== undefined) { clearTimeout(this.retryTimer); this.retryTimer = undefined; }
     const es = new EventSource("/api/voice/stream");
     this.es = es;
     es.addEventListener("voice", e => {
       try { this.update(JSON.parse((e as MessageEvent).data)); } catch { /* a garbled message: wait for the next */ }
     });
     es.onerror = () => {
-      // The browser retries by itself; meanwhile nothing about voice is known.
-      if (es.readyState !== EventSource.OPEN) this.update({ available: false, reason: "the dashboard server isn't answering" });
+      if (es.readyState === EventSource.CLOSED) {
+        es.close();
+        if (this.es === es) this.es = null;
+        this.update({ available: false, reason: "the dashboard server isn't answering" });
+        if (this.retryTimer === undefined) {
+          this.retryTimer = window.setTimeout(() => { this.retryTimer = undefined; this.start(); }, 5000);
+        }
+      } else if (es.readyState !== EventSource.OPEN) {
+        this.update({ available: false, reason: "the dashboard server isn't answering" });
+      }
     };
   },
 

@@ -197,7 +197,7 @@ def test_training_adds_the_training_side(tmp_path):
     config = _config(tmp_path)
     _sessions(config, 40)
     lines = []
-    assert train.train(config, out=lines.append) == 1            # far from 20 minutes yet
+    assert train.train(config, out=lines.append) == 1            # far from the minimum yet
     trained = len(train.takes(wake.wake_dir(config), keep=wake.for_training))
     assert any(line.startswith(f"Hey Nandi takes: {trained},") for line in lines)
 

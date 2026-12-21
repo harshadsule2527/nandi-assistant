@@ -19,10 +19,40 @@ yet tell whether, say, a smaller model's conversation got worse.
 
 from __future__ import annotations
 
+from pathlib import PurePosixPath
+
 from .bench import METRICS, Verdict
 from .store import Candidate
 
 ADOPT, PROPOSE, REJECT, RETRY = "adopt", "propose", "reject", "retry"
+
+# Security-critical files that autonomous self-improvement may NEVER modify or delete.
+PROTECTED_FILES = frozenset({
+    "config/permissions.toml",
+    "nandi/tools/permissions.py",
+    "nandi/audit.py",
+    "nandi/redact.py",
+    "nandi/improve/policy.py",
+    "nandi/improve/adopt.py",
+    "nandi/improve/trial.py",
+    "nandi/research/fetch.py",
+    "scripts/prepublish_check.py",
+})
+PROTECTED_PREFIXES = (".github/", ".git/")
+
+
+def protected_path_reason(rel: str, *, deleted: bool = False) -> str | None:
+    """Return a refusal reason if ``rel`` may not be modified/deleted by self-improvement."""
+    norm = str(rel).replace("\\", "/").lstrip("./")
+    p = PurePosixPath(norm)
+    if not norm or p.is_absolute() or ".." in p.parts:
+        return f"invalid or unsafe path {rel!r}"
+    low = norm.lower()
+    if low in PROTECTED_FILES or any(low.startswith(pref) for pref in PROTECTED_PREFIXES):
+        return f"touches protected security/policy file ({norm})"
+    if deleted and (low == "tests" or low.startswith("tests/")):
+        return f"deletes test file ({norm})"
+    return None
 
 
 def decide(c: Candidate, verdict: Verdict, tests_ok: bool | None, level: int) -> tuple[str, str]:

@@ -35,14 +35,13 @@ from __future__ import annotations
 import os
 import re
 import sys
-import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Callable
 
 from ..logging_setup import get_logger
 from .base import Tool, ToolResult, function_spec
+from .com_worker import ReplaceableWorker
 from .fuzzy import normalize, score
 
 log = get_logger("nandi.tools.desktop_click")
@@ -62,10 +61,13 @@ _RISKY = re.compile(
     r"|don'?t\s*save|do\s*not\s*save|move\s*to|empty|permanently|unfriend|unfollow|leave)\b",
     re.IGNORECASE,
 )
-# Never clicked in: password managers, Windows' credential / permission / sign-in prompts.
-_NEVER = {"keepass", "keepassxc", "1password", "bitwarden", "lastpass", "dashlane",
-          "nordpass", "roboform", "enpass", "credentialuibroker", "consent", "logonui",
-          "lockapp", "credwiz"}
+# Never clicked in (or screenshot-read in): password managers, Windows credential / sign-in prompts.
+SENSITIVE_APPS = frozenset({
+    "keepass", "keepassxc", "1password", "bitwarden", "lastpass", "dashlane",
+    "nordpass", "roboform", "enpass", "credentialuibroker", "consent", "logonui",
+    "lockapp", "credwiz",
+})
+_NEVER = set(SENSITIVE_APPS)
 
 # UI Automation control types Nandi will click, in order of preference for a tie.
 _KINDS = {50000: "button", 50031: "button", 50005: "link", 50011: "menu item",
@@ -101,15 +103,23 @@ class Window:
 # -- Windows backend ------------------------------------------------------------------------
 
 class UiaDesktop:
-    """Windows and their controls through UI Automation, on one worker thread (UI Automation
-    objects belong to the thread that made them)."""
+    """Windows and their controls through UI Automation, on a replaceable worker thread
+    (UI Automation objects belong to the thread that made them)."""
 
     def __init__(self, timeout: float = CALL_TIMEOUT):
         self.timeout = timeout
-        self._pool: ThreadPoolExecutor | None = None
-        self._lock = threading.Lock()
+        self._worker = ReplaceableWorker(
+            prefix="nandi-uia",
+            initializer=self._init_thread,
+            timeout=timeout,
+            preflight=self._check_uia,
+        )
         from ..windows import AppNamer
         self._namer = AppNamer()
+
+    @staticmethod
+    def _check_uia() -> None:
+        import uiautomation  # noqa: F401 - fail on caller thread with ImportError
 
     @staticmethod
     def _init_thread() -> None:
@@ -117,12 +127,7 @@ class UiaDesktop:
         auto.InitializeUIAutomationInCurrentThread()
 
     def _call(self, fn: Callable, *args):
-        with self._lock:
-            if self._pool is None:
-                import uiautomation  # noqa: F401 - fail here with ImportError, not on the worker
-                self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nandi-uia",
-                                                initializer=self._init_thread)
-        return self._pool.submit(fn, *args).result(timeout=self.timeout)
+        return self._worker.call(fn, *args)
 
     def windows(self) -> list[Window]:
         """Windows you can see, front to back."""
@@ -422,6 +427,9 @@ class DesktopClickTool(Tool):
             return None, None, ToolResult(False, INSTALL_HINT)
         except TimeoutError:
             return None, None, ToolResult(False, "That window didn't answer in time.")
+        except Exception as exc:  # noqa: BLE001 - COMError / window vanished mid-walk
+            log.warning("desktop_click inspect failed: %s", exc)
+            return None, None, ToolResult(False, f"I couldn't inspect that window ({exc}).")
         if not controls:
             return win, None, ToolResult(False, f"{win.app} doesn't show Windows its buttons, so I "
                                                 "can't click in it.")
@@ -447,8 +455,8 @@ class DesktopClickTool(Tool):
         if not hit.enabled:
             return ToolResult(False, f"{_quote(hit.name)} in {win.app} is greyed out right now.")
         found = {"name": hit.name, "kind": hit.kind, "nth": hit.nth, "hwnd": win.hwnd, "app": win.app}
-        if before is not None and (before["name"], before["kind"], before["hwnd"]) != \
-                (found["name"], found["kind"], found["hwnd"]):
+        if before is not None and (before["name"], before["kind"], before.get("nth"), before["hwnd"]) != \
+                (found["name"], found["kind"], found["nth"], found["hwnd"]):
             return ToolResult(False, _CHANGED)
         args["found"] = found
         return None
@@ -483,6 +491,9 @@ class DesktopClickTool(Tool):
             return ToolResult(False, f"{_quote(f['name'])} is gone from {f['app']}, so I didn't click it.")
         except TimeoutError:
             return ToolResult(False, f"{f['app']} didn't answer in time; it may not have clicked.")
+        except Exception as exc:  # noqa: BLE001 - COMError / target closed mid-click
+            log.warning("desktop_click act failed: %s", exc)
+            return ToolResult(False, f"Couldn't click {_quote(f['name'])} in {f['app']}: {exc}")
         verb = {"toggle": "Toggled", "select": "Selected", "expand": "Opened"}.get(how, "Clicked")
         return ToolResult(True, f"{verb} {_quote(f['name'])} in {f['app']}.", {"how": how, **f})
 

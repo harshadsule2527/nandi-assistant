@@ -31,7 +31,7 @@ from ..config import EXTRA_CONFIG_ENV
 from ..logging_setup import get_logger
 from ..tools.coding_agent import Runner
 from .bench import BenchResult, compare
-from .policy import decide
+from .policy import decide, protected_path_reason
 from .proc import STOPPED_RC, shutting_down, stoppable_runner
 from .store import Candidate, Trial
 
@@ -68,10 +68,17 @@ def parse_freeze(text: str) -> dict[str, str]:
 
 
 def lock_packages(path: Path) -> dict[str, dict]:
-    """{name: {"version": v, "released": earliest upload time (unix) or None}} from uv.lock."""
+    """{name: {"version": v, "versions": {v...}, "released": latest upload time (unix) or None}} from uv.lock.
+
+    Uses the *latest* upload-time across all wheels/sdist and across any duplicate platform
+    entries for the same package so a newly uploaded malicious wheel cannot hide behind an
+    older sdist or another platform's entry.
+    """
     data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
-    out = {}
+    out: dict[str, dict] = {}
     for pkg in data.get("package", []):
+        if "version" not in pkg:
+            continue
         times = []
         files = list(pkg.get("wheels", []))
         if pkg.get("sdist"):
@@ -80,9 +87,20 @@ def lock_packages(path: Path) -> dict[str, dict]:
             stamp = f.get("upload-time") if isinstance(f, dict) else None
             if stamp:
                 times.append(datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp())
-        if "version" in pkg:
-            out[canonical(pkg["name"])] = {"version": str(pkg["version"]),
-                                           "released": min(times) if times else None}
+        name = canonical(pkg["name"])
+        ver = str(pkg["version"])
+        rel = max(times) if times else None
+        existing = out.get(name)
+        if existing is None:
+            out[name] = {"version": ver, "versions": {ver}, "released": rel}
+        else:
+            existing["versions"].add(ver)
+            # Keep the newest release timestamp (or None if any entry lacks one).
+            if existing["released"] is None or rel is None:
+                existing["released"] = None
+            else:
+                existing["released"] = max(existing["released"], rel)
+            existing["version"] = ver
     return out
 
 
@@ -256,7 +274,11 @@ class TrialRunner:
             trial.reason = f"uv couldn't fit {name} {to} with Nandi's other packages: {out.strip()[-300:]}"
             return
         old, new = lock_packages(self.code_root / "uv.lock"), lock_packages(lockdir / "uv.lock")
-        changed = {n: p for n, p in new.items() if old.get(n, {}).get("version") != p["version"]}
+        changed = {
+            n: p for n, p in new.items()
+            if old.get(n, {}).get("versions") != p["versions"]
+            or old.get(n, {}).get("version") != p["version"]
+        }
 
         # Supply-chain guard: nothing published in the last min_release_age_days.
         now = self.clock()
@@ -289,9 +311,12 @@ class TrialRunner:
         baseline = self._bench(vpy, self.code_root, "before")
         if self._interrupted(trial) or not self._measured(baseline, trial):
             return
+        # Install exact locked versions with --no-deps so live PyPI cannot pull unvetted (<7d)
+        # transitive dependencies that bypassed the uv.lock release-age check.
         want = [f"{name}=={to}"] + [f"{n}=={p['version']}" for n, p in changed.items()
-                                    if n in before and n != canonical(name)]
-        rc, out = self._run([self.uv, "pip", "install", "--python", vpy, *want], self.code_root, 1200)
+                                    if (n in before or n not in old) and n != canonical(name)]
+        rc, out = self._run([self.uv, "pip", "install", "--python", vpy, "--no-deps", *want],
+                            self.code_root, 1200)
         if rc != 0:
             trial.decision, trial.reason = "reject", f"couldn't install it: {out.strip()[-300:]}"
             return
@@ -363,7 +388,13 @@ class TrialRunner:
             trial.decision, trial.reason = "reject", f"no usable diff on {branch}"
             return
         patch.write_text(out, encoding="utf-8")
-        touched = patch_files(out)
+        touched, deleted = _patch_paths(out)
+        for rel in touched:
+            reason = protected_path_reason(rel, deleted=rel in deleted)
+            if reason is not None:
+                trial.decision = "reject"
+                trial.reason = f"refused by policy: {reason}"
+                return
         tree = self.work / "tree"
         self._copy_tree(tree)
         baseline = self._bench(self.python, tree, "before")
@@ -385,17 +416,50 @@ class TrialRunner:
         self._judge(c, trial, baseline, result)
 
 
-def patch_files(diff: str) -> list[str]:
-    """Paths a unified diff touches (old and new names)."""
-    paths = []
+def _unquote_git_path(raw: str) -> str:
+    s = raw.strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        s = bytes(s[1:-1], "utf-8").decode("unicode_escape")
+    return s[2:] if s[:2] in ("a/", "b/") else s
+
+
+def _patch_paths(diff: str) -> tuple[list[str], set[str]]:
+    """Return ``(all_touched_paths, deleted_paths)`` from a unified git diff (handles renames & quotes)."""
+    paths: list[str] = []
+    deleted: set[str] = set()
+    prev_old: str | None = None
     for line in diff.splitlines():
-        if line.startswith(("--- ", "+++ ")):
-            p = line[4:].split("\t", 1)[0].strip()
-            if p != "/dev/null":
-                p = p[2:] if p[:2] in ("a/", "b/") else p
+        if line.startswith("--- "):
+            raw = line[4:].split("\t", 1)[0].strip()
+            if raw == "/dev/null":
+                prev_old = None
+            else:
+                p = _unquote_git_path(raw)
+                prev_old = p
                 if p not in paths:
                     paths.append(p)
-    return paths
+        elif line.startswith("+++ "):
+            raw = line[4:].split("\t", 1)[0].strip()
+            if raw == "/dev/null":
+                if prev_old is not None:
+                    deleted.add(prev_old)
+            else:
+                p = _unquote_git_path(raw)
+                if p not in paths:
+                    paths.append(p)
+            prev_old = None
+        elif line.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
+            p = _unquote_git_path(line.split(" ", 2)[2])
+            if p not in paths:
+                paths.append(p)
+            if line.startswith("rename from "):
+                deleted.add(p)
+    return paths, deleted
+
+
+def patch_files(diff: str) -> list[str]:
+    """Paths a unified diff touches (old and new names, including pure renames)."""
+    return _patch_paths(diff)[0]
 
 
 def iso_utc(ts: float) -> str:

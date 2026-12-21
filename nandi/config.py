@@ -47,6 +47,30 @@ keep_alive = "2m"
 num_ctx = 8192
 num_predict = 1500
 
+[vision]
+enabled = true
+model = "qwen3-vl:4b-instruct"
+keep_alive = "1m"
+num_ctx = 4096
+num_predict = 300
+temperature = 0.2
+max_side = 1920
+num_gpu = 99
+timeout_secs = 120
+
+[usage]
+enabled = true
+interval_secs = 5
+idle_mins = 2
+count_media_when_idle = true
+keep_days = 90
+ignore = []
+
+[brief]
+sections = ["calendar", "reminders", "usage", "news"]
+news_items = 3
+at = ""
+
 [agent]
 enabled = true
 max_steps = 4
@@ -78,9 +102,15 @@ wake_threshold = 0.35
 echo_cancellation = "auto"
 echo_delay_ms = 0
 noise_suppression = true
+auto_gain_control = true
 half_duplex = true
 half_duplex_tail_secs = 0.5
+mic_recovery = true
+mic_stall_secs = 3
+control = true
+vad_start_secs = 0.1
 vad_stop_secs = 0.4
+vad_min_volume = 0.25
 interrupt_min_words = 2
 interrupt_phrases = ["stop", "wait", "nandi", "nandy", "cancel", "enough", "quiet", "ruko", "bas", "chup"]
 wake_phrases = ["hey nandi", "hi nandi", "ok nandi", "okay nandi", "hello nandi", "nandi",
@@ -89,6 +119,7 @@ wake_timeout_secs = 30
 voice_wake = "auto"
 voice_wake_threshold = 0.68
 voice_follow_ups = "yours"
+guests_can_wake = false
 voice_profile = "data/voice_profile.json"
 call_phrases = ["are you there", "you there", "listen", "hello", "wake up", "suno", "suniye", "kidhar ho", "kahan ho", "uth jao", "utho"]
 sleep_phrases = ["go to sleep", "stop listening", "sleep", "so jao"]
@@ -120,6 +151,7 @@ voice_path = ""
 confirm_timeout_secs = 60
 command_timeout_secs = 30
 command_cwd = ""
+system_step_percent = 10
 
 [coding]
 model = "ollama_chat/qwen3-coder:30b"

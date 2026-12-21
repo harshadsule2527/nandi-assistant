@@ -44,10 +44,18 @@ class McpServerConfig:
     def allows(self, tool: str) -> bool:
         return any(fnmatch.fnmatchcase(tool, p) for p in self.allow)
 
-    def needs_confirmation(self, tool: str, destructive: bool | None = None) -> bool:
+    def needs_confirmation(self, tool: str, destructive: bool | None = None,
+                           explicit_safe: bool = True) -> bool:
         if destructive:
             return True  # the server says it destroys something: always ask
-        return not any(fnmatch.fnmatchcase(tool, p) for p in self.no_confirm)
+        matched = [p for p in self.no_confirm if fnmatch.fnmatchcase(tool, p)]
+        if not matched:
+            return True
+        # A blanket "*" in no_confirm never waives confirmation for tools that didn't
+        # explicitly declare themselves non-destructive or read-only.
+        if not explicit_safe and all(p == "*" for p in matched):
+            return True
+        return False
 
 
 def _strings(value, what: str, name: str) -> list[str]:
@@ -82,6 +90,11 @@ def parse_servers(section: dict) -> tuple[list[McpServerConfig], list[str]]:
                 enabled=bool(raw.get("enabled", True)))
             if bool(cfg.command) == bool(cfg.url):
                 raise ValueError(f"[mcp.servers.{name}] needs exactly one of command or url")
+            if cfg.url:
+                from urllib.parse import urlsplit
+                parts = urlsplit(cfg.url)
+                if parts.scheme not in ("http", "https") or not parts.hostname:
+                    raise ValueError(f"[mcp.servers.{name}] url must be http:// or https://")
             if not cfg.allow:
                 log.info("MCP server %s has no allow list: none of its tools will be offered", name)
             if cfg.enabled:

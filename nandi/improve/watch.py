@@ -79,8 +79,13 @@ def check_probation(config, store: ImproveStore, telemetry, now: float | None = 
         c = store.candidate(a.candidate_id)
         before = live_stats(telemetry, a.applied_ts - baseline, a.applied_ts)
         after = live_stats(telemetry, a.applied_ts, now)
-        worse = (regression(before, after)
-                 if before.turns >= min_turns and after.turns >= min_turns else None)
+        worse = None
+        if after.turns >= min_turns:
+            if before.turns >= min_turns:
+                worse = regression(before, after)
+            elif after.error_rate > ERROR_RATE_RISE and after.errors >= 2:
+                # Without enough pre-adoption baseline turns, still catch clearly broken post-adoption runs.
+                worse = f"errors reached {after.error_rate:.0%} of conversations"
         if worse:
             mark_rollback(store, a, f"after adopting it, {worse}")
             out.append(f"undoing {c.title}: {worse}")
@@ -105,10 +110,13 @@ def _keep(store: ImproveStore, a: Adoption) -> None:
 def maybe_restart(config, store: ImproveStore, telemetry, now: float | None = None) -> bool:
     """Ask a supervised, idle Nandi to restart so a waiting switch (or undo) happens."""
     from ..research.agent import is_idle
+    from .adopt import FileLock
     from .restart import request_restart, supervised
 
     if not supervised() or not config.get("improve", "restart_when_idle", default=True):
         return False
+    if FileLock is None:
+        return False  # switchover cannot run without filelock; don't restart-loop
     waiting = pending(store)
     if not waiting:
         return False

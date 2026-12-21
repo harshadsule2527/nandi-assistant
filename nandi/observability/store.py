@@ -227,7 +227,9 @@ class TelemetryStore:
 
     def add_health(self, ts: float, results) -> None:
         """Record one health run (``results``: objects with name/status/detail/duration_ms)."""
-        rows = [(ts, r.name, r.status, r.detail[:1000], r.duration_ms) for r in results]
+        from ..redact import redact
+
+        rows = [(ts, r.name, r.status, redact(str(r.detail))[:1000], r.duration_ms) for r in results]
         with self._lock, self._conn:
             self._conn.executemany(
                 "INSERT INTO health_checks (ts, name, status, detail, duration_ms) VALUES (?, ?, ?, ?, ?)",
@@ -293,13 +295,18 @@ class TelemetryStore:
 
     def add_diagnosis(self, d) -> int:
         """Save a ``nandi.health.diagnosis.Diagnosis``; returns its id."""
+        from ..redact import redact, redact_value
+
         with self._lock, self._conn:
             cur = self._conn.execute(
                 "INSERT INTO diagnoses (ts, trigger, source, summary, cause, confidence, fix_steps, "
                 "code_change, model, evidence, status, fix_ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (d.ts, d.trigger, d.source, d.summary, d.cause, d.confidence,
-                 json.dumps(d.fix_steps, ensure_ascii=False), d.code_change, d.model,
-                 json.dumps(d.evidence, default=str, ensure_ascii=False), d.status, d.fix_ref))
+                (d.ts, redact(str(d.trigger)), d.source, redact(str(d.summary)),
+                 redact(str(d.cause)), d.confidence,
+                 json.dumps(redact_value(d.fix_steps), ensure_ascii=False),
+                 redact(str(d.code_change)) if d.code_change else "", d.model,
+                 redact(json.dumps(redact_value(d.evidence), default=str, ensure_ascii=False)),
+                 d.status, d.fix_ref))
             return int(cur.lastrowid)
 
     def set_diagnosis_status(self, diag_id: int, status: str, fix_ref: str | None = None) -> None:
@@ -346,8 +353,16 @@ class TelemetryStore:
             self._conn.execute("DELETE FROM resources WHERE ts < ?", (cutoff,))
             self._conn.execute("DELETE FROM logs WHERE ts < ? OR (levelno < 30 AND ts < ?)",
                                (cutoff, info_cutoff))
-            self._conn.execute("DELETE FROM processes WHERE stopped_ts IS NOT NULL AND stopped_ts < ?",
-                               (cutoff,))
+            self._conn.execute(
+                "DELETE FROM processes WHERE (stopped_ts IS NOT NULL AND stopped_ts < ?) "
+                "OR (stopped_ts IS NULL AND heartbeat_ts < ?)",
+                (cutoff, cutoff),
+            )
+        try:
+            with self._lock:
+                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.Error:
+            pass
         return s, h
 
     # -- reads -----------------------------------------------------------------
@@ -359,8 +374,8 @@ class TelemetryStore:
         sql = "SELECT name, duration_ms, ok FROM spans WHERE start_ts >= ? AND start_ts <= ?"
         params: list = [now - window_secs, now]
         if prefix:
-            sql += " AND substr(name, 1, ?) = ?"
-            params += [len(prefix), prefix]
+            sql += " AND name >= ? AND name < ?"
+            params += [prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1)]
         with self._lock:
             rows = self._conn.execute(sql, params).fetchall()
         by_name: dict[str, list[tuple[float, int]]] = {}

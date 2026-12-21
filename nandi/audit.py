@@ -17,6 +17,7 @@ import json
 import sqlite3
 import threading
 import time
+from pathlib import Path
 
 from .logging_setup import get_logger
 
@@ -40,8 +41,13 @@ class AuditLog:
 
     def __init__(self, db_path):
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
+        db_str = str(db_path)
+        if db_str != ":memory:":
+            Path(db_str).parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(db_str, timeout=10, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA busy_timeout=5000")
         with self._conn:
             self._conn.executescript(self._SCHEMA)
 

@@ -165,7 +165,7 @@ def test_status_and_bench_see_the_sessions_and_score_by_kind(tmp_path, monkeypat
     record.status(config, names=APPS)
     out = capsys.readouterr().out
     assert "2 of 200 prompts recorded" in out and "plus 1 older clip" in out and "close 2" in out
-    assert "Training set" in out and "20 minutes to try a first tuning" in out
+    assert "Training set" in out and "4 minutes to try a first tuning" in out
     clips = bench.speech_clips(record.set_dir(config))
     assert len(clips) == 3
     assert {bench.clip_kind(p) for p, _ in clips} == {p.kind for p in prompt_set(APPS)[:2]} | {"older clips"}

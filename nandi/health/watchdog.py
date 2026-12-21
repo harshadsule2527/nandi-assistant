@@ -224,12 +224,18 @@ class OllamaComponent:
         if not exe:
             raise RuntimeError("ollama is not installed or not on PATH")
         self.log_dir.mkdir(parents=True, exist_ok=True)
+        log_path = self.log_dir / "ollama-serve.log"
+        try:
+            if log_path.exists() and log_path.stat().st_size > 5 * 1024 * 1024:
+                log_path.replace(log_path.with_suffix(".log.1"))
+        except OSError:
+            pass
         kwargs: dict = {}
         if sys.platform == "win32":
             kwargs["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
         else:
             kwargs["start_new_session"] = True
-        with (self.log_dir / "ollama-serve.log").open("ab") as out:
+        with log_path.open("ab") as out:
             # Detached on purpose: Ollama keeps running if Nandi exits.
             subprocess.Popen([exe, "serve"], stdin=subprocess.DEVNULL, stdout=out,
                              stderr=subprocess.STDOUT, close_fds=True, **kwargs)

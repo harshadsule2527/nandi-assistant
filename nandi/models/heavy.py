@@ -29,6 +29,8 @@ _DURATION = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)")
 
 def parse_keep_alive(value) -> float | None:
     """Seconds for an Ollama keep_alive ("2m", "1h30m", "90s", 300). None = forever (negative)."""
+    if isinstance(value, bool):
+        raise ValueError(f"bad keep_alive {value!r}")
     if isinstance(value, (int, float)):
         return None if value < 0 else float(value)
     text = str(value).strip().lower()
@@ -61,8 +63,8 @@ def resolve_model_choice(config, choice) -> tuple[str, str | None]:
     model name means "the backend's own model"; a keep_alive means re-warm the resident
     model afterwards.
     """
-    choice = str(choice or "")
-    if choice != "heavy":
+    choice = str(choice or "").strip()
+    if choice.lower() != "heavy":
         return choice, None
     h = config.get("models", "heavy", default={}) or {}
     if h.get("enabled", True) and h.get("model"):

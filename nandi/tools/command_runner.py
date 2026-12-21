@@ -107,6 +107,8 @@ class CommandRunnerTool(Tool):
             return ToolResult(False, f"I couldn't find the program for \"{cmd}\".")
         except subprocess.TimeoutExpired:
             return ToolResult(False, f"\"{cmd}\" took longer than {self.timeout:.0f}s, so I stopped it.")
+        except OSError as exc:
+            return ToolResult(False, f"Couldn't run \"{cmd}\": {exc}")
 
         output = ((proc.stdout or "") + (proc.stderr or "")).strip()
         if len(output) > _MAX_OUTPUT:

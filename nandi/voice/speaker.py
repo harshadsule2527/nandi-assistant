@@ -61,7 +61,8 @@ def ensure_model(model_dir: Path) -> Path:
 def to_float(pcm: bytes | np.ndarray) -> np.ndarray:
     """16-bit PCM (bytes or int16 array) or float audio -> float32 in [-1, 1]."""
     if isinstance(pcm, (bytes, bytearray, memoryview)):
-        return np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+        n = len(pcm) // 2 * 2
+        return np.frombuffer(pcm[:n], dtype=np.int16).astype(np.float32) / 32768.0
     a = np.asarray(pcm)
     if a.dtype == np.int16:
         return a.astype(np.float32) / 32768.0
@@ -69,17 +70,20 @@ def to_float(pcm: bytes | np.ndarray) -> np.ndarray:
 
 
 def speech_only(audio: np.ndarray, rate: int = RATE, frame_ms: int = 30,
-                floor_db: float = 35.0) -> np.ndarray:
+                floor_db: float = 35.0, min_db: float = -55.0) -> np.ndarray:
     """Drop the quiet frames (pauses, silence before and after) from a recording, so an
-    enrollment sample describes the voice rather than the room. Frames more than
-    ``floor_db`` below the loudest one are dropped."""
+    enrollment sample describes the voice rather than the room. Uses the 95th-percentile
+    frame level as the reference (resistant to single clicks) and an absolute ``min_db``
+    floor so pure silence never passes."""
     n = rate * frame_ms // 1000
     frames = len(audio) // n
     if frames == 0:
         return audio[:0]
     blocks = audio[:frames * n].reshape(frames, n)
     level = 20 * np.log10(np.sqrt(np.mean(blocks ** 2, axis=1)) + 1e-9)
-    return blocks[level > level.max() - floor_db].reshape(-1)
+    ref = float(np.percentile(level, 95))
+    cutoff = max(ref - floor_db, min_db)
+    return blocks[level > cutoff].reshape(-1)
 
 
 class VoiceProfile:
@@ -92,12 +96,18 @@ class VoiceProfile:
         self.created = time.time() if created is None else created
 
     def save(self, path: Path) -> None:
+        import os
+
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps({"model": self.model, "created": self.created,
-                                   "embeddings": self.embeddings}), encoding="utf-8")
-        tmp.replace(path)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            tmp.write_text(json.dumps({"model": self.model, "created": self.created,
+                                       "embeddings": self.embeddings}), encoding="utf-8")
+            tmp.replace(path)
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            raise
 
     @classmethod
     def load(cls, path: Path) -> "VoiceProfile | None":
@@ -211,9 +221,9 @@ def setup_voice_check(config, owner_only: bool) -> tuple[SpeakerVerifier | None,
     profile = VoiceProfile.load(profile_path(config))
     if profile is None:
         return unavailable("no voice profile yet (python -m nandi voice-enroll)")
-    verifier = SpeakerVerifier(ensure_model(config.resolve_path(MODEL_DIR)))
     try:
+        verifier = SpeakerVerifier(ensure_model(config.resolve_path(MODEL_DIR)))
         verifier.use_profile(profile)
-    except ValueError as exc:
+    except Exception as exc:  # noqa: BLE001 - offline/download/corrupt model degrades cleanly
         return unavailable(str(exc))
     return verifier, threshold, wake_on_voice

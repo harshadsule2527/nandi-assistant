@@ -56,16 +56,23 @@ Runner = Callable[[list[str], Path, dict, float], tuple[int, str]]
 def _subprocess_runner(cmd: list[str], cwd: Path, env: dict, timeout: float) -> tuple[int, str]:
     try:
         proc = subprocess.run(cmd, cwd=str(cwd), env=env, capture_output=True, text=True,
-                              errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
+                              encoding="utf-8", errors="replace", timeout=timeout,
+                              stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired as exc:
         out = exc.stdout if isinstance(exc.stdout, str) else ""
         return 124, out + f"\n[timed out after {timeout:.0f}s]"
     return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
 
-def _git(repo: Path, *args: str) -> tuple[int, str]:
-    proc = subprocess.run(["git", *args], cwd=str(repo), capture_output=True, text=True,
-                          errors="replace", stdin=subprocess.DEVNULL)
+def _git(repo: Path, *args: str, timeout: float = 60.0) -> tuple[int, str]:
+    try:
+        proc = subprocess.run(["git", *args], cwd=str(repo), capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=timeout,
+                              stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return 124, f"git {args[0] if args else ''} timed out after {timeout:.0f}s"
+    except OSError as exc:
+        return 127, str(exc)
     return proc.returncode, ((proc.stdout or "") + (proc.stderr or "")).strip()
 
 
@@ -178,16 +185,21 @@ class CodingAgentTool(Tool):
         repo_cfg = self.permissions.coding_repos()[args["repo"]]
         repo_path: Path = repo_cfg["path"]
 
-        branch = f"nandi/{_slug(args['task'])}-{datetime.now():%Y%m%d-%H%M%S}"
-        worktree = self.worktree_dir / f"{args['repo']}-{branch.split('/', 1)[1]}"
-        worktree.parent.mkdir(parents=True, exist_ok=True)
-        _, base = _git(repo_path, "rev-parse", "HEAD")
-        rc, out = _git(repo_path, "worktree", "add", "-b", branch, str(worktree), base)
-        if rc != 0:
-            return ToolResult(False, f"I couldn't create a worktree for the job: {out}")
-
-        job = CodingJob(args["repo"], args["task"], branch, worktree, base, time.time())
         with self._lock:
+            if self.current is not None:
+                return ToolResult(False, f"I'm still working on \"{self.current.task}\" in "
+                                         f"{self.current.repo}. Ask me for the coding status.")
+            branch = f"nandi/{_slug(args['task'])}-{datetime.now():%Y%m%d-%H%M%S}"
+            worktree = self.worktree_dir / f"{args['repo']}-{branch.split('/', 1)[1]}"
+            worktree.parent.mkdir(parents=True, exist_ok=True)
+            rc_head, base = _git(repo_path, "rev-parse", "HEAD")
+            if rc_head != 0 or not base:
+                return ToolResult(False, f"{repo_path} has no commits yet, so I can't branch from it.")
+            rc, out = _git(repo_path, "worktree", "add", "-b", branch, str(worktree), base)
+            if rc != 0:
+                return ToolResult(False, f"I couldn't create a worktree for the job: {out}")
+
+            job = CodingJob(args["repo"], args["task"], branch, worktree, base, time.time())
             self.current = job
         if self.background:
             threading.Thread(target=self._run_job, args=(job, repo_path, repo_cfg["test_cmd"]),
@@ -216,11 +228,16 @@ class CodingAgentTool(Tool):
         try:
             rc, output = self.runner(self._aider_command(job.task, test_cmd), job.worktree,
                                      env, self.timeout)
+            from ..redact import redact
             (job.worktree.parent / f"{job.worktree.name}.aider.log").write_text(
-                output, encoding="utf-8", errors="replace")
+                redact(output), encoding="utf-8", errors="replace")
             job.result = self._summarize(job, repo_path, rc, output)
         except Exception as exc:  # noqa: BLE001 - a crashed job must still report back
             log.exception("coding job failed")
+            _, commits = _git(job.worktree, "log", "--oneline", f"{job.base}..HEAD")
+            if not [c for c in commits.splitlines() if c.strip()]:
+                _git(repo_path, "worktree", "remove", "--force", str(job.worktree))
+                _git(repo_path, "branch", "-D", job.branch)
             job.result = f"The coding job in {job.repo} crashed: {exc}"
         finally:
             with self._lock:

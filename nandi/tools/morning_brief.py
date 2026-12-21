@@ -79,7 +79,8 @@ class BriefSettings:
     def from_config(cls, config) -> "BriefSettings":
         b = config.get("brief", default={}) or {}
         d = cls()
-        sections = [str(x).lower() for x in (b.get("sections") or d.sections) if str(x).lower() in SECTIONS]
+        raw_sections = b["sections"] if "sections" in b and b["sections"] is not None else d.sections
+        sections = [str(x).lower() for x in raw_sections if str(x).lower() in SECTIONS]
         return cls(sections=sections, news_items=max(1, int(b.get("news_items", d.news_items))),
                    at=str(b.get("at", "") or "").strip())
 
@@ -215,8 +216,10 @@ def build_brief(config) -> MorningBriefTool:
         from ..usage.tracker import UsageSettings, UsageStore
         if UsageSettings.from_config(config).enabled and UsageSettings.db_path(config).exists():
             usage = UsageStore(UsageSettings.db_path(config))
+    raw_ics = str(config.get("calendar", "ics_path", default="") or "").strip()
+    ics_path = str(config.resolve_path(raw_ics)) if raw_ics else ""
     return MorningBriefTool(BriefSettings.from_config(config), reminders=store,
-                            ics_path=config.get("calendar", "ics_path", default=""),
+                            ics_path=ics_path,
                             web=WebTool(WebSettings.from_config(config)), usage=usage)
 
 

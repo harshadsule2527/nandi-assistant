@@ -28,9 +28,13 @@ CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session, id);
 class MemoryStore:
     def __init__(self, db_path: str | Path):
         self.db_path = str(db_path)
+        if self.db_path != ":memory:":
+            Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self._conn = sqlite3.connect(self.db_path, timeout=10, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA busy_timeout=5000")
         with self._conn:
             self._conn.executescript(_SCHEMA)
 
@@ -53,6 +57,23 @@ class MemoryStore:
                 (session, int(limit)),
             ).fetchall()
         return [Message(role=r["role"], content=r["content"]) for r in reversed(rows)]
+
+    def last_id(self, session: str) -> int:
+        """Latest message row id for ``session`` (0 when empty)."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT MAX(id) AS m FROM messages WHERE session = ?", (session,)
+            ).fetchone()
+        return int(row["m"]) if row and row["m"] is not None else 0
+
+    def delete_after(self, session: str, msg_id: int) -> int:
+        """Remove messages in ``session`` added after ``msg_id`` (e.g. an unspoken turn)."""
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "DELETE FROM messages WHERE session = ? AND id > ?",
+                (session, int(msg_id)),
+            )
+            return cur.rowcount
 
     def clear(self, session: str) -> int:
         with self._lock, self._conn:

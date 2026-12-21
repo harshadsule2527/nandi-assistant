@@ -58,10 +58,14 @@ class Stores:
         if path is None or not path.exists():
             return None
         conn = sqlite3.connect(str(path), timeout=2, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA query_only = ON")    # this connection can never write
-        conn.execute("PRAGMA busy_timeout = 2000")
-        return conn
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA query_only = ON")    # this connection can never write
+            conn.execute("PRAGMA busy_timeout = 2000")
+            return conn
+        except Exception:
+            conn.close()
+            raise
 
     def telemetry(self) -> sqlite3.Connection | None:
         return self._open(self.telemetry_path)
@@ -190,8 +194,10 @@ def window(stores: Stores, start: float, end: float, now: float | None = None) -
             out["schema"] = conn.execute("PRAGMA user_version").fetchone()[0]
             hidden = ",".join("?" * len(_HIDDEN_SPANS))
             out["spans"] = [_span(r) for r in conn.execute(
-                f"SELECT * FROM spans WHERE start_ts < ? AND start_ts + duration_ms / 1000.0 > ? "
-                f"AND name NOT IN ({hidden}) ORDER BY start_ts", (end, start, *_HIDDEN_SPANS))]
+                f"SELECT * FROM spans WHERE start_ts < ? AND start_ts >= ? "
+                f"AND start_ts + duration_ms / 1000.0 > ? "
+                f"AND name NOT IN ({hidden}) ORDER BY start_ts LIMIT 5000",
+                (end, start - 86400, start, *_HIDDEN_SPANS))]
             annotate(out["spans"])
             out["processes"] = processes(conn, now)
             live = {p["id"] for p in out["processes"] if p["state"] == "running"}
@@ -200,7 +206,8 @@ def window(stores: Stores, start: float, end: float, now: float | None = None) -
                 # One interval before the window too, so its first moments have a status.
                 out["health"] = [dict(ts=r["ts"], name=r["name"], status=r["status"], detail=r["detail"],
                                       ms=r["duration_ms"]) for r in conn.execute(
-                    "SELECT * FROM health_checks WHERE ts BETWEEN ? AND ? ORDER BY ts", (start - 330, end))]
+                    "SELECT * FROM health_checks WHERE ts BETWEEN ? AND ? ORDER BY ts LIMIT 2000",
+                    (start - 330, end))]
             if "logs" in tables:
                 noisy = " AND ".join("logger NOT LIKE ?" for _ in _NOISY_LOGGERS)
                 out["logs"] = [dict(id=r["id"], ts=r["ts"], level=r["level"], logger=r["logger"],
@@ -211,11 +218,12 @@ def window(stores: Stores, start: float, end: float, now: float | None = None) -
                     "ORDER BY ts LIMIT 2000", (start, end, *(f"{n}%" for n in _NOISY_LOGGERS)))]
             if "events" in tables:
                 out["events"] = [_event(r) for r in conn.execute(
-                    "SELECT * FROM events WHERE ts BETWEEN ? AND ? AND kind != 'span.start' ORDER BY ts",
-                    (start, end))]
+                    "SELECT * FROM events WHERE ts BETWEEN ? AND ? AND kind != 'span.start' "
+                    "ORDER BY ts LIMIT 2000", (start, end))]
             if "diagnoses" in tables:
                 out["diagnoses"] = [_diagnosis(r) for r in conn.execute(
-                    "SELECT * FROM diagnoses WHERE ts BETWEEN ? AND ? ORDER BY ts", (start, end + 3600))]
+                    "SELECT * FROM diagnoses WHERE ts BETWEEN ? AND ? ORDER BY ts LIMIT 200",
+                    (start, end + 3600))]
         except sqlite3.OperationalError as exc:
             out["store"] = "locked" if "locked" in str(exc) else "error"
             out["store_error"] = str(exc)[:200]
@@ -309,7 +317,7 @@ def audit(stores: Stores, start: float, end: float) -> list[dict]:
             return []
         return [dict(r) for r in conn.execute(
             "SELECT ts, session, tool, action, status, ok, message FROM audit_log "
-            "WHERE ts BETWEEN ? AND ? ORDER BY ts", (start, end))]
+            "WHERE ts BETWEEN ? AND ? ORDER BY ts LIMIT 2000", (start, end))]
     except sqlite3.Error:
         return []
     finally:
@@ -332,9 +340,20 @@ def _diagnosis(r: sqlite3.Row) -> dict:
     return d
 
 
+def _escape_like(val: str) -> str:
+    return val.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _store_err(exc: sqlite3.Error) -> str:
+    return "locked" if "locked" in str(exc).lower() else "error"
+
+
 def trace(stores: Stores, trace_id: str) -> dict:
     """One trace in full: every span with all its attributes, its log lines and its events."""
-    conn = stores.telemetry()
+    try:
+        conn = stores.telemetry()
+    except sqlite3.Error as exc:
+        return {"store": _store_err(exc), "spans": [], "logs": [], "events": []}
     if conn is None:
         return {"store": "missing", "spans": [], "logs": [], "events": []}
     try:
@@ -352,17 +371,24 @@ def trace(stores: Stores, trace_id: str) -> dict:
                 "SELECT * FROM events WHERE trace_id = ? ORDER BY ts LIMIT 500", (trace_id,))]
         return redact_value({"store": "ok", "trace": trace_id, "spans": spans, "logs": logs,
                              "events": events})
+    except sqlite3.Error as exc:
+        return {"store": _store_err(exc), "trace": trace_id, "spans": [], "logs": [], "events": []}
     finally:
         conn.close()
 
 
 def diagnosis(stores: Stores, diag_id: int) -> dict | None:
-    conn = stores.telemetry()
+    try:
+        conn = stores.telemetry()
+    except sqlite3.Error:
+        return None
     if conn is None:
         return None
     try:
         r = conn.execute("SELECT * FROM diagnoses WHERE id = ?", (diag_id,)).fetchone()
         return redact_value(_diagnosis(r)) if r else None
+    except sqlite3.Error:
+        return None
     finally:
         conn.close()
 
@@ -374,7 +400,10 @@ def capabilities(stores: Stores, window_secs: float = 7 * 86400, now: float | No
     (its last run failed), *Disabled*, *Idle* (otherwise), *Never used* (no runs in the window).
     """
     now = time.time() if now is None else now
-    conn = stores.telemetry()
+    try:
+        conn = stores.telemetry()
+    except sqlite3.Error as exc:
+        return {"store": _store_err(exc), "capabilities": []}
     if conn is None:
         return {"store": "missing", "capabilities": []}
     try:
@@ -384,7 +413,8 @@ def capabilities(stores: Stores, window_secs: float = 7 * 86400, now: float | No
         runs: dict[str, list] = {}
         for r in conn.execute(
                 "SELECT json_extract(attributes, '$.\"nandi.tool\"') AS tool, start_ts, duration_ms, ok, "
-                "error, trace_id FROM spans WHERE name = 'nandi.tool' AND start_ts >= ? ORDER BY start_ts",
+                "error, trace_id FROM spans WHERE name = 'nandi.tool' AND start_ts >= ? "
+                "ORDER BY start_ts LIMIT 10000",
                 (now - window_secs,)):
             runs.setdefault(r["tool"], []).append(r)
         live = {p["id"] for p in processes(conn, now) if p["state"] == "running"}
@@ -415,6 +445,8 @@ def capabilities(stores: Stores, window_secs: float = 7 * 86400, now: float | No
                      last_trace=last["trace_id"] if last else None)
             out.append(c)
         return redact_value({"store": "ok", "window_secs": window_secs, "capabilities": out})
+    except sqlite3.Error as exc:
+        return {"store": _store_err(exc), "capabilities": []}
     finally:
         conn.close()
 
@@ -427,13 +459,16 @@ def services(stores: Stores, now: float | None = None, interval_secs: float = 30
     check intervals): never healthy by default.
     """
     now = time.time() if now is None else now
-    conn = stores.telemetry()
+    try:
+        conn = stores.telemetry()
+    except sqlite3.Error as exc:
+        return {"store": _store_err(exc), "services": []}
     if conn is None:
         return {"store": "missing", "services": []}
     try:
         if "health_checks" not in _tables(conn):
             return {"store": "ok", "services": []}
-        rows = conn.execute("SELECT * FROM health_checks WHERE ts >= ? ORDER BY ts",
+        rows = conn.execute("SELECT * FROM health_checks WHERE ts >= ? ORDER BY ts LIMIT 5000",
                             (now - history_secs,)).fetchall()
         latest = {r["name"]: r for r in conn.execute(
             "SELECT h.* FROM health_checks h JOIN (SELECT name, MAX(id) AS id FROM health_checks "
@@ -457,6 +492,8 @@ def services(stores: Stores, now: float | None = None, interval_secs: float = 30
                         "last_fail": fails[-1]["ts"] if fails else None,
                         "last_fail_detail": fails[-1]["detail"] if fails else None})
         return redact_value({"store": "ok", "services": out, "interval_secs": interval_secs})
+    except sqlite3.Error as exc:
+        return {"store": _store_err(exc), "services": []}
     finally:
         conn.close()
 
@@ -465,16 +502,22 @@ def service_history(stores: Stores, name: str, now: float | None = None,
                     history_secs: float = 86400) -> dict:
     """Every result of one health check over ``history_secs``, oldest first (a service's page)."""
     now = time.time() if now is None else now
-    conn = stores.telemetry()
+    try:
+        conn = stores.telemetry()
+    except sqlite3.Error as exc:
+        return {"store": _store_err(exc), "name": name, "history": []}
     if conn is None:
         return {"store": "missing", "name": name, "history": []}
     try:
         if "health_checks" not in _tables(conn):
             return {"store": "ok", "name": name, "history": []}
         rows = [dict(ts=r["ts"], status=r["status"], detail=r["detail"], ms=r["duration_ms"])
-                for r in conn.execute("SELECT * FROM health_checks WHERE name = ? AND ts >= ? ORDER BY ts",
+                for r in conn.execute("SELECT * FROM health_checks WHERE name = ? AND ts >= ? "
+                                      "ORDER BY ts LIMIT 5000",
                                       (name, now - history_secs))]
         return redact_value({"store": "ok", "name": name, "history": rows, "since": now - history_secs})
+    except sqlite3.Error as exc:
+        return {"store": _store_err(exc), "name": name, "history": []}
     finally:
         conn.close()
 
@@ -482,7 +525,10 @@ def service_history(stores: Stores, name: str, now: float | None = None,
 def logs(stores: Stores, *, since: float | None = None, until: float | None = None,
          level: int = 0, logger: str | None = None, trace_id: str | None = None,
          text: str | None = None, limit: int = 300) -> dict:
-    conn = stores.telemetry()
+    try:
+        conn = stores.telemetry()
+    except sqlite3.Error as exc:
+        return {"store": _store_err(exc), "logs": []}
     if conn is None:
         return {"store": "missing", "logs": []}
     try:
@@ -496,20 +542,22 @@ def logs(stores: Stores, *, since: float | None = None, until: float | None = No
             sql += " AND ts <= ?"
             params.append(until)
         if logger:
-            sql += " AND logger LIKE ?"
-            params.append(f"{logger}%")
+            sql += " AND logger LIKE ? ESCAPE '\\'"
+            params.append(f"{_escape_like(logger)}%")
         if trace_id:
             sql += " AND trace_id = ?"
             params.append(trace_id)
         if text:
-            sql += " AND message LIKE ?"
-            params.append(f"%{text}%")
+            sql += " AND message LIKE ? ESCAPE '\\'"
+            params.append(f"%{_escape_like(text)}%")
         sql += " ORDER BY id DESC LIMIT ?"
         params.append(max(1, min(2000, int(limit))))
         rows = [dict(id=r["id"], ts=r["ts"], level=r["level"], logger=r["logger"], msg=r["message"],
                      trace=r["trace_id"], span=r["span_id"], exc=r["exception"], service=r["service"])
                 for r in conn.execute(sql, params)]
         return redact_value({"store": "ok", "logs": rows})
+    except sqlite3.Error as exc:
+        return {"store": _store_err(exc), "logs": []}
     finally:
         conn.close()
 
@@ -541,7 +589,10 @@ def format_cursor(cur: dict[str, int]) -> str:
 def head_cursor(stores: Stores) -> dict[str, int]:
     """The newest row of each table now: a stream starting here sends only what comes next."""
     cur = {k: 0 for k in CURSOR_KEYS}
-    conn = stores.telemetry()
+    try:
+        conn = stores.telemetry()
+    except sqlite3.Error:
+        return cur
     if conn is None:
         return cur
     try:
@@ -553,6 +604,8 @@ def head_cursor(stores: Stores) -> dict[str, int]:
             if table in tables:
                 cur[key] = conn.execute(sql).fetchone()[0] or 0
         return cur
+    except sqlite3.Error:
+        return cur
     finally:
         conn.close()
 
@@ -562,7 +615,11 @@ def tail(stores: Stores, cur: dict[str, int], now: float | None = None, limit: i
     now = time.time() if now is None else now
     batch = {"spans": [], "starts": [], "events": [], "health": [], "logs": [], "processes": []}
     new = dict(cur)
-    conn = stores.telemetry()
+    try:
+        conn = stores.telemetry()
+    except sqlite3.Error as exc:
+        batch["store"] = _store_err(exc)
+        return batch, new
     if conn is None:
         batch["store"] = "missing"
         return batch, new
@@ -609,9 +666,9 @@ def tail(stores: Stores, cur: dict[str, int], now: float | None = None, limit: i
             if rows:
                 new["l"] = rows[-1]["id"]
         batch["processes"] = processes(conn, now)
-    except sqlite3.OperationalError as exc:
-        batch["store"] = "locked" if "locked" in str(exc) else "error"
-        return batch, cur
+    except sqlite3.Error as exc:
+        batch["store"] = _store_err(exc)
+        return redact_value(batch), cur
     finally:
         conn.close()
     batch["store"] = "ok"

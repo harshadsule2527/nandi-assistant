@@ -17,6 +17,7 @@ enforces the online policy:
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
@@ -34,10 +35,19 @@ class OnlinePolicyError(PermissionError):
 
 def host_allowed(url: str, allowed_hosts: list[str]) -> bool:
     parts = urlsplit(url)
-    host = (parts.hostname or "").lower()
+    host = (parts.hostname or "").rstrip(".").lower()
     if parts.scheme != "https" or not host:
         return False
-    return any(host == h or host.endswith("." + h) for h in (a.lower().strip() for a in allowed_hosts))
+    if parts.username or parts.password:
+        return False
+    try:
+        port = parts.port
+    except ValueError:
+        return False
+    if port not in (None, 443):
+        return False
+    cleaned = [a.lower().strip().rstrip(".") for a in allowed_hosts if a and a.strip().rstrip(".")]
+    return any(host == h or host.endswith("." + h) for h in cleaned)
 
 
 class _PolicyRedirects(urllib.request.HTTPRedirectHandler):
@@ -56,8 +66,11 @@ class Fetcher:
         self.allowed_hosts = list(allowed_hosts)
         self.timeout = timeout
         self.max_bytes = max_bytes
-        # No cookie or auth handlers: nothing identifying is ever sent.
-        self._opener = opener or urllib.request.build_opener(_PolicyRedirects(self.allowed_hosts))
+        # No cookie, auth, or system proxy handlers: nothing identifying leaves via a proxy.
+        self._opener = opener or urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            _PolicyRedirects(self.allowed_hosts),
+        )
         self.fetched: list[str] = []
         self.failed: list[str] = []
 
@@ -66,9 +79,24 @@ class Fetcher:
             raise OnlinePolicyError(f"{url} refused: only https to {self.allowed_hosts} is allowed "
                                     "([research] allowed_hosts)")
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT}, method="GET")
+        deadline = time.monotonic() + self.timeout
         try:
             with self._opener.open(req, timeout=self.timeout) as resp:
-                data = resp.read(self.max_bytes + 1)
+                final_url = resp.geturl() if hasattr(resp, "geturl") else url
+                if final_url and not host_allowed(final_url, self.allowed_hosts):
+                    raise OnlinePolicyError(f"redirected URL {final_url} not in allowed_hosts")
+                chunks: list[bytes] = []
+                total = 0
+                limit = self.max_bytes + 1
+                while total < limit:
+                    if time.monotonic() > deadline:
+                        raise TimeoutError(f"timed out reading {url}")
+                    chunk = resp.read(min(65536, limit - total))
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    total += len(chunk)
+                data = b"".join(chunks)
         except (urllib.error.URLError, OSError, ValueError) as exc:
             self.failed.append(url)
             log.info("research fetch failed", extra={"url": url, "error": str(exc)})
@@ -76,8 +104,9 @@ class Fetcher:
         if len(data) > self.max_bytes:
             self.failed.append(url)
             raise ValueError(f"{url} is larger than {self.max_bytes} bytes")
-        self.fetched.append(url)
-        log.info("research fetch", extra={"url": url, "bytes": len(data)})
+        logged_url = final_url or url
+        self.fetched.append(logged_url)
+        log.info("research fetch", extra={"url": logged_url, "bytes": len(data)})
         return data
 
     def get_json(self, url: str):

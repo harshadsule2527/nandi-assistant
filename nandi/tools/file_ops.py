@@ -170,6 +170,21 @@ class FileOpsTool(Tool):
             return f"move {src} to the Recycle Bin"
         return f"{op} {src} to {dst}"
 
+    def _has_disallowed_symlink(self, src: Path) -> Path | None:
+        """Return the first symlink inside ``src`` whose target escapes ``allow_read``."""
+        import os
+        for root, dirs, files in os.walk(src, followlinks=False):
+            root_path = Path(root)
+            for name in (*dirs, *files):
+                p = root_path / name
+                if p.is_symlink():
+                    try:
+                        if not self.permissions.is_read_allowed(p.resolve()):
+                            return p
+                    except OSError:
+                        return p
+        return None
+
     def run(self, args: dict) -> ToolResult:
         src, dst, err = self._plan(args)
         if err is not None:
@@ -181,6 +196,10 @@ class FileOpsTool(Tool):
                 return ToolResult(True, f"Created the folder {dst}.", {"path": str(dst)})
             if op == "copy":
                 if src.is_dir():
+                    bad = self._has_disallowed_symlink(src)
+                    if bad is not None:
+                        return ToolResult(
+                            False, f"I won't copy {src.name}: it contains a link ({bad.name}) pointing outside permitted folders.")
                     shutil.copytree(src, dst)
                 else:
                     shutil.copy2(src, dst)
@@ -190,5 +209,5 @@ class FileOpsTool(Tool):
                 return ToolResult(True, f"Moved {src.name} to {dst}.", {"path": str(dst)})
             _trash(src)
             return ToolResult(True, f"Moved {src.name} to the Recycle Bin.", {"path": str(src)})
-        except OSError as exc:
+        except (OSError, shutil.Error) as exc:
             return ToolResult(False, f"That didn't work: {exc}")

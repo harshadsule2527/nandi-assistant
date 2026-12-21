@@ -71,6 +71,7 @@ class SelfHealing:
         self.model_interval = float(model_interval_secs)
         self._last_model_run = float("-inf")
         self.owner: BackgroundOwner | None = None
+        self._usage_tracker = None
 
     def model_allowed(self) -> bool:
         """The model is the slow, GPU-heavy part: at most one model diagnosis per interval."""
@@ -127,13 +128,19 @@ class SelfHealing:
         return report
 
     def stop(self) -> None:
-        if self.scheduler is not None:
-            self.scheduler.shutdown()
-        # A trial or coding job still running would outlive this process: stop it now (it is
-        # tried again later), then let another Nandi process take over the shared jobs.
+        # Stop running child processes (trials/coding jobs) first so scheduled jobs unwind promptly,
+        # then shut down the scheduler before releasing the shared background-owner lock.
         from ..improve.proc import stop_children
 
         stop_children()
+        if self.scheduler is not None:
+            self.scheduler.shutdown()
+        if self._usage_tracker is not None:
+            try:
+                self._usage_tracker.store.close()
+            except Exception:  # noqa: BLE001
+                log.debug("closing usage store failed", exc_info=True)
+            self._usage_tracker = None
         if self.owner is not None:
             self.owner.release()
 
@@ -217,7 +224,7 @@ def start_self_healing(config, notifier=None) -> SelfHealing:
         from ..usage.tracker import schedule_usage
         # App usage: which app is in front, every few seconds (only this owning process
         # counts, so two open Nandis don't double it).
-        schedule_usage(config, sched, shared)
+        healing._usage_tracker = schedule_usage(config, sched, shared)
         from ..tools.morning_brief import schedule_brief
         # [brief] at = "HH:MM": the morning brief every day at that time.
         schedule_brief(config, sched, shared, _notify)
@@ -244,4 +251,6 @@ def start_self_healing(config, notifier=None) -> SelfHealing:
                                                 "components": [c.name for c in watchdog.components]})
     except Exception:  # noqa: BLE001
         log.exception("self-healing failed to start")
+        if healing.owner is not None and healing.scheduler is None:
+            healing.owner.release()
     return healing

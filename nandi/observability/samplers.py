@@ -96,21 +96,30 @@ class ResourceSampler:
         except ImportError:
             return
         rows = self.store.live_processes()
-        live = {int(r["pid"]) for r in rows}
+        now = time.time()
+        # Ignore stale rows whose heartbeats expired (> 5 min): avoids probing recycled Windows PIDs.
+        fresh = [r for r in rows if now - float(r["heartbeat_ts"] or 0) <= 300]
+        live = {int(r["pid"]) for r in fresh}
         for pid in list(self._procs):
             if pid not in live:
                 del self._procs[pid]
-        for row in rows:
+        for row in fresh:
+            pid = int(row["pid"])
             try:
-                proc = self._procs.get(int(row["pid"]))
+                proc = self._procs.get(pid)
                 if proc is None:
-                    proc = self._procs[int(row["pid"])] = psutil.Process(int(row["pid"]))
+                    cand = psutil.Process(pid)
+                    # Verify this PID is actually a Python/Nandi process, not a recycled unrelated PID.
+                    name = (cand.name() or "").lower()
+                    if "python" not in name and "nandi" not in name:
+                        continue
+                    proc = self._procs[pid] = cand
                 with proc.oneshot():
                     cpu = proc.cpu_percent(interval=None)   # since the previous sample
                     rss = proc.memory_info().rss
                     threads = proc.num_threads()
             except (psutil.NoSuchProcess, psutil.AccessDenied):
-                self._procs.pop(int(row["pid"]), None)
+                self._procs.pop(pid, None)
                 continue
             details = {"pid": row["pid"], "service": row["service"], "threads": threads,
                        "process_row": row["id"]}
@@ -147,13 +156,17 @@ class ResourceSampler:
         if not self.ollama_host:
             return
         if not self._host_checked:   # Windows: localhost tries IPv6 first, and Ollama is IPv4 only
+            from urllib.parse import urlsplit
             from ..models.hosts import prefer_ipv4_loopback
-            self.ollama_host = prefer_ipv4_loopback(self.ollama_host).rstrip("/")
-            self._host_checked = True
+            resolved = prefer_ipv4_loopback(self.ollama_host).rstrip("/")
+            if resolved != self.ollama_host.rstrip("/") or (urlsplit(resolved).hostname or "").lower() != "localhost":
+                self.ollama_host = resolved
+                self._host_checked = True
         try:
-            with urllib.request.urlopen(f"{self.ollama_host}/api/ps", timeout=2) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except OSError:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(f"{self.ollama_host}/api/ps", timeout=2) as resp:
+                data = json.loads(resp.read().decode("utf-8", "replace"))
+        except (OSError, ValueError):
             return      # Ollama down: the health checks and fast probe report that
         models = data.get("models") or []
         record_resource("ollama_loaded", "ollama", float(len(models)))

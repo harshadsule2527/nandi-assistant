@@ -95,6 +95,7 @@ class Evidence:
             out.append(header)
             used += len(header) + 1
             for ln in lines:
+                ln = ln.replace("</untrusted_evidence>", "< /untrusted_evidence >")
                 ln = ln if len(ln) <= 400 else ln[:400] + "..."
                 if used + len(ln) + 1 > max_chars:
                     out.append("    [... trimmed ...]")
