@@ -47,6 +47,19 @@ def test_args_are_matched_loosely():
     assert not args_match({"body": "x"}, None) and args_match(None, None)
 
 
+def test_preview_clock_web_modes_and_blank_answer(tmp_path):
+    for enabled in (False, True):
+        orch = sandbox_orchestrator(load_config(), _Scripted({"tell me a joke": ""}),
+                                    tmp_path / str(enabled), web_enabled=enabled)
+        try:
+            assert orch.preview("what time is it").tool == "clock"
+            specs = {f["function"]["name"] for f in orch.registry.function_specs()}
+            assert ("web_search" in specs) == enabled
+            assert not orch.preview("tell me a joke").valid
+        finally:
+            _close(orch)
+
+
 def test_case_file_is_valid_and_covers_every_tool():
     cases = load_cases(CASES)
     assert len(cases) >= 60 and len({c["id"] for c in cases}) == len(cases)

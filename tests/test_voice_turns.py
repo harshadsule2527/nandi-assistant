@@ -106,6 +106,18 @@ def test_whisper_keeps_confident_speech(monkeypatch):
     assert handled == ["Open notepad and write a poem."]
 
 
+def test_whisper_auto_preserves_multilingual_text(monkeypatch):
+    stt, handled = _stt(monkeypatch, [])
+    stt._settings.language = None
+
+    def detect(audio, **kwargs):
+        assert kwargs["language"] is None
+        return iter([_segment("नमस्ते Nandi")]), None
+
+    stt._model.transcribe = detect
+    assert _texts(stt) == handled == ["नमस्ते Nandi"]
+
+
 def test_whisper_drops_weak_and_silent_segments(monkeypatch):
     stt, _ = _stt(monkeypatch, [_segment(" Open notepad"),
                                 _segment(" mumble", logprob=-1.4),

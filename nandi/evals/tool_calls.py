@@ -132,7 +132,7 @@ def args_match(expected: dict | None, actual: dict | None) -> bool:
     return all(_value_matches(want, actual.get(key)) for key, want in expected.items())
 
 
-def sandbox_orchestrator(config, backend, workdir: Path):
+def sandbox_orchestrator(config, backend, workdir: Path, *, web_enabled: bool = True):
     """An orchestrator whose tools see only a throwaway folder and a fixed app list."""
     from ..memory import LongTermMemory, MemoryStore
     from ..memory.embeddings import HashingEmbedder
@@ -141,6 +141,7 @@ def sandbox_orchestrator(config, backend, workdir: Path):
     from ..tools.app_index import AppEntry, AppIndex
     from ..tools.app_launch import AppLaunchTool
     from ..tools.calendar_read import CalendarReadTool
+    from ..tools.clock import ClockTool
     from ..tools.coding_agent import CodingAgentTool
     from ..tools.command_runner import CommandRunnerTool
     from ..tools.file_lookup import FileLookupTool
@@ -176,9 +177,10 @@ def sandbox_orchestrator(config, backend, workdir: Path):
         RemindersTool(ReminderStore(workdir / "reminders.db")),
         FileLookupTool(perms),
         CalendarReadTool(ics_path=""),
+        ClockTool(),
         MorningBriefTool(BriefSettings()),  # previewed only: reads nothing
-        # Internet on, so the model is offered its tools (the eval only previews: nothing is fetched).
-        WebTool(WebSettings(enabled=True)),
+        # Offer web tools by default. Preview never fetches anything.
+        WebTool(WebSettings(enabled=web_enabled)),
         OpenWebsiteTool(WebSettings(), finder=lambda b: f"sandbox:{b}", profiles=lambda b: {}),
         ScreenReadTool(VisionSettings(), backend=_NoSystem()),  # previewed only: never looks
         AppUsageTool(UsageStore(workdir / "usage.db")),  # empty: nothing recorded in the sandbox

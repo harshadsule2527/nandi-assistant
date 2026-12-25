@@ -11,6 +11,8 @@ permissions:
 jobs:
   pytest:
     runs-on: windows-latest
+    env:
+      NANDI_TEST_PROFILE: defaults
     steps:
       - uses: actions/checkout@v4
 
@@ -42,3 +44,25 @@ jobs:
       # A failing test makes pytest exit non-zero, which fails the job.
       - name: Run tests
         run: python -m pytest -q
+
+      - name: Check dependency lock
+        run: |
+          python -m pip install uv
+          uv lock --check
+
+  dashboard:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: nandi/dashboard/ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Check committed dashboard assets
+        run: |
+          if (git status --porcelain -- ../static) { throw "Rebuild and commit the dashboard assets." }

@@ -15,7 +15,9 @@ dashboard shows "not measured" rather than a made-up zero.
 from __future__ import annotations
 
 import json
+import time
 import urllib.request
+from pathlib import Path
 
 from ..logging_setup import get_logger
 from .events import record_resource
@@ -23,7 +25,25 @@ from .events import record_resource
 log = get_logger("nandi.observability.samplers")
 
 
-def capability_rows(registry) -> list[dict]:
+def _unavailable(tool, probe: bool) -> str | None:
+    if tool.name == "calendar_read":
+        if not tool.ics_path:
+            return "Set calendar.ics_path to a local calendar file."
+        if not Path(tool.ics_path).expanduser().is_file():
+            return "Calendar file missing."
+    if tool.name == "web" and not tool.settings.enabled:
+        return "Search and news are disabled in web.enabled."
+    if tool.name == "app_usage" and (not tool.enabled or tool.store is None):
+        return "App usage tracking is disabled."
+    if tool.name == "screen_read":
+        if tool.backend is None or tool.validate({}) is not None:
+            return "A local vision model is required."
+        if probe and not tool.backend.has_model(tool.settings.model):
+            return f"Vision model {tool.settings.model} is missing or Ollama is unavailable."
+    return None
+
+
+def capability_rows(registry, *, probe: bool = False) -> list[dict]:
     rows = []
     for tool in registry.tools:
         try:
@@ -34,10 +54,16 @@ def capability_rows(registry) -> list[dict]:
         confirm = getattr(tool, "confirm_action", None)
         if server and getattr(tool, "confirm", False):
             confirm = "confirm"
+        reason = _unavailable(tool, probe)
         rows.append({"name": tool.name, "description": getattr(tool, "description", "") or "",
                      "functions": functions, "confirm": confirm,
                      "source": f"mcp:{server}" if server else "built-in",
-                     "enabled": True, "reason": None})
+                     "enabled": reason is None, "reason": reason})
+    for server, state in registry.provider_status().items():
+        if state != "connected":
+            rows.append({"name": f"mcp:{server}", "description": "MCP server", "functions": [],
+                         "confirm": None, "source": f"mcp:{server}", "enabled": False,
+                         "reason": "Server disconnected. Check its configuration and startup log."})
     return rows
 
 
@@ -51,14 +77,14 @@ def watch_registry(registry) -> None:
     _registry = registry
 
 
-def publish_capabilities(store, registry, force: bool = False) -> bool:
+def publish_capabilities(store, registry, force: bool = False, *, probe: bool = False) -> bool:
     """Write the tool list when it changed since the last call (or ``force``). Never raises."""
     global _published
     if store is None or registry is None:
         return False
     try:
-        rows = capability_rows(registry)
-        names = tuple(sorted(r["name"] for r in rows))
+        rows = capability_rows(registry, probe=probe)
+        names = tuple(sorted(json.dumps(r, sort_keys=True) for r in rows))
         if not force and names == _published:
             return False
         store.replace_capabilities(rows)
@@ -88,7 +114,7 @@ class ResourceSampler:
                 log.debug("resource probe %s failed", probe.__name__, exc_info=True)
         registry = self.registry if self.registry is not None else _registry
         if registry is not None:
-            publish_capabilities(self.store, registry)
+            publish_capabilities(self.store, registry, probe=True)
 
     def _processes(self) -> None:
         try:

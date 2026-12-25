@@ -69,7 +69,7 @@ def test_pocket_and_piper_get_their_voice(monkeypatch, tmp_path):
     assert piper.kwargs["download_dir"] == tmp_path
 
 
-def test_voice_models_load_from_disk_without_going_online():
+def test_voice_models_load_from_disk_without_going_online(monkeypatch):
     from huggingface_hub import constants
     from huggingface_hub.errors import LocalEntryNotFoundError
 
@@ -81,6 +81,7 @@ def test_voice_models_load_from_disk_without_going_online():
         seen.append(constants.HF_HUB_OFFLINE)
         return "model"
 
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
     before = constants.HF_HUB_OFFLINE
     assert offline_first(cached) == "model" and seen == [True]     # no network for a cached model
     assert constants.HF_HUB_OFFLINE == before
@@ -95,3 +96,7 @@ def test_voice_models_load_from_disk_without_going_online():
 
     assert offline_first(first_run) == "downloaded" and tries == [True, before]
     assert constants.HF_HUB_OFFLINE == before
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+    with pytest.raises(LocalEntryNotFoundError):
+        offline_first(first_run)
+    assert constants.HF_HUB_OFFLINE is True

@@ -16,6 +16,15 @@ from nandi.tools import ToolRegistry
 from nandi.tools.coding_agent import CodingAgentTool
 from nandi.tools.permissions import Permissions
 
+
+def test_portable_repo_command(tmp_path):
+    root = tmp_path / "Nandi home"
+    repo = {"path": ".", "test_cmd": '"{root}/.venv/Scripts/python.exe" -m pytest'}
+    perms = Permissions({"coding": {"repos": {"nandi": repo}}}, root)
+    entry = perms.coding_repos()["nandi"]
+    assert entry["path"] == root
+    assert entry["test_cmd"] == f'"{root.as_posix()}/.venv/Scripts/python.exe" -m pytest'
+
 _GIT_ID = ["-c", "user.name=Test", "-c", "user.email=test@example.com"]
 
 

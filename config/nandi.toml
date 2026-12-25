@@ -19,6 +19,7 @@ fallback = "mock"
 # so an audit never needs Ollama, starts a trial or goes online. Nothing here to configure.
 
 [models.ollama]
+hinglish_chat = true                     # use installed local qwen3:4b-instruct for mixed chat with the default 7B
 host = "http://localhost:11434"
 model = "qwen2.5:7b-instruct"            # resident local model: best tool-calling score (python -m nandi eval);
                                          # "qwen2.5:3b" is ~0.7 s faster per turn but less accurate
@@ -256,8 +257,12 @@ hotwords_score = 1.5
 # at 0, 2 of 6 at 1.0; words wrong on your 70 recorded clips 14.1% at 0, 13.9% at 1.0, 14.6% at
 # 1.5. Not measured for the streaming model.
 blank_penalty = 1.0
+language_guard = true                  # ask for a repeat on uncertain English Parakeet turns
+wake_retry = true                      # retry doubtful short wake phrases only while asleep
+hinglish = true                        # local Roman Hindi fallback for uncertain addressed speech
+hinglish_model = "models/whisper/hinglish-swift"  # optional local CTranslate2 folder, never auto-downloaded
 compute_type = "int8"                    # whisper only
-language = "en"                          # whisper: language code. A multilingual sherpa
+language = "en"                          # whisper: language code or "auto". A multilingual sherpa
                                          # model takes "auto" or a language ("en", "hi")
 tail_secs = 0.6                          # streaming: silence fed after speech to finish words
 
@@ -410,7 +415,7 @@ profile = ""                             # browser profile when you don't name o
 
 [mcp]
 # Tools from MCP (Model Context Protocol) servers. Which servers run and which of their tools
-# Nandi may use is set in config/permissions.toml ([mcp.servers.<name>]); none by default.
+# Nandi may use is set in config/permissions.toml ([mcp.servers.<name>]), including time.
 # python -m nandi mcp   lists each configured server's tools and what Nandi may do with them.
 enabled = true
 startup_timeout_secs = 60                # a first npx/uvx start downloads the server

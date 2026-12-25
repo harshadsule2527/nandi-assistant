@@ -17,5 +17,8 @@
 #   .[usage]      app usage / screen time: which app is in front (psutil, pywin32); needs .[ops] to run
 #   .[ops]        self-healing: local OpenTelemetry traces, scheduled health checks, watchdog
 #   .[mcp]        MCP client: tools from Model Context Protocol servers (deny-by-default)
-#   .[cloud]      opt-in cloud model path (off by default)
+#   .[web]        opt-in web search, page reading and news
+#   .[research]   opt-in package and release monitoring
+#   .[improve]    benchmark and trial management
+#   .[dashboard]  local dashboard and resource monitoring
 #   .[dev]        pytest

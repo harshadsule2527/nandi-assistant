@@ -50,6 +50,26 @@ def test_ollama_check():
     assert status == FAIL and "not reachable" in detail
 
 
+def test_vision_is_an_optional_model():
+    tags = lambda *_: {"models": [{"name": "chat"}]}
+    status, detail = OllamaCheck("http://localhost:11434", "chat", fetch=tags, vision_model="vl").run()
+    assert status == WARN and "vision" in detail
+
+
+def test_pipecat_check_does_not_enter_voice(monkeypatch, capsys):
+    from nandi import __main__ as entry
+    from nandi.voice import factory
+    monkeypatch.setattr(factory, "pipecat_readiness", lambda cfg: (["probe"], ["missing test model"]))
+    monkeypatch.setattr(entry, "_hold_voice", lambda cfg: pytest.fail("voice started"))
+    assert entry.main(["voice", "--engine", "pipecat", "--check"]) == 1
+    output = capsys.readouterr().out
+    assert "missing test model" in output
+    assert "Configured MCP servers" in output and "dashboard.keep_request_text" in output
+    assert "Self-improvement enabled" in output
+    with pytest.raises(SystemExit):
+        entry.main(["voice", "--engine", "pipecat", "--sim"])
+
+
 def test_database_check(tmp_path):
     assert DatabaseCheck(tmp_path / "missing.db").run()[0] == OK
     good = tmp_path / "good.db"

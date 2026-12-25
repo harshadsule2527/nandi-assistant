@@ -116,7 +116,7 @@ def _main(argv: list[str] | None = None) -> int:
                          help="voice engine: legacy (hand-rolled) or pipecat (new pipeline, needs the 3.12 venv)")
     p_voice.add_argument("--sim", action="store_true", help="legacy only: console mode, no mic/models")
     p_voice.add_argument("--real", action="store_true", help="legacy only: force real engines")
-    p_voice.add_argument("--check", action="store_true", help="legacy only: report engine readiness and exit")
+    p_voice.add_argument("--check", action="store_true", help="report selected engine readiness and exit")
     p_voice.add_argument("--keep-turns", action="store_true",
                          help="pipecat only: keep your turns this run for nandi stt review "
                               "(always: [stt] keep_turns = true)")
@@ -281,6 +281,35 @@ def _main(argv: list[str] | None = None) -> int:
             parser.print_help()
             return 0
 
+    if args.command == "voice":
+        if sum((args.real, args.sim, args.check)) > 1:
+            p_voice.error("choose only one of --real, --sim and --check")
+        if args.engine == "pipecat" and (args.real or args.sim):
+            p_voice.error("--real and --sim require --engine legacy")
+        if args.keep_turns and (args.engine != "pipecat" or args.check):
+            p_voice.error("--keep-turns requires a live Pipecat session")
+        if args.engine == "pipecat" and args.check:
+            from .voice.factory import pipecat_readiness
+            from .mcp_client import servers_from_config
+            from .improve.cycle import improve_enabled, improve_level
+            config = load_config()
+            details, issues = pipecat_readiness(config)
+            print("Pipecat configuration check (no microphone or model started)")
+            for detail in details:
+                print(detail)
+            servers, problems = servers_from_config(config)
+            print("Configured MCP servers:", ", ".join(s.name for s in servers) or "none")
+            if any(s.command in ("uvx", "npx") for s in servers):
+                print("First launch may download MCP packages.")
+            if problems:
+                print("MCP configuration needs attention. Run nandi mcp for details.")
+            for section, key in (("web", "enabled"), ("research", "enabled"),
+                                 ("dashboard", "keep_request_text"), ("stt", "keep_turns")):
+                print(f"{section}.{key} = {config.get(section, key, default=False)}")
+            print(f"Self-improvement enabled = {improve_enabled(config)}, level = {improve_level(config)}")
+            for issue in issues:
+                print(f"Unavailable: {issue}")
+            return int(bool(issues))
     config = load_config()
     service = args.command
     if args.command == "voice":

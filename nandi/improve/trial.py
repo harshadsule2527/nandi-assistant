@@ -17,6 +17,7 @@ Everything run is logged in ``<trial folder>/trial.log``.
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import shutil
 import sys
@@ -38,6 +39,26 @@ from .store import Candidate, Trial
 log = get_logger("nandi.improve.trial")
 
 ESSENTIAL_METRIC = "tools.pass_pct"   # without it the trial measured nothing that matters
+
+
+def required_metrics(candidate: Candidate, trial: Trial) -> set[str]:
+    """A quality gain elsewhere cannot stand in for an unmeasured subsystem."""
+    key = candidate.spec.get("key", "")
+    packages = {candidate.spec.get("package", ""), *trial.changes.get("packages", {}).get("install", {})}
+    files = tuple(trial.changes.get("files_touched", ()))
+    required = {ESSENTIAL_METRIC}
+    if (key.startswith("voice.stt.") or packages & {"faster-whisper", "sherpa-onnx", "pipecat-ai"}
+              or any(p.startswith(("nandi/stt/", "nandi/voice/asr", "nandi/voice/stt_", "nandi/voice_pipecat.py",
+                                   "nandi/voice/mixed_speech.py", "nandi/hinglish.py"))
+                     for p in files)):
+        required.update(("stt.wer", "stt.wake_pct", "stt.ms_per_s"))
+    if (key.startswith(("voice.voice_wake", "voice.voice_follow_ups")) or "sherpa-onnx" in packages
+            or any(p in ("nandi/voice/speaker.py", "nandi/voice/voice_wake.py") for p in files)):
+        required.update(("wake.owner_min", "wake.margin"))
+    if (key.startswith("memory.") or packages & {"fastembed", "sqlite-vec"}
+            or any(p.startswith("nandi/memory/") for p in files)):
+        required.add("memory.recall_pct")
+    return required
 
 
 def sha256(path: Path) -> str | None:
@@ -252,6 +273,15 @@ class TrialRunner:
         verdict = compare(baseline, result)
         trial.verdict = verdict.as_dict()
         trial.decision, trial.reason = decide(c, verdict, trial.tests_ok, self.level)
+        required = required_metrics(c, trial)
+        gaps = [f"{name} ({stage})" for name in sorted(required)
+                for stage, bench in (("before", baseline), ("after", result))
+                if not math.isfinite(bench.metrics.get(name, math.nan)) or bench.samples.get(name, 1) <= 0]
+        trial.verdict["required"] = sorted(required)
+        trial.verdict["unmeasured"] = gaps
+        if gaps and trial.decision != "reject":
+            trial.decision = "propose"
+            trial.reason = "Review required, insufficient measurements for " + ", ".join(gaps)
 
     def _interrupted(self, trial: Trial) -> bool:
         if self._stopped():

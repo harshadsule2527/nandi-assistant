@@ -29,7 +29,7 @@ def build_orchestrator(config) -> Orchestrator:
         ltm = LongTermMemory(db_path, build_embedder(config))
 
     registry = build_registry(config, ltm=ltm)
-    manager = start_mcp(config)  # MCP servers from config/permissions.toml (none by default)
+    manager = start_mcp(config)  # MCP servers from config/permissions.toml
     if manager is not None:
         # A provider, not a fixed list: a server that reconnects later still gets its tools offered.
         registry.add_provider(McpToolset(manager, int(config.get("mcp", "max_result_chars", default=4000))))

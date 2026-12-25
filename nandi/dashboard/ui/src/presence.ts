@@ -169,7 +169,7 @@ export function renderPresence(): void {
   input.disabled = !ready && !busy;
   btn.disabled = !ready || busy || !input.value.trim();
   input.placeholder = !probe ? "Checking…" : ready ? "Type to Nandi, then press Enter" : "Type to Nandi";
-  $("#ask-note")!.innerHTML = !probe || ready ? "" : p.offline ? `Typing works once Nandi's service runs (<code>python -m nandi start</code> starts it).` : `Nandi's service isn't answering at ${esc(probe.url)}. Start it with <code>python -m nandi serve</code> to type here.`;
+  $("#ask-note")!.innerHTML = !probe || ready ? "" : p.offline ? `Start the chat service with <code>python -m nandi start --no-voice</code>.` : `Nandi's service isn't answering at ${esc(probe.url)}. Start it with <code>python -m nandi serve</code> to type here.`;
 
   const crit = issuesAt(now).filter(i => i.severity === "critical").length;
   document.title = `${crit ? `(${crit}) ` : ""}Nandi: ${p.word}`;

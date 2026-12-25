@@ -32,6 +32,9 @@ from pipecat.frames.frames import (
     ErrorFrame,
     Frame,
     InterimTranscriptionFrame,
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    LLMTextFrame,
     StartFrame,
     TranscriptionFrame,
     VADUserStartedSpeakingFrame,
@@ -46,7 +49,7 @@ from pipecat.utils.types import assert_given
 
 from ..logging_setup import get_logger
 from ..stt.turns import TurnKeeper
-from .asr import RATE, ASRConfig, SherpaOfflineRecognizer, SherpaStreamingRecognizer
+from .asr import RATE, ASRConfig, LanguageGuard, SherpaOfflineRecognizer, SherpaStreamingRecognizer
 from .diagnostics import (
     audio_stats,
     emit_empty_outcome,
@@ -55,6 +58,7 @@ from .diagnostics import (
     tag_frame,
 )
 from .speaker import OWNER
+from .mixed_speech import MixedSpeech, model_path
 from .transcript_filter import phantom_reason, weak_segment
 
 log = get_logger("nandi.voice.stt")
@@ -217,11 +221,17 @@ class NandiWhisperSTT(WhisperSTTService):
 
 class SherpaSegmentedSTT(SegmentedSTTService):
     def __init__(self, *, recognizer: SherpaOfflineRecognizer, owner: OwnerCheck | None = None,
-                 keeper: TurnKeeper | None = None, **kwargs):
+                 keeper: TurnKeeper | None = None, guard: LanguageGuard | None = None,
+                 addressed: Callable[[bool], bool] | None = None, wake_retry: bool = False,
+                 mixed: MixedSpeech | None = None, **kwargs):
         super().__init__(settings=STTSettings(model=recognizer.cfg.model,
                                               language=recognizer.cfg.language or "en"),
                          **kwargs)
         self._rec = recognizer
+        self._guard = guard
+        self._addressed = addressed
+        self._wake_retry = wake_retry
+        self._mixed = mixed
         self._owner = owner
         self._keeper = keeper
 
@@ -236,13 +246,24 @@ class SherpaSegmentedSTT(SegmentedSTTService):
     async def _handle_transcription(self, transcript: str, is_final: bool, language=None):
         pass
 
+    def _retry_wake(self, audio: bytes, text: str, confidence: float | None) -> str:
+        try:
+            return self._guard.recover_wake(self._rec, audio, text, confidence)
+        except Exception:
+            log.warning("Wake retry unavailable", exc_info=True)
+            self._wake_retry = False
+            return ""
+
     async def run_stt(self, audio: bytes) -> AsyncGenerator[Frame, None]:
         check = self._owner.start(audio) if self._owner else None
         try:
             await self.start_processing_metrics()
-            text = await asyncio.to_thread(self._rec.transcribe, audio)
+            if self._guard:
+                text, confidence = await asyncio.to_thread(self._rec.transcribe_scored, audio)
+            else:
+                text, confidence = await asyncio.to_thread(self._rec.transcribe, audio), None
             await self.stop_processing_metrics()
-            if not text or _drop(text):
+            if text and _drop(text):
                 emit_empty_outcome(audio)
                 return
             frame = TranscriptionFrame(text, self._user_id, time_now_iso8601())
@@ -250,6 +271,37 @@ class SherpaSegmentedSTT(SegmentedSTTService):
             keep = await self._owner.apply(frame, check) if self._owner else True
             check = None
             if not keep:
+                return
+            if (self._wake_retry and self._guard and self._addressed
+                    and not self._addressed(frame.user_id == OWNER)):
+                wake = await asyncio.to_thread(self._retry_wake, audio, text, confidence)
+                if wake and not self._addressed(frame.user_id == OWNER):
+                    frame.text = text = wake
+                    tag_frame(frame, transcript_len=len(text))
+            def listening():
+                return self._addressed is None or self._addressed(frame.user_id == OWNER)
+
+            if self._guard and (listening() or self._guard.has_wake_phrase(text)):
+                doubtful = await asyncio.to_thread(self._guard.uncertain, text, confidence, audio)
+                if doubtful:
+                    # An uncertain wake + command must not start a session while asleep.
+                    if not listening():
+                        emit_voice_outcome("unsupported_language", audio_stats(audio))
+                        return
+                    alternate = await asyncio.to_thread(self._mixed.transcribe, audio) if self._mixed else ""
+                    if not listening() or (self._owner and self._owner.only_owner() and frame.user_id != OWNER):
+                        return
+                    if not alternate:
+                        emit_voice_outcome("unsupported_language", audio_stats(audio))
+                        yield LLMFullResponseStartFrame()
+                        languages = "Hindi or English" if self._mixed and self._mixed.available else "English"
+                        yield LLMTextFrame(f"I couldn't understand that clearly. Please repeat it in {languages}.")
+                        yield LLMFullResponseEndFrame()
+                        return
+                    frame.text = text = alternate
+                    tag_frame(frame, transcript_len=len(text))
+            if not text:
+                emit_empty_outcome(audio)
                 return
             keep_turn = _keeping(self._keeper, frame)
             await self._handle_transcription(text, True)
@@ -372,7 +424,7 @@ class SherpaStreamingSTT(STTService):
 
 def build_stt(config, owner: OwnerCheck | None = None,
               app_names: Callable[[], list[str]] | None = None,
-              keeper: TurnKeeper | None = None):
+              keeper: TurnKeeper | None = None, addressed: Callable[[bool], bool] | None = None):
     """The speech-to-text service ``[voice.stt]`` asks for. ``app_names`` (Nandi's app index)
     is listened for harder when ``[voice.stt] hotwords_apps`` is on. ``keeper`` keeps your
     turns for ``nandi stt review``."""
@@ -388,4 +440,13 @@ def build_stt(config, owner: OwnerCheck | None = None,
     recognizer = make_recognizer(cfg, extra_hotwords=app_names)
     if cfg.streaming:
         return SherpaStreamingSTT(recognizer=recognizer, owner=owner, keeper=keeper)
-    return SherpaSegmentedSTT(recognizer=recognizer, owner=owner, keeper=keeper)
+    guard = None
+    if cfg.language == "en" and config.get("voice", "stt", "language_guard", default=True):
+        from ..stt.wake import wake_phrases
+        guard = LanguageGuard(config.resolve_path("models/whisper/tiny"), wake_phrases(config))
+    mixed = None
+    if guard and config.get("voice", "stt", "hinglish", default=True):
+        mixed = MixedSpeech(model_path(config), cfg.threads)
+    return SherpaSegmentedSTT(recognizer=recognizer, owner=owner, keeper=keeper, guard=guard,
+                              addressed=addressed, mixed=mixed,
+                              wake_retry=config.get("voice", "stt", "wake_retry", default=True))

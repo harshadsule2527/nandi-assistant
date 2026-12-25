@@ -353,6 +353,13 @@ class ReminderStore:
             )
             return int(cur.lastrowid)
 
+    def schedule_untimed(self, rid: int, due_ts: float) -> bool:
+        """Only an open, unscheduled reminder can receive a follow-up time."""
+        with self._lock, self._conn:
+            return self._conn.execute(
+                "UPDATE reminders SET due_ts=? WHERE id=? AND done=0 AND fired=0 "
+                "AND due_ts IS NULL AND rrule IS NULL", (due_ts, rid)).rowcount == 1
+
     def get(self, rid: int) -> sqlite3.Row | None:
         with self._lock:
             return self._conn.execute(
@@ -518,8 +525,33 @@ class RemindersTool(Tool):
             when = "in " + when
         return {"op": "create", "body": f"{text} {when}".strip()}
 
+    def describe(self, args: dict) -> str:
+        op = args.get("op")
+        if op == "create":
+            return f"set a reminder for {args['body']}"
+        if op == "schedule":
+            return f"set reminder #{args['id']} for {_fmt(args['due_ts'])}"
+        if op == "done":
+            return f"complete reminder {args.get('id') or args.get('query')}"
+        if op == "snooze":
+            return f"snooze reminder {args.get('id') or 'last fired'} for {args.get('duration', '10 minutes')}"
+        return "list reminders"
+
+    def schedule_follow_up(self, rid: int, text: str) -> dict | None:
+        if not re.match(r"^(?:in|at|on|tomorrow|today|next)\b", text.strip(), re.I):
+            return None
+        when = parse_when(text)
+        if when.due and not when.text and not when.rrule:
+            return {"op": "schedule", "id": rid, "due_ts": when.due.timestamp()}
+        return None
+
     def run(self, args: dict) -> ToolResult:
         op = args.get("op")
+        if op == "schedule":
+            rid, due = args["id"], args["due_ts"]
+            if not self.store.schedule_untimed(rid, due):
+                return ToolResult(False, f"Reminder #{rid} changed. I didn't update it.")
+            return ToolResult(True, f"Reminder #{rid} set for {_fmt(due)}.", {"id": rid, "due_ts": due})
         if op == "list":
             return self._list()
         if op == "done":

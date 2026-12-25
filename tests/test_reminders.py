@@ -69,6 +69,18 @@ def tool():
             store.close()
 
 
+def test_follow_up_never_overwrites_an_existing_time_or_completed_reminder(tool):
+    rid = tool.run(tool.match("remind me to call Sam")).data["id"]
+    assert tool.schedule_follow_up(rid, "tomorrow call Jane") is None
+    args = tool.schedule_follow_up(rid, "in ten minutes")
+    assert tool.run(args).ok
+    assert not tool.run(tool.schedule_follow_up(rid, "in an hour")).ok
+    assert tool.store.get(rid)["due_ts"] == args["due_ts"]
+    rid = tool.run(tool.match("remind me to exercise")).data["id"]
+    assert tool.store.complete(rid)
+    assert not tool.run(tool.schedule_follow_up(rid, "in ten minutes")).ok
+
+
 def test_recurring_reminder_fires_then_moves_to_next_occurrence(tool):
     res = tool.run(tool.match("remind me to stand up every 2 hours"))
     assert res.ok and "every 2 hours" in res.message

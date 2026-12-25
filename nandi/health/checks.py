@@ -65,12 +65,13 @@ class OllamaCheck(HealthCheck):
     name = "ollama"
 
     def __init__(self, host: str, model: str, fetch: Callable[[str, float], dict] = _http_json,
-                 timeout: float = 3.0, heavy_model: str | None = None):
+                 timeout: float = 3.0, heavy_model: str | None = None, vision_model: str | None = None):
         from ..models.hosts import LocalEndpoint
 
         self._endpoint = LocalEndpoint(host)
         self.model = model
         self.heavy_model = heavy_model
+        self.vision_model = vision_model
         self._fetch = fetch
         self.timeout = timeout
 
@@ -93,6 +94,8 @@ class OllamaCheck(HealthCheck):
         if is_cloud_model(self.model):
             return WARN, (f"up, but {self.model} is an Ollama cloud model: conversations go to "
                           "Ollama's servers")
+        if self.vision_model and not self._pulled(self.vision_model, names):
+            return WARN, f"up, {self.model} available, vision model {self.vision_model} isn't pulled"
         if self.heavy_model and not self._pulled(self.heavy_model, names):
             return WARN, (f"up, {self.model} available; heavy model {self.heavy_model} is not pulled, "
                           f"so \"think hard\" uses {self.model} (run: ollama pull {self.heavy_model})")
@@ -175,6 +178,18 @@ class McpCheck(HealthCheck):
             return WARN, "; ".join(f"{n}: {s if s != 'connected' else 'not answering'}"
                                    for n, s in down.items())
         return OK, f"{len(manager.status())} connected: {', '.join(manager.status())}"
+
+
+class VoiceAssetsCheck(HealthCheck):
+    name = "voice_assets"
+
+    def __init__(self, config):
+        self.config = config
+
+    def run(self) -> tuple[str, str]:
+        from ..voice.factory import pipecat_readiness
+        details, issues = pipecat_readiness(self.config)
+        return (WARN if issues else OK), "; ".join(issues + details)
 
 
 class ConfigCheck(HealthCheck):
@@ -300,8 +315,12 @@ def build_checks(config, store=None, watchdog=None, snapshots=None) -> list[Heal
         o = config.get("models", "ollama", default={}) or {}
         hv = config.get("models", "heavy", default={}) or {}
         heavy = (hv.get("model") or o.get("heavy_model")) if hv.get("enabled", True) else None
+        vision = config.get("vision", default={}) or {}
         checks.append(OllamaCheck(o.get("host", "http://localhost:11434"),
-                                  o.get("model", "qwen2.5:7b-instruct"), heavy_model=heavy or None))
+                                  o.get("model", "qwen2.5:7b-instruct"), heavy_model=heavy or None,
+                                  vision_model=vision.get("model") if vision.get("enabled", True) else None))
+    if config.get("voice", "stt", "engine", default=None):
+        checks.append(VoiceAssetsCheck(config))
     db_path = config.resolve_path(config.get("memory", "db_path", default="data/nandi.db"))
     checks.append(ConfigCheck(config.root / "config"))
     try:

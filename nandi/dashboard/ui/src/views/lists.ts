@@ -82,8 +82,8 @@ export async function renderCapabilities(view: HTMLElement, name?: string): Prom
       <dl class="kv">
         <dt>Source</dt><dd>${esc(c.source === "built-in" ? "Built into Nandi" : c.source.replace(/^mcp:/, "MCP server "))}</dd>
         <dt>Asks first</dt><dd>${c.confirm && c.confirm !== "none" ? `Yes (${esc(c.confirm)})` : "No"}</dd>
-        <dt>Enabled</dt><dd>${c.enabled ? "Yes" : `No${c.reason ? `: ${esc(c.reason)}` : ""}`}</dd>
-        <dt>Setup</dt><dd class="dim">Not reported: Nandi doesn't record yet whether a capability needs settings or keys before it works.</dd>
+        <dt>Enabled</dt><dd>${c.enabled ? "Yes" : "No"}</dd>
+        ${c.reason ? `<dt>Setup</dt><dd>${esc(c.reason)}</dd>` : ""}
         <dt>Functions</dt><dd>${c.functions.map(f => `<span class="capchip" style="margin:0 6px 4px 0">${esc(f)}</span>`).join("") || "–"}</dd>
         <dt>Last run</dt><dd>${c.last_run ? `${fmtWhen(c.last_run, now)}${c.last_trace ? `, <a href="#/trace/${esc(c.last_trace)}" style="border-bottom:1px solid var(--edge-strong)">open its turn</a>` : ""}` : "Never in 7 days"}</dd>
         ${c.last_error ? `<dt>Last error</dt><dd style="color:#ff8b8c">${esc(c.last_error)}</dd>` : ""}

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Callable
 
 from .app_launch import default_launcher
+from .file_lookup import compound_request, search_roots, split_location, traversable
 from .base import Tool, ToolResult, function_spec
 from .fuzzy import normalize, score
 from .permissions import Permissions
@@ -102,7 +103,7 @@ class OpenFileTool(Tool):
         m = _MATCH_RE.match(text)
         if not m:
             return None
-        query = (m.group("q1") or m.group("q2") or m.group("q3") or "").strip().strip('"\'')
+        query = (m.group("q1") or m.group("q2") or m.group("q3") or "").strip()
         return {"query": query} if query else None
 
     def functions(self) -> list[dict]:
@@ -123,21 +124,29 @@ class OpenFileTool(Tool):
 
     def search(self, query: str, limit: int = 5) -> list[tuple[float, float, Path]]:
         """Ranked (score, mtime, path) candidates for ``query``."""
+        query, folder = split_location(query, self.permissions)
+        return self._rank(query, search_roots(self.permissions.allow_read_dirs(), folder), limit)[0]
+
+    def _rank(self, query: str, dirs: list[Path], limit: int = 5):
         name, exts = parse_query(query)
         want_dir = "<dir>" in exts
         file_exts = exts - {"<dir>"}
         if not name and not exts:
-            return []
-        dirs = self.permissions.allow_read_dirs()
+            return [], False
         hits: list[tuple[float, float, Path]] = []
         scanned, start = 0, time.monotonic()
+        incomplete = False
         for base in dirs:
             for root, subdirs, files in os.walk(base):
-                subdirs[:] = [d for d in subdirs if d.lower() not in _SKIP_DIRS and not d.startswith(".")]
+                subdirs[:] = [d for d in subdirs if d.lower() not in _SKIP_DIRS
+                              and not d.startswith(".") and traversable(Path(root) / d)]
                 candidates = [] if file_exts else [(d, True) for d in subdirs]
                 if not want_dir:
                     candidates += [(f, False) for f in files]
                 for entry, is_dir in candidates:
+                    if scanned >= _MAX_SCANNED or (scanned % 128 == 0 and time.monotonic() - start > _TIME_BUDGET):
+                        incomplete = True
+                        break
                     scanned += 1
                     path = Path(root) / entry
                     ext = "" if is_dir else path.suffix.lower()
@@ -156,28 +165,32 @@ class OpenFileTool(Tool):
                             mtime = resolved.stat().st_mtime
                         except OSError:
                             continue
-                        hits.append((s, mtime, path))
-                if scanned >= _MAX_SCANNED or time.monotonic() - start > _TIME_BUDGET:
+                        hits.append((s, mtime, resolved))
+                if incomplete or time.monotonic() - start > _TIME_BUDGET:
+                    incomplete = True
                     break
-            if scanned >= _MAX_SCANNED or time.monotonic() - start > _TIME_BUDGET:
+            if incomplete:
                 break
         hits.sort(key=lambda h: (round(h[0]), h[1]), reverse=True)
-        return hits[:limit]
-
-    def _known_folder(self, query: str) -> Path | None:
-        q = normalize(query).removesuffix(" folder").removeprefix("my ").strip()
-        if q in _KNOWN_FOLDERS:
-            # OneDrive often redirects Desktop/Documents/Pictures.
-            for p in (Path.home() / q.capitalize(), Path.home() / "OneDrive" / q.capitalize()):
-                if p.exists() and self.permissions.is_read_allowed(p):
-                    return p
-        return None
+        return hits[:limit], incomplete
 
     def validate(self, args: dict) -> ToolResult | None:
         if not self.permissions.allow_read_dirs():
             return ToolResult(False, "I'm not allowed to look in any folders yet. Add some under "
                                      "[filesystem] allow_read in config/permissions.toml.")
         return None
+
+    @staticmethod
+    def choose(paths: list[str], answer: str) -> str | None:
+        """Resolve only an explicit selection from this session's previous results."""
+        key = answer.casefold().strip(" .!?")
+        key = re.sub(r"^(?:open )?(?:the )?(?:one (?:in|from) |number |option )?", "", key)
+        key = key.removesuffix(" one")
+        for i, ordinal in enumerate(("first", "second", "third", "fourth", "fifth")):
+            if key in (str(i + 1), ordinal, ("one", "two", "three", "four", "five")[i]):
+                return paths[i] if i < len(paths) else None
+        matches = [p for p in paths if key and key in (Path(p).name.casefold(), Path(p).parent.name.casefold())]
+        return matches[0] if len(matches) == 1 else None
 
     def describe(self, args: dict) -> str:
         return f"open \"{args['query']}\""
@@ -188,19 +201,40 @@ class OpenFileTool(Tool):
             return invalid
         query = args["query"]
         direct = Path(query).expanduser()
-        if direct.is_absolute() and direct.exists():
+        if direct.is_absolute():
+            if not direct.exists():
+                return ToolResult(False, "That file or folder is no longer available.")
             if not self.permissions.is_read_allowed(direct):
                 return ToolResult(False, f"I'm not allowed to open things in {direct.parent}.")
             target, others = direct, []
         else:
-            known = self._known_folder(query)
-            if known is not None:
-                target, others = known, []
+            if compound_request(query):
+                return ToolResult(False, "Please ask me to open the file and the other item separately.")
+            query, folder = split_location(query, self.permissions)
+            roots = search_roots(self.permissions.allow_read_dirs(), folder)
+            if not roots:
+                return ToolResult(False, f"{folder} isn't available. Please specify another folder.")
+            known = normalize(query).removesuffix(" folder").removeprefix("my ").strip()
+            if not folder and known in _KNOWN_FOLDERS:
+                candidates = search_roots(roots, known.capitalize())
+                redirected = Path.home() / "OneDrive" / known.capitalize()
+                if not candidates and redirected.is_dir() and self.permissions.is_read_allowed(redirected):
+                    candidates = [redirected]
+                if not candidates:
+                    return ToolResult(False, f"{known.capitalize()} isn't available. Please specify another folder.")
+                hits = [(100, 0, p) for p in candidates]
             else:
-                hits = self.search(query)
+                hits, incomplete = self._rank(query, roots)
+                if incomplete:
+                    return ToolResult(False, "I couldn't finish the search. Which folder should I use?")
                 if not hits:
                     return ToolResult(False, f"I couldn't find anything matching \"{query}\" in your folders.")
-                target, others = hits[0][2], [h[2] for h in hits[1:]]
+            choices = list(dict.fromkeys(str(p) for s, _, p in hits if hits[0][0] - s <= 2))
+            if len(choices) > 1:
+                labels = [f"{i}. {Path(p).name} in {Path(p).parent}" for i, p in enumerate(choices, 1)]
+                return ToolResult(False, "Which one should I open? " + " or ".join(labels),
+                                  {"choices": choices})
+            target, others = hits[0][2], [h[2] for h in hits[1:]]
         try:
             resolved = target.resolve()
         except OSError as exc:

@@ -38,7 +38,8 @@ allow = ["ipconfig", "whoami", "hostname", "systeminfo", "tasklist", "ping"]
 # Repos the coding agent may work on: spoken name = path, or a table with a
 # test_cmd that Aider runs after each edit (and tries to fix if it fails).
 # Every job runs on a new branch in its own worktree; nothing is merged or pushed.
-nandi = { path = "G:/Nandi_Assistant", test_cmd = "G:/Nandi_Assistant/.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider" }
+# {root} expands to the Nandi home even when the job runs in a separate worktree.
+nandi = { path = ".", test_cmd = '"{root}/.venv/Scripts/python.exe" -m pytest -q -p no:cacheprovider' }
 
 [mcp.servers]
 # MCP servers: other programs that give Nandi extra tools (Model Context Protocol).

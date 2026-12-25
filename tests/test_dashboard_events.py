@@ -312,6 +312,46 @@ def test_capability_rows_describe_each_tool():
                      "confirm": "device", "source": "built-in", "enabled": True, "reason": None}]
 
 
+def test_unavailable_capabilities_have_reasons(tmp_path):
+    from nandi.tools import ToolRegistry
+    from nandi.tools.calendar_read import CalendarReadTool
+    from nandi.tools.web import WebTool, WebSettings
+    from nandi.observability import samplers
+    from unittest.mock import Mock
+
+    cal = tmp_path / "calendar.ics"
+    registry = ToolRegistry([CalendarReadTool(str(cal)), WebTool(WebSettings(enabled=False))])
+    store = Mock()
+    assert samplers.publish_capabilities(store, registry, force=True)
+    assert all(not r["enabled"] and r["reason"] for r in store.replace_capabilities.call_args.args[0])
+    cal.touch()
+    assert samplers.publish_capabilities(store, registry)
+    assert store.replace_capabilities.call_args.args[0][0]["enabled"]
+
+
+def test_capability_probe_tracks_disconnected_tools_and_vision():
+    from unittest.mock import Mock
+    from nandi.mcp_client import McpToolset
+    from nandi.tools import ToolRegistry
+    from nandi.tools.screen_read import ScreenReadTool, VisionSettings
+
+    backend, manager = Mock(), Mock()
+    backend.has_model.return_value = False
+    manager.tools.return_value = []
+    manager.status.return_value = {"time": "failed: private failure details"}
+    registry = ToolRegistry([ScreenReadTool(VisionSettings(), backend)])
+    registry.add_provider(McpToolset(manager))
+    rows = capability_rows(registry)
+    backend.has_model.assert_not_called()
+    assert rows[1]["name"] == "mcp:time" and not rows[1]["enabled"]
+    assert "private" not in rows[1]["reason"]
+    assert not capability_rows(registry, probe=True)[0]["enabled"]
+    manager.status.return_value = {"time": "connected"}
+    backend.has_model.return_value = True
+    rows = capability_rows(registry, probe=True)
+    assert len(rows) == 1 and rows[0]["enabled"]
+
+
 def _turn_times(orch, n):
     times = []
     for i in range(n):

@@ -16,6 +16,62 @@ from .textsim import ConsoleListener, ConsoleTTS, ConsoleWakeWord
 log = get_logger("nandi.voice.factory")
 
 
+def pipecat_readiness(config) -> tuple[list[str], list[str]]:
+    """Static checks only. Never open audio devices, start services or fetch weights."""
+    from importlib.util import find_spec
+    from pathlib import Path
+    from .asr import ASRConfig, model_files
+    from .tts_pipecat import KOKORO_MODEL, KOKORO_VOICES, PIPER_DIR, TTSConfig
+
+    details, issues = [], []
+    try:
+        stt, tts = ASRConfig.from_config(config), TTSConfig.from_config(config)
+    except ValueError as exc:
+        return [], [str(exc)]
+    modules = ["pipecat", "pyaudio", "faster_whisper" if stt.engine == "whisper" else "sherpa_onnx",
+               {"piper": "piper", "kokoro": "kokoro_onnx", "pocket": "pocket_tts"}[tts.engine]]
+    issues.extend(f"missing package {m}" for m in modules if find_spec(m) is None)
+    if str(config.get("voice", "echo_cancellation", default="auto")).lower() in ("on", "true", "yes"):
+        issues.extend(f"echo cancellation requires {m}" for m in ("livekit", "sounddevice", "soxr")
+                      if find_spec(m) is None)
+    details.append(f"recognizer {stt.engine}, speech output {tts.engine}")
+    if (stt.engine == "sherpa-offline" and stt.language == "en"
+            and config.get("voice", "stt", "language_guard", default=True)):
+        detector = config.resolve_path("models/whisper/tiny/model.bin")
+        details.append("English confidence check + local language detector"
+                       if detector.is_file() and find_spec("faster_whisper") else "English confidence check only")
+        if config.get("voice", "stt", "hinglish", default=True):
+            from .mixed_speech import installed, model_path
+            path = model_path(config)
+            details.append("Local Hinglish fallback ready" if installed(path) and find_spec("faster_whisper")
+                           else f"Optional Hinglish fallback unavailable. Check faster-whisper and {path}")
+        if config.get("voice", "stt", "wake_retry", default=True):
+            if find_spec("scipy") is None:
+                issues.append("wake retry requires scipy")
+            else:
+                details.append("wake retry enabled")
+    if stt.engine != "whisper":
+        try:
+            model_files(stt.model)
+        except OSError as exc:
+            issues.append(str(exc))
+    elif "/" in stt.model or "\\" in stt.model:
+        if not (Path(stt.model) / "model.bin").is_file():
+            issues.append("Whisper weights missing")
+    else:
+        details.append("Whisper cache checked on load")
+    if tts.engine == "kokoro":
+        if not all(config.resolve_path(p).is_file() for p in (KOKORO_MODEL, KOKORO_VOICES)):
+            issues.append("Kokoro model or voices missing")
+    elif tts.engine == "piper":
+        path = Path(tts.voice_path) if tts.voice_path else config.resolve_path(PIPER_DIR) / (tts.voice + ".onnx")
+        if not path.is_file() or not Path(str(path) + ".json").is_file():
+            issues.append("Piper voice or metadata missing")
+    else:
+        details.append("Pocket model cache checked on load")
+    return details, issues
+
+
 def _real_engines(config):
     sr = int(config.get("voice", "sample_rate", default=16000))
     wake_name = config.get("voice", "wake_word", default="hey_jarvis")

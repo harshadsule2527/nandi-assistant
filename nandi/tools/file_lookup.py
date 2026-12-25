@@ -55,6 +55,42 @@ _MAX_SCANNED = 200_000  # safety cap on entries walked
 _MAX_SECS = 5.0         # wall-clock cap so huge trees don't stall a turn
 
 
+def split_location(query: str, permissions: Permissions) -> tuple[str, str | None]:
+    query = query.rstrip("?.!").strip()
+    if len(query) > 1 and query[0] in "\"'" and query[0] == query[-1]:
+        return query[1:-1], None
+    match = _IN_FOLDER_RE.match(query)
+    if match:
+        folder = match["folder"].strip()
+        if (folder.lower() in _KNOWN_FOLDERS or
+                any(d.name.lower() == folder.lower() for d in permissions.allow_read_dirs())):
+            return match["q"].strip().strip('"\''), folder
+    return query, None
+
+
+def search_roots(dirs: list[Path], folder: str | None) -> list[Path]:
+    if not folder:
+        return dirs
+    folder = folder.strip()
+    if not folder or folder in {".", ".."} or Path(folder).name != folder:
+        return []
+    matches = [d for d in dirs if d.name.casefold() == folder.casefold()]
+    if matches:
+        return matches
+    return [d / folder for d in dirs if (d / folder).is_dir()
+            and (d / folder).resolve().is_relative_to(d.resolve())]
+
+
+def compound_request(text: str) -> bool:
+    return bool(re.search(r"\band\s+(?:then\s+)?(?:open|launch|start|run|delete|move|copy|send|play)\s+",
+                          re.sub(r'"[^"]*"|\'[^\']*\'', "", text), re.I))
+
+
+def traversable(path: Path) -> bool:
+    """Don't descend through links or Windows directory junctions."""
+    return not path.is_symlink() and not getattr(path, "is_junction", lambda: False)()
+
+
 class FileLookupTool(Tool):
     name = "file_lookup"
     description = "Find files by name within permitted directories."
@@ -64,24 +100,14 @@ class FileLookupTool(Tool):
         self.permissions = permissions
 
     def _split_folder(self, query: str) -> tuple[str, str | None]:
-        m = _IN_FOLDER_RE.match(query)
-        if not m:
-            return query, None
-        folder = m.group("folder").strip().strip('"\'')
-        low = folder.lower()
-        allowed_names = {d.name.lower() for d in self.permissions.allow_read_dirs()}
-        if low in _KNOWN_FOLDERS or low in allowed_names:
-            q = m.group("q").strip().strip('"\'')
-            if q:
-                return q, folder
-        return query, None
+        return split_location(query, self.permissions)
 
     def match(self, text: str) -> dict | None:
         m = _MATCH_RE.match(text)
         if not m:
             return None
         has_file_kw = bool(m.group("file_kw"))
-        query = m.group("query").strip().strip('"\'')
+        query = m.group("query").strip()
         # Avoid hijacking unrelated "find"/"look for" sentences.
         if not query or len(query) > 100 or _ONLINE_RE.search(query):
             return None
@@ -120,18 +146,6 @@ class FileLookupTool(Tool):
             out["folder"] = folder
         return out
 
-    @staticmethod
-    def _select_dirs(dirs: list[Path], folder: str | None) -> list[Path]:
-        if not folder:
-            return dirs
-        want = folder.lower().strip()
-        narrowed = [d for d in dirs if d.name.lower() == want or want in d.name.lower()]
-        if narrowed:
-            return narrowed
-        # Also allow a subfolder directly inside an allowed directory (e.g. allow_read = ["~"]).
-        sub = [d / folder for d in dirs if (d / folder).is_dir()]
-        return sub or dirs
-
     def run(self, args: dict) -> ToolResult:
         query = args["query"].lower()
         folder = args.get("folder")
@@ -143,22 +157,32 @@ class FileLookupTool(Tool):
                 "[filesystem] allow_read in config/permissions.toml (e.g. "
                 "allow_read = [\"C:/Users/you/Documents\"]).",
             )
-        search_dirs = self._select_dirs(dirs, folder)
+        search_dirs = search_roots(dirs, folder)
+        if not search_dirs:
+            return ToolResult(False, f"{folder} isn't available. Should I search another folder?")
 
         hits: list[str] = []
+        alternatives: list[str] = []
+        bare = re.sub(r"^my\s+", "", query)
         scanned = 0
         deadline = time.monotonic() + _MAX_SECS
         timed_out = False
         for base in search_dirs:
             for root, subdirs, files in os.walk(base):
-                subdirs[:] = [d for d in subdirs if d not in _SKIP_DIRS]
+                if time.monotonic() > deadline:
+                    timed_out = True
+                    break
+                subdirs[:] = [d for d in subdirs if d not in _SKIP_DIRS and traversable(Path(root) / d)]
                 for fname in files:
                     scanned += 1
-                    if query in fname.lower():
-                        hits.append(os.path.join(root, fname))
+                    if bare and bare in fname.lower():
+                        target = hits if query in fname.lower() else alternatives
+                        path = Path(root) / fname
+                        if len(target) < _MAX_RESULTS and self.permissions.is_read_allowed(path):
+                            target.append(str(path))
                         if len(hits) >= _MAX_RESULTS:
                             break
-                    if scanned % 1024 == 0 and time.monotonic() > deadline:
+                    if scanned >= _MAX_SCANNED or (scanned % 1024 == 0 and time.monotonic() > deadline):
                         timed_out = True
                         break
                 if len(hits) >= _MAX_RESULTS or scanned >= _MAX_SCANNED or timed_out:
@@ -166,12 +190,13 @@ class FileLookupTool(Tool):
             if len(hits) >= _MAX_RESULTS or scanned >= _MAX_SCANNED or timed_out:
                 break
 
+        hits = hits or alternatives
+        note = " (search stopped before finishing)" if timed_out else ""
         if not hits:
             where = ", ".join(str(d) for d in search_dirs)
-            note = " (search timed out before finishing)" if timed_out else ""
             return ToolResult(True, f"No files matching \"{args['query']}\" in: {where}.{note}")
 
         shown = "\n".join(f"  {h}" for h in hits)
-        more = " (showing first 25)" if len(hits) >= _MAX_RESULTS else ""
+        more = " (showing first 25)" if len(hits) >= _MAX_RESULTS else note
         return ToolResult(True, f"Found {len(hits)} match(es){more}:\n{shown}",
                           {"count": len(hits), "paths": hits})

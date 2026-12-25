@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .base import Tool, ToolResult
 
@@ -55,6 +56,27 @@ def _unfold(text: str) -> list[str]:
     return out
 
 
+def _event_time(value: str, field: str) -> datetime | None:
+    """Keep the source zone until recurrence expansion, including across DST."""
+    value = value.strip()
+    stamp = _parse_dt(value.removesuffix("Z"))
+    if stamp is None or len(value) == 8:
+        return stamp
+    if value.endswith("Z"):
+        return stamp.replace(tzinfo=timezone.utc)
+    zone = re.search(r';TZID="?([^";]+)', field, re.I)
+    if zone:
+        try:
+            return stamp.replace(tzinfo=ZoneInfo(zone[1]))
+        except (ZoneInfoNotFoundError, ValueError):
+            pass  # unrecognised calendar-specific zone, keep its wall time
+    return stamp
+
+
+def _local(stamp: datetime) -> datetime:
+    return stamp.astimezone().replace(tzinfo=None) if stamp.tzinfo else stamp
+
+
 def _parse_ics(text: str) -> list[dict]:
     events: list[dict] = []
     cur: dict | None = None
@@ -66,23 +88,70 @@ def _parse_ics(text: str) -> list[dict]:
                 events.append(cur)
             cur = None
         elif cur is not None and ":" in line:
-            key, val = line.split(":", 1)
-            key = key.split(";", 1)[0].upper()  # drop params like ;TZID=...
+            field, val = line.split(":", 1)
+            key = field.split(";", 1)[0].upper()
             if key == "SUMMARY":
                 cur["summary"] = val.strip()
             elif key == "DTSTART":
-                cur["start"] = _parse_dt(val)
+                cur["start"] = _event_time(val, field)
                 cur["all_day"] = len(val.strip()) == 8      # a date with no time: all day
             elif key == "DTEND":
-                cur["end"] = _parse_dt(val)
+                cur["end"] = _event_time(val, field)
+            elif key == "RRULE":
+                cur["rule"] = val.strip()
+            elif key == "EXDATE":
+                for item in val.split(","):
+                    stamp = _event_time(item, field)
+                    if stamp:
+                        cur.setdefault("excluded", set()).add(_local(stamp))
+            elif key == "STATUS":
+                cur["cancelled"] = val.strip().upper() == "CANCELLED"
     return events
 
 
+def _occurrences(event: dict, lower: datetime, upper: datetime):
+    start = event["start"]
+    rule = event.get("rule")
+    if not rule:
+        return [start]
+    try:
+        from dateutil.rrule import rrulestr
+    except ImportError:
+        return [start]  # minimal text-only install
+    # Avoid pathological scans for invalid intervals and high-frequency feeds.
+    if not re.search(r"(?:^|;)FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)(?:;|$)", rule, re.I):
+        return [start]
+    if re.search(r"(?:^|;)INTERVAL=(?:0+|-\d+)(?:;|$)", rule, re.I):
+        return [start]
+    if start.tzinfo:
+        lower, upper = lower.astimezone(start.tzinfo), upper.astimezone(start.tzinfo)
+    try:
+        return rrulestr(rule, dtstart=start).between(lower, upper, inc=True)
+    except (ValueError, TypeError, OverflowError):
+        return [start]
+
+
 def events_between(ics_path: str, first: date, last: date) -> list[dict]:
-    """Events starting on the days ``first``..``last``, in time order (also used by the
+    """Events overlapping the requested local days, in time order (also used by the
     morning brief). Raises OSError if the file can't be read."""
     text = Path(ics_path).read_text(encoding="utf-8", errors="ignore")
-    events = [e for e in _parse_ics(text) if e.get("start") and first <= e["start"].date() <= last]
+    lower = datetime.combine(first, datetime.min.time())
+    upper = datetime.combine(last, datetime.min.time()) + timedelta(days=1)
+    events = []
+    for event in _parse_ics(text):
+        start, end = event.get("start"), event.get("end")
+        if not start or event.get("cancelled"):
+            continue
+        duration = timedelta(days=1) if event["all_day"] else timedelta()
+        if end:
+            duration = (end - start if bool(end.tzinfo) == bool(start.tzinfo)
+                        else _local(end) - _local(start))
+        for stamp in _occurrences(event, lower - max(duration, timedelta()), upper):
+            local, finish = _local(stamp), _local(stamp + duration)
+            if local in event.get("excluded", ()) or local >= upper:
+                continue
+            if local >= lower or finish > lower:
+                events.append(dict(event, start=local, end=finish))
     events.sort(key=lambda e: e["start"])
     return events
 
@@ -136,6 +205,6 @@ class CalendarReadTool(Tool):
 
         lines = [f"Your {label}:"]
         for e in events:
-            when = e["start"].strftime("%a %d %b %H:%M")
+            when = e["start"].strftime("%a %d %b all day" if e["all_day"] else "%a %d %b %H:%M")
             lines.append(f"  {when} - {e.get('summary', '(no title)')}")
         return ToolResult(True, "\n".join(lines), {"count": len(events)})

@@ -39,10 +39,17 @@ separate trading app).
 
 ## Privacy
 
-Everything runs on your machine. Only two parts can go online, the `[web]` internet tools and
-the research agent, and both are off until you turn them on. Models that need a cloud account
-(Ollama `:cloud` models) are refused. Nothing is sent to a cloud model, and your data stays in
-the git-ignored `data/` folder.
+Nandi uses local inference by default and refuses Ollama `:cloud` models. The shared settings
+disable web search and scheduled research. Opening a website still contacts that site.
+Model downloads, package trials and external tools can also use the network. The configured
+time server uses the local clock and may download its package through `uvx` on first launch.
+Review `config/permissions.toml` before enabling additional MCP servers.
+
+Conversation history and diagnostics are local. By default the dashboard retains the first
+200 redacted characters of requests in traces. Set `[dashboard] keep_request_text = false`
+to disable that field. Keeping voice recordings for review is a separate opt-in.
+Run `python -m nandi voice --engine pipecat --check` to inspect the effective settings,
+configured servers and speech assets without starting the microphone or loading models.
 
 ## Platform
 
@@ -277,6 +284,18 @@ check → orchestrator → Nandi's voice, all on this machine. It needs the `pip
   [Speech recognition](#speech-recognition)) and Kyutai's **Pocket TTS** for Nandi's voice
   (see [Nandi's voice](#nandis-voice)). Both run on the CPU to keep the GPU free for the LLM.
 
+**Uncertain speech.** In Pipecat, English offline Parakeet can ask you to repeat a
+low-confidence turn before it reaches tools. Set `[voice.stt] language_guard = false` to
+disable this check. If the multilingual faster-whisper tiny model is already installed under
+`models/whisper/tiny`, its language scores help check uncertain turns. The guard never
+downloads a model. It can miss a bad transcript or ask you to repeat an English phrase.
+With the guard enabled, `wake_retry = true` retries short, doubtful turns while asleep
+with a fixed vocabulary and a slightly different speed. Only a configured wake phrase
+on its own can pass this retry. It uses SciPy and extra CPU. Set `wake_retry = false`
+to disable it. Test in your room before relying on the wake rate.
+For multilingual transcription, choose `engine = "whisper"`, a multilingual model folder
+and `language = "auto"` in `[voice.stt]`. Test latency and recognition before relying on it.
+
 **The old voice loop.** `nandi voice` without `--engine pipecat` runs the original loop, kept
 as a fallback. It wakes with openWakeWord on "hey jarvis" (`[voice] wake_word`; there is no
 trained "hey nandi" model), speaks with Piper (`[voice.tts] voice_path`), and replaces any
@@ -334,10 +353,32 @@ scored against what was actually said:
   wrong on the 70 recorded clips unchanged (14.1% → 13.9%). Higher values started inventing
   words. It is not a complete cure: said fast, "Hey Nandi" can still come out as "Hennandy"
   or "Hen and the", which no wake phrase matches.
-- **Hindi and Hinglish**: these English models write Hindi words as the nearest English.
-  NVIDIA's multilingual Nemotron 3.5 streaming model (`language = "auto"`) does understand
-  Hindi, but in a test it also wrote Indian-accented *English* in Devanagari, which Nandi's
-  phrase matching can't use yet.
+- **Hindi and Hinglish**. In Pipecat with English offline Parakeet, `language_guard = true`
+  and `hinglish = true` enable a local second pass on uncertain speech once Nandi is awake.
+  Say “Hey Nandi” and wait for “Yes?” before the command. For a fresh install, place the
+  [Hindi2Hinglish Swift](https://huggingface.co/MSpider3/whisper-hindi2hinglish-swift-ct2)
+  CTranslate2 files under `[voice.stt] hinglish_model`. With the Hugging Face CLI installed,
+  run `hf download MSpider3/whisper-hindi2hinglish-swift-ct2 --include config.json model.bin tokenizer.json vocabulary.json preprocessor_config.json --local-dir models/whisper/hinglish-swift`
+  from the project root. Check with `python -m nandi voice --engine pipecat --check`.
+  Nandi never downloads these files automatically. A missing model or uncertain result
+  triggers a request to repeat. Confident English misrecognitions can still slip through.
+
+Try “Microsoft Edge khol do”, “कल सुबह सात बजे दवाई लेना याद दिला देना” or
+“Aaj ki news sunao” in chat. Common requests in Roman Hindi and Devanagari use existing
+tools and permissions. Other questions go to the chat model. For mixed voice actions
+Nandi asks for confirmation. Check names, times and amounts carefully before saying yes.
+Say “nahi” or “mat karo” to cancel.
+
+For repeating reminders try “har do ghante paani peene ki yaad dilate rehna” or
+“roz subah aath baje dawai lena yaad dilana”. Include a time or an interval.
+“Shaam ko walk karna yaad dilana” needs a clock time. Say “shaam chhe baje
+walk karna yaad dilana” for 6 pm.
+
+With the default Qwen 2.5 7B model, `[models.ollama] hinglish_chat = true` lets Nandi
+use an already installed local `qwen3:4b-instruct` for mixed-language model turns.
+Switching models can take several seconds. Set `hinglish_chat = false` to keep
+the resident model. Direct commands and explicit heavy-model requests keep their
+usual paths. Both models can make mistakes in Hindi and Hinglish.
 
 To compare on your own voice, record your test set (below) and run
 `python -m nandi bench --suite stt` with each setting.
@@ -811,11 +852,10 @@ allow = ["git status", "ipconfig"]             # whole-word prefixes: not "git p
 and it expires after `[tools] confirm_timeout_secs` (default 60s). Hinglish, Hindi and
 Marathi answers count too: "haan", "haan ji, kar do", "theek hai", "bilkul", "हाँ", "ho" for
 yes; "nahi", "mat karo", "rehne do", "nahi yaar, cancel karo", "नहीं", "nako" for no. "acha"
-and "ji" on their own aren't taken as yes (they can mean "I see" or "pardon?"). Typed, these
-always work. Spoken, they depend on the speech recognizer, which is an English model: it hears
-"haan", "nahi" and "nako" correctly, but "kar do" can come out as "Cardew" and "bilkul" as
-"Bill Cole", and then the action is dropped (never run). Recording the Hinglish prompts in
-`nandi stt record` and fine-tuning teaches it these answers.
+and "ji" on their own aren't taken as yes (they can mean "I see" or "pardon?").
+Spoken confirmations depend on the primary recognizer. The optional Hinglish second
+pass cannot approve an action. If “kar do” sounds like “Cardew”, try saying “yes”
+after checking that Nandi has the right action pending.
 
 **Safety rules enforced in code:** nothing is overwritten (copy/move refuse an existing
 destination); delete sends to the **Recycle Bin** (needs `pip install -e ".[control]"`);
@@ -883,6 +923,10 @@ day look like?" for one short summary of your day:
 > and Standup at 10 am. Reminders today: pay rent at 6 pm. 1 reminder has no time set.
 > Yesterday you were on the PC for 4 hours, mostly Google Chrome and Visual Studio Code.
 > In the news: ...
+
+Calendar and brief use the same local dates. Install the `reminders` extra for daily,
+weekly, monthly and yearly recurrence, exclusions and named time zones on Windows.
+Without the recurrence library the reader uses only the first instance.
 
 Each part is said only when it has something: today's events from your `.ics` calendar
 (`[calendar] ics_path`), reminders still due today, yesterday's screen time (app usage) and,
@@ -1165,9 +1209,8 @@ treated as untrusted: the model is told never to follow instructions in it, and 
 are kept only for relevant findings of medium or high importance.
 
 **Online policy.** The research agent goes online on its own (on a schedule, not because
-you asked), so it is **off until you set `[research] enabled = true`**. (The only other part
-of Nandi that goes online is [internet access](#internet-search-news-websites), also off until
-you turn it on.) When it's on:
+you asked), so it is **off until you set `[research] enabled = true`**. See
+[Privacy](#privacy) for other network activity. When it's on:
 - it sends plain HTTPS GET requests for public pages, to `allowed_hosts` only (default
   `pypi.org` and `github.com`), and refuses a redirect anywhere else;
 - the URLs carry only package and project names; it sends a generic User-Agent, no cookies

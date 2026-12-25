@@ -69,10 +69,13 @@ class ASRConfig:
             raise ValueError(f"[voice.stt] engine must be one of {', '.join(ENGINES)}, "
                              f"not {engine!r}")
         model = str(get("model", "base.en"))
-        if engine != "whisper":
+        if engine != "whisper" or config.resolve_path(model).is_dir():
             model = str(config.resolve_path(model))
+        language = str(get("language", "en") or "")
+        if engine == "whisper" and language.lower() == "auto":
+            language = ""  # faster-whisper requests detection via language=None
         return cls(engine=engine, model=model, threads=int(get("threads", 4)),
-                   language=str(get("language", "en") or ""), hotwords=str(get("hotwords", "") or ""),
+                   language=language, hotwords=str(get("hotwords", "") or ""),
                    hotwords_score=float(get("hotwords_score", 1.5)),
                    hotwords_apps=bool(get("hotwords_apps", True)),
                    blank_penalty=float(get("blank_penalty", 0.0)),
@@ -198,6 +201,7 @@ class HotwordSource:
         self._extra = extra
         self._names: tuple[str, ...] | None = None
         self._joined = "/".join(spell_hotwords(self._fixed, self._vocab))
+        self.fixed = self._joined  # wake retries must not be biased towards an installed app
         self._lock = threading.Lock()
 
     @property
@@ -290,10 +294,102 @@ class SherpaOfflineRecognizer:
             **options)
 
     def transcribe(self, audio) -> str:
+        return self.transcribe_scored(audio)[0]
+
+    def transcribe_scored(self, audio) -> tuple[str, float | None]:
+        """Text and mean token log probability, if the installed decoder supplies it."""
         stream = _create_stream(self._rec, self.hotwords)
         stream.accept_waveform(RATE, to_float(audio))
         self._rec.decode_stream(stream)
-        return stream.result.text.strip()
+        result = stream.result
+        scores = getattr(result, "ys_log_probs", None)
+        confidence = sum(scores) / len(scores) if scores is not None and len(scores) else None
+        return result.text.strip(), confidence
+
+    def wake_candidates(self, samples):
+        """Rescore only a possible wake, without the dynamic app vocabulary."""
+        from scipy.signal import resample_poly
+
+        fixed = self.hotwords.fixed
+        for waveform in (resample_poly(samples, 9, 10), samples):
+            if waveform is samples and self.hotwords.current() == fixed:
+                break  # already tried the same audio and vocabulary
+            stream = self._rec.create_stream(fixed) if fixed else self._rec.create_stream()
+            stream.accept_waveform(RATE, waveform)
+            self._rec.decode_stream(stream)
+            yield stream.result.text.strip()
+
+
+class LanguageGuard:
+    """Check doubtful English decodes locally. The detector never supplies command text."""
+
+    def __init__(self, model_dir: Path, phrases: list[str]):
+        from .transcript_filter import normalize
+        self._folder = model_dir
+        self._phrases = phrases
+        self._wake_only = {normalize(p) for p in phrases if normalize(p)}
+        self._detector = None
+        self._available = (model_dir / "model.bin").is_file()
+        self._lock = threading.Lock()
+
+    def _english_probability(self, audio) -> float | None:
+        if not self._available:
+            return None
+        with self._lock:
+            try:
+                if self._detector is None:
+                    from faster_whisper import WhisperModel
+                    self._detector = WhisperModel(str(self._folder), device="cpu", compute_type="int8",
+                                                  cpu_threads=4, local_files_only=True)
+                _, _, scores = self._detector.detect_language(audio=to_float(audio))
+                return dict(scores).get("en")
+            except Exception:  # optional local weights may be absent or incomplete
+                self._available = False
+                log.warning("Language detector unavailable, using recognizer confidence only")
+                return None
+
+    def has_wake_phrase(self, text: str) -> bool:
+        from ..stt.wake import wakes
+        return wakes(text, self._phrases)
+
+    def wake_only(self, text: str) -> bool:
+        from .transcript_filter import normalize
+        return normalize(text) in self._wake_only
+
+    def recover_wake(self, recognizer, audio, text: str, confidence: float | None) -> str:
+        """Only while idle. A retry can recover the name, never a command."""
+        from .diagnostics import NO_SPEECH_RMS
+        from .transcript_filter import phantom_reason
+
+        if (not self._wake_only or len(text.split()) > 4 or self.has_wake_phrase(text)
+                or (text and (confidence is None or confidence > -0.2 or phantom_reason(text)))):
+            return ""
+        samples = to_float(audio)
+        if not 0.25 * RATE <= len(samples) <= 3.5 * RATE:
+            return ""
+        if float((samples ** 2).mean()) < (NO_SPEECH_RMS / 32768) ** 2:
+            return ""
+        return next((t for t in recognizer.wake_candidates(samples) if self.wake_only(t)), "")
+
+    def uncertain(self, text: str, confidence: float | None, audio: bytes) -> bool:
+        from .diagnostics import NO_SPEECH_RMS, audio_stats
+
+        seconds = len(audio) / (RATE * 2)
+        if seconds < 1 or (text and (confidence is None or confidence > -0.15)):
+            return False
+        if self.wake_only(text):
+            return False
+        if not text and audio_stats(audio).get("rms", 0) < NO_SPEECH_RMS:
+            return False
+        # For an already doubtful decode, a long segment can contain several
+        # languages or speakers. A single language score cannot clear all of it.
+        if text and (confidence <= -0.35 or seconds >= 5
+                     or (seconds >= 3 and len(text.split()) <= seconds)):
+            return True
+        probability = self._english_probability(audio)
+        if probability is None:
+            return not text or confidence <= -0.22
+        return probability < 0.25
 
 
 # -- the streaming recogniser -------------------------------------------------------------

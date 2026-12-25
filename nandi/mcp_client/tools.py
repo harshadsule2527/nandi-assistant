@@ -157,6 +157,9 @@ class McpToolset:
         self._version = None
         self._tools: list[McpTool] = []
 
+    def status(self) -> dict[str, str]:
+        return self.manager.status()
+
     def __call__(self) -> list[McpTool]:
         version = self.manager.version
         if version != self._version:

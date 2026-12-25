@@ -79,6 +79,45 @@ def test_file_lookup_denied_by_default():
     assert res.ok is False and "allowed to search" in res.message
 
 
+def test_calendar_instances_and_overlap(tmp_path):
+    from datetime import date, datetime
+    from zoneinfo import ZoneInfo
+    from nandi.tools.calendar_read import events_between
+
+    path = tmp_path / "weekly.ics"
+    path.write_text("""BEGIN:VCALENDAR
+BEGIN:VEVENT
+DTSTART;TZID=America/New_York:20260302T100000
+RRULE:FREQ=WEEKLY;COUNT=3
+SUMMARY:Standup
+END:VEVENT
+BEGIN:VEVENT
+DTSTART;VALUE=DATE:20260301
+DTEND;VALUE=DATE:20260303
+SUMMARY:Trip
+END:VEVENT
+BEGIN:VEVENT
+DTSTART:20260301T230000
+DTEND:20260302T010000
+SUMMARY:Late
+END:VEVENT
+END:VCALENDAR""")
+    def month():
+        return events_between(str(path), date(2026, 3, 1), date(2026, 3, 31))
+
+    zone = ZoneInfo("America/New_York")
+    assert [e["start"] for e in month() if e["summary"] == "Standup"] == [
+        datetime(2026, 3, d, 10, tzinfo=zone).astimezone().replace(tzinfo=None) for d in (2, 9, 16)]
+    path.write_text(path.read_text().replace("SUMMARY:Standup",
+                    "EXDATE;TZID=America/New_York:20260309T100000\nSUMMARY:Standup"))
+    assert sum(e["summary"] == "Standup" for e in month()) == 2
+    def names(day):
+        dt = date(2026, 3, day)
+        return {e["summary"] for e in events_between(str(path), dt, dt)}
+    assert {"Late", "Trip"} <= names(2)
+    assert not {"Late", "Trip"} & names(3)
+
+
 def test_calendar_ics_parse():
     events = _parse_ics(_SAMPLE_ICS)
     assert len(events) == 1

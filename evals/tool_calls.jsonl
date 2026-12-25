@@ -1,4 +1,6 @@
 # Tool-calling eval cases. One JSON object per line; run with: python -m nandi eval
+{"id":"clock-1","category":"clock","say":"what time is it?","tool":"clock","args":{"what":"time"}}
+{"id":"clock-2","category":"clock","say":"what day is it today?","tool":"clock","args":{"what":"date"}}
 # "tool" is the tool Nandi should pick (null = just answer; a list = any of these is fine).
 # "args" values are matched loosely: a string must appear in the actual value.
 # The sandbox has these apps: Spotify, Google Chrome, Visual Studio Code, Word, Excel, Discord,
@@ -132,3 +134,15 @@
 {"id": "brf-3", "category": "brief", "say": "catch me up on my day before I start work", "tool": "morning_brief"}
 {"id": "brf-4", "category": "brief", "say": "anything I should know about today?", "tool": "morning_brief"}
 {"id": "brf-5", "category": "chat", "say": "what's a good morning routine for focus", "tool": null}
+{"id":"hi-01","category":"hinglish","say":"Zara Microsoft Edge kholna.","tool":"app_launch","args":{"app":"Microsoft Edge"}}
+{"id":"hi-02","category":"hinglish","say":"दस मिनट बाद दूध लाना याद दिला देना","tool":"reminders","args":{"op":"create","body":"10 minutes"}}
+{"id":"hi-03","category":"hinglish","say":"Mere saare reminders dikhao","tool":"reminders","args":{"op":"list"}}
+{"id":"hi-04","category":"hinglish","say":"Kal ka plan kya hai?","tool":"calendar_read","args":{"window":"tomorrow"}}
+{"id":"hi-05","category":"hinglish","say":"अभी कितने बजे हैं?","tool":"clock","args":{"what":"time"}}
+{"id":"hi-06","category":"hinglish","say":"Thoda volume kam karo","tool":"system_control","args":{"kind":"volume","action":"down"}}
+{"id":"hi-07","category":"hinglish","say":"Mera Downloads folder khol do","tool":"open_file","args":{"query":"downloads"}}
+{"id":"hi-08","category":"hinglish","say":"ये file delete मत करना","tool":null}
+{"id":"hi-09","category":"hinglish","say":"Aaj ki news sunao","tool":"web","args":{"op":"news"}}
+{"id":"hi-10","category":"hinglish","say":"Kya haal hai?","tool":null}
+{"id":"hi-11","category":"hinglish","say":"Kal subah saat baje yaad dila dena","tool":null}
+{"id":"hi-12","category":"hinglish","say":"Baarish hogi kya aaj?","tool":"web","args":{"op":"search"}}

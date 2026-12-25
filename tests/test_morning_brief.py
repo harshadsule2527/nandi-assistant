@@ -102,6 +102,21 @@ def test_the_whole_brief(stores):
         "In the news: Story 1. Story 2. Story 3.")
 
 
+def test_brief_includes_recurring_instances_and_reports_unreadable_calendar(stores):
+    from nandi.tools.calendar_read import CalendarReadTool
+
+    brief = _tool(stores, sections=["calendar"])
+    file = stores[2] / "cal.ics"
+    file.write_text("BEGIN:VEVENT\nDTSTART:20261208T100000\nRRULE:FREQ=WEEKLY;COUNT=2\n"
+                    "SUMMARY:Weekly review\nEND:VEVENT\n", encoding="utf-8")
+    cal = CalendarReadTool(str(file))
+    cal._window_bounds = lambda window: (MORNING.date(), MORNING.date())
+    assert "Weekly review" in cal.run({}).message
+    assert "Weekly review" in brief.run({}).message
+    brief.ics_path = str(stores[2] / "missing.ics")
+    assert "couldn't read" in brief.run({}).message
+
+
 def test_parts_with_nothing_to_say_are_left_out(stores):
     r = _tool(stores, web=FakeWeb(enabled=False), ics=False).run({})
     assert r.message == "Good morning. It's Tuesday, 15 December. No reminders today."

@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 
 from .base import Tool
+from .. import hinglish
 
 _POLITE_LEAD = re.compile(
     r"^\s*(?:(?:hey|hi|ok|okay|so|and|now|nandi)[\s,]+)*"
@@ -50,6 +51,11 @@ def strip_fillers(text: str) -> str:
 
 def _candidates(text: str) -> list[str]:
     """``text``, then its bare command(s), for the fast path."""
+    if hinglish.negated_action(text):
+        return []
+    local = hinglish.command(text)
+    if local:
+        return [local]
     out = [text]
     for bare in (strip_politeness(text), strip_politeness(strip_fillers(text))):
         if bare and bare not in out:
@@ -77,6 +83,15 @@ class ToolRegistry:
 
     def register(self, tool: Tool) -> None:
         self._static.append(tool)
+
+    def provider_status(self) -> dict[str, str]:
+        """Include disconnected MCP servers, whose tools are absent from the registry."""
+        states = {}
+        for provider in self._providers:
+            status = getattr(provider, "status", None)
+            if callable(status):
+                states.update(status())
+        return states
 
     def add_provider(self, provider) -> None:
         """``provider()`` returns a list of tools, asked afresh each time."""

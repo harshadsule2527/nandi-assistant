@@ -127,7 +127,7 @@ class Permissions:
             p = Path(str(entry.get("path", ""))).expanduser()
             out[str(name).lower()] = {
                 "path": p if p.is_absolute() else (self.root / p),
-                "test_cmd": entry.get("test_cmd") or None,
+                "test_cmd": (entry.get("test_cmd") or "").replace("{root}", self.root.as_posix()) or None,
             }
         return out
 

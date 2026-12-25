@@ -38,6 +38,7 @@ import json
 import re
 import threading
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Callable, Iterator
 
@@ -46,8 +47,43 @@ from ..memory import MemoryStore
 from ..observability import emit_event, mark_error, set_attributes, span, traced_iter
 from ..models.base import Message, ModelBackend, ToolCall
 from ..tools.base import Tool
+from .. import hinglish
 
 log = get_logger("nandi.orchestrator")
+
+
+@dataclass
+class VoiceTurn:
+    """Per-producer action state. Never replay a tool when repairing a speech pause."""
+
+    continuation: tuple[Tool, int] | None = None
+    touched_tool: bool = False
+    confirm_mixed: bool = False
+    untimed: tuple[Tool, int] | None = None
+
+    def stream(self, make_stream):
+        token = _voice_turn.set(self)
+        try:
+            yield from make_stream()
+        finally:
+            _voice_turn.reset(token)
+
+
+_voice_turn: ContextVar[VoiceTurn | None] = ContextVar("voice_turn", default=None)
+_EMPTY_REPLY = "I couldn't get a usable response. Could you rephrase that?"
+
+
+def _retry_empty(messages: list[dict], specs: list[dict]) -> tuple[list[dict], list[dict]]:
+    request = messages[-1]["content"]
+    writer = [s for s in specs if s["function"]["name"] == "write_document"]
+    hint = "Give a brief answer or ask a clarifying question."
+    if (writer and not re.search(r"\b(not|never|don['’]?t|without|avoid|unless)\b", request, re.I)
+            and re.search(r"\b(draft|write|compose)\b", request, re.I)
+            and re.search(r"\bsave\b", request, re.I)):
+        specs = writer
+        hint = ("For a request to draft and save a document, use write_document once. "
+                "Use a short .txt filename and a concise template with placeholders for missing details.")
+    return [dict(messages[0], content=messages[0]["content"] + "\n\n" + hint), *messages[1:]], specs
 
 AGENT_GUIDE = (
     "You can act on the user's Windows PC with the provided tools. When the user asks you to DO "
@@ -224,6 +260,8 @@ def _stream_words(text: str) -> Iterator[str]:
 
 def _yes_no(text: str) -> str | None:
     """'yes' / 'no' if ``text`` answers a confirmation question, else None."""
+    if hinglish.negated_action(text):
+        return "no"
     words = _ANSWER_CHARS.sub(" ", text.lower().replace("’", "'")).replace("।", " ").split()
     kept = [w for w in words if w not in _ANSWER_FILLER]
     # "na" is a filler at the end of Hinglish ("kar do na") but a no on its own.
@@ -362,6 +400,8 @@ class Orchestrator:
     def preview(self, user_text: str, extra_system: str | None = None) -> "Decision":
         """What Nandi WOULD do with ``user_text``, without running any tool or
         touching conversation memory. Used by the tool-calling evals."""
+        if reply := hinglish.local_reply(user_text):
+            return Decision("chat", None, None, reply)
         if self.registry is not None:
             hit = self.registry.dispatch(user_text)
             if hit is not None:
@@ -378,16 +418,20 @@ class Orchestrator:
             {"role": "user", "content": user_text},
         ]
         text: list[str] = []
-        for item in self._stream_step(messages, specs):
-            if not isinstance(item, ToolCall):
-                text.append(item)
-                continue
-            resolved = self.registry.resolve_call(item.name, item.arguments)
-            if resolved is None:  # unknown function or unusable arguments
-                raw = f"{item.name}({json.dumps(item.arguments, default=str)[:200]})"
-                return Decision("model", item.name, None, raw, valid=False)
-            return Decision("model", resolved[0].name, resolved[1], "".join(text))
-        return Decision("model", None, None, "".join(text))
+        for _ in range(min(2, self.agent_max_steps)):
+            for item in self._stream_step(messages, specs, user_text):
+                if not isinstance(item, ToolCall):
+                    text.append(item)
+                    continue
+                resolved = self.registry.resolve_call(item.name, item.arguments)
+                if resolved is None:
+                    raw = f"{item.name}({json.dumps(item.arguments, default=str)[:200]})"
+                    return Decision("model", item.name, None, raw, valid=False)
+                return Decision("model", resolved[0].name, resolved[1], "".join(text))
+            if "".join(text).strip():
+                return Decision("model", None, None, "".join(text))
+            messages, specs = _retry_empty(messages, specs)
+        return Decision("model", None, None, "", valid=False)
 
     def awaiting_answer(self, session: str) -> bool:
         """Whether ``session`` has a "Should I ...?" waiting for a yes or no (and not yet
@@ -423,11 +467,28 @@ class Orchestrator:
         # 0) A parked confirmation gets first claim on this turn.
         with self._state_lock:
             pending = self._pending.pop(session, None)
+        voice = _voice_turn.get()
+        if voice:
+            voice.confirm_mixed = hinglish.is_hinglish(user_text)
         if pending is not None:
+            if voice:
+                voice.touched_tool = True
             msg = self._resolve_pending(pending, user_text, session, cancelled)
             if msg is not None:
                 set_attributes(**{"nandi.intent": "confirm", "nandi.tool": pending.tool.name})
                 yield from self._tool_reply(session, user_text, msg)
+                return
+
+        if reply := hinglish.local_reply(user_text):
+            yield from self._tool_reply(session, user_text, reply)
+            return
+
+        if voice and voice.continuation and pending is None:
+            tool, rid = voice.continuation
+            args = tool.schedule_follow_up(rid, hinglish.time_only(user_text) or user_text)
+            if args:
+                set_attributes(**{"nandi.intent": "tool", "nandi.tool": tool.name})
+                yield from self._tool_reply(session, user_text, self._run_tool(tool, args, session, cancelled))
                 return
 
         # "Think hard about X" asks for the heavy model; the rest of the turn sees just "X".
@@ -525,10 +586,17 @@ class Orchestrator:
         chunks: list[str] = []
         self._stop_if(cancelled, session)
         try:
-            stream = self.backend.generate(messages, **(model_opts or {}))
-            for chunk in traced_iter("nandi.model", stream, **self._model_attrs(model_opts)):
+            def generate(**opts):
+                return self.backend.generate(messages, **opts)
+
+            for chunk in self._model_stream(user_text, generate, model_opts):
                 chunks.append(chunk)
                 yield chunk
+            if not "".join(chunks).strip():
+                self._stop_if(cancelled, session)
+                mark_error("empty model response")
+                chunks.append(_EMPTY_REPLY)
+                yield _EMPTY_REPLY
         finally:
             if chunks:
                 self.memory.add(session, "user", user_text)
@@ -541,12 +609,19 @@ class Orchestrator:
         if guide:
             # The date lets the model tell "latest" from what it remembers (its knowledge is old).
             system_text += "\n\n" + guide + "\n\n" + time.strftime("Today is %A, %d %B %Y.")
-        facts =self._recall(user_text) if user_text else []
+        facts = self._recall(user_text) if user_text else []
         if facts:
             system_text += "\n\nRelevant things you remember about the user:\n" + \
                 "\n".join(f"- {f}" for f in facts)
         if extra_system:
             system_text += "\n\n" + extra_system
+        if hinglish.is_hinglish(user_text):
+            system_text += (
+                "\n\nThe user is speaking Hindi or Hinglish. Understand both Devanagari and Roman Hindi. "
+                "Answer naturally in conversational Hinglish in Roman letters unless asked otherwise. "
+                "Keep names, numbers, file paths and quoted text intact. 'Kal' can mean yesterday or "
+                "tomorrow. Ask if unclear. Respect 'mat' and 'nahi'. Never act on a guess. "
+                "For a reminder keep the task in the user's words and express its time in English.")
         return system_text
 
     # -- model-driven tool calling ---------------------------------------------
@@ -564,18 +639,43 @@ class Orchestrator:
                 and getattr(self.backend, "supports_tools", False)
                 and bool(self.registry.function_specs()))
 
-    def _stream_step(self, messages: list[dict], specs: list[dict],
+    def _model_stream(self, user_text: str, generate: Callable, model_opts: dict | None, **attrs):
+        """Retry only the current generation, before any text or tool call was emitted."""
+        alternate = "qwen3:4b-instruct"
+        if (model_opts is None and hinglish.is_hinglish(user_text)
+                and self.config.get("models", "ollama", "hinglish_chat", default=True)
+                and getattr(self.backend, "model", None) == "qwen2.5:7b-instruct"
+                and hasattr(self.backend, "has_model") and self.backend.has_model(alternate)):
+            started = False
+            try:
+                extra = self._model_attrs(None, **attrs)
+                extra["nandi.model"] = alternate
+                stream = generate(model=alternate, keep_alive="2m")
+                for item in traced_iter("nandi.model", stream, **extra):
+                    started = True
+                    yield item
+                if started:
+                    return
+            except (RuntimeError, OSError):
+                if started:
+                    raise
+                log.warning("Local Hinglish model unavailable, using resident model", exc_info=True)
+        yield from traced_iter("nandi.model", generate(**(model_opts or {})),
+                               **self._model_attrs(model_opts, **attrs))
+
+    def _stream_step(self, messages: list[dict], specs: list[dict], user_text: str,
                      model_opts: dict | None = None) -> Iterator[str | ToolCall]:
         """One model call. Streams text through, except text that looks like a
         tool call written out by hand, which is held back and parsed.
         ``model_opts`` switches this call to another model (the heavy one)."""
         names = {s["function"]["name"] for s in specs}
         buf, passthrough = "", False
-        opts = {"temperature": self.agent_temperature, "num_predict": self.agent_num_predict,
-                **(model_opts or {})}
-        stream = self.backend.generate_with_tools(messages, specs, **opts)
-        for item in traced_iter("nandi.model", stream,
-                                **self._model_attrs(model_opts, **{"nandi.with_tools": True})):
+
+        def generate(**opts):
+            params = {"temperature": self.agent_temperature, "num_predict": self.agent_num_predict, **opts}
+            return self.backend.generate_with_tools(messages, specs, **params)
+
+        for item in self._model_stream(user_text, generate, model_opts, **{"nandi.with_tools": True}):
             if isinstance(item, ToolCall) or passthrough:
                 yield item
                 continue
@@ -610,12 +710,16 @@ class Orchestrator:
             # Looked up before the model answers (e.g. a web search for "latest" questions), as
             # if it had called the tool itself: it answers from the result, not from memory.
             call = ToolCall(*first)
-            msg, _ = self._call_tool(call, session, cancelled)
+            msg, parked = self._call_tool(call, session, cancelled)
+            if parked:
+                yield from self._tool_reply(session, user_text, msg)
+                return
             messages += [{"role": "assistant", "content": "", "tool_calls": [call.as_dict()]},
                          {"role": "tool", "content": msg, "tool_name": call.name}]
             tools_ran = True
             set_attributes(**{"nandi.agent.looked_up": call.name})
         nudged = False
+        retried_empty = False
         steps = 0
         try:
             for _step in range(self.agent_max_steps):
@@ -629,7 +733,7 @@ class Orchestrator:
                 # streams unchecked.
                 held, judged, holding, claim = "", "", not tools_ran, False
                 try:
-                    for item in self._stream_step(messages, specs, model_opts):
+                    for item in self._stream_step(messages, specs, user_text, model_opts):
                         if isinstance(item, ToolCall):
                             calls.append(item)
                             continue
@@ -658,6 +762,19 @@ class Orchestrator:
                         self._tools_broken = True
                         raise _AgentUnavailable() from exc
                     raise
+                if not calls and not "".join(text).strip():
+                    self._stop_if(cancelled, session)
+                    if not tools_ran and not retried_empty and steps < self.agent_max_steps:
+                        retried_empty = True
+                        set_attributes(**{"nandi.agent.empty_retry": True})
+                        messages, specs = _retry_empty(messages, specs)
+                        continue
+                    mark_error("empty model response")
+                    fallback = " ".join(results).strip() or _EMPTY_REPLY
+                    fallback = (" " if said else "") + fallback
+                    said.append(fallback)
+                    yield fallback
+                    return
                 if holding and held and not claim:  # the end of a short reply: judge it
                     claim = _claims_action(judged + held)
                 if claim and calls:
@@ -763,7 +880,8 @@ class Orchestrator:
     def _heads_up(self, tool: Tool, args: dict) -> str | None:
         """What a slow tool says before it starts ("Let me look."), when it's about to run
         straight away: not when it's invalid or will first ask "Should I ...?"."""
-        if type(tool).heads_up is Tool.heads_up:
+        voice = _voice_turn.get()
+        if type(tool).heads_up is Tool.heads_up or (voice and voice.confirm_mixed):
             return None  # the tool has nothing to say first: skip the extra validate
         if tool.validate(args) is not None or self._needs_confirmation(tool.confirm_action_for(args)):
             return None
@@ -796,13 +914,23 @@ class Orchestrator:
                   cancelled: Callable[[], bool] = _never) -> str:
         # Validate first: a tool may work out there what it would act on (desktop_click finds
         # the control), and whether to ask depends on that ("Delete" asks, "Back" doesn't).
+        voice = _voice_turn.get()
+        if voice:
+            voice.touched_tool = True
+            voice.untimed = None
         invalid = tool.validate(args)
         action = tool.confirm_action_for(args)
         if invalid is not None:
             self._audit(session, tool, action, args, "invalid", invalid.ok, invalid.message)
             return invalid.message
         self._stop_if(cancelled, session, tool, action, args)
-        if self._needs_confirmation(action):
+        # A second-language decode can keep the verb but change a name or a number.
+        # Read the proposed change back through the same expiring confirmation gate.
+        clarify = (voice and voice.confirm_mixed and tool.name not in
+                   {"clock", "calendar_read", "file_lookup", "app_usage", "recall", "morning_brief"}
+                   and not (tool.name == "reminders" and args.get("op") == "list"))
+        if self._needs_confirmation(action) or clarify:
+            action = action or "voice_review"
             with self._state_lock:
                 self._pending[session] = _Pending(tool, args, action,
                                                   time.monotonic() + self.confirm_timeout)
@@ -822,7 +950,16 @@ class Orchestrator:
                 return f"Sorry, that failed: {exc}"
             # ok=False is an expected outcome (file not found...), not a fault in Nandi.
             sp.set_attribute("nandi.tool.ok", bool(result.ok))
+        voice = _voice_turn.get()
+        if voice and result.ok and args.get("op") == "create" and result.data:
+            from ..tools.reminders import RemindersTool
+            if isinstance(tool, RemindersTool) and result.data.get("due_ts") is None:
+                voice.untimed = (tool, result.data["id"])
         self._audit(session, tool, action, args, "ran", result.ok, result.message)
+        if tool.name == "open_file" and result.data and result.data.get("choices"):
+            with self._state_lock:
+                self._pending[session] = _Pending(tool, {"choices": result.data["choices"]},
+                                                  "file_choice", time.monotonic() + self.confirm_timeout)
         return result.message
 
     def _resolve_pending(self, pending: _Pending, user_text: str, session: str,
@@ -831,6 +968,15 @@ class Orchestrator:
         moved on (the action is dropped and the turn is handled normally)."""
         answer = _yes_no(user_text)
         tool, args, action = pending.tool, pending.args, pending.action
+        if action == "file_choice":
+            if answer == "no":
+                return "Okay, cancelled."
+            path = tool.choose(args["choices"], user_text)
+            if not path:
+                return None
+            if time.monotonic() > pending.expires:
+                return "That selection expired. Please ask me to find the file again."
+            return self._run_tool(tool, {"query": path}, session, cancelled)
         if answer is None:
             self._audit(session, tool, action, args, "expired", message="superseded")
             return None

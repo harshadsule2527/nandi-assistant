@@ -24,7 +24,8 @@ Issues = "https://github.com/harshadsule2527/nandi-assistant/issues"
 # callbacks) so you can interrupt Nandi on speakers, and speaker recognition (sherpa-onnx)
 # so your voice alone wakes Nandi.
 pipecat = [
-    "pipecat-ai>=1.13",
+    "pipecat-ai==1.13.0",
+    "scipy",  # resampling for the idle wake phrase retry
     "pyaudio",
     "faster-whisper",
     "piper-tts",
@@ -50,6 +51,8 @@ memory = [
 # Natural-language reminder times ("next friday at 4"), recurring reminders, and
 # Windows toast notifications when a reminder or background job needs you.
 reminders = [
+    "python-dateutil>=2.8",
+    "tzdata; sys_platform == 'win32'",
     "dateparser",
     "recurrent",
     "winotify; sys_platform == 'win32'",
@@ -161,6 +164,10 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["nandi*"]
+
+[tool.uv]
+# Avoid the withdrawn PyAV release selected for Python 3.11 by the old lock.
+constraint-dependencies = ["av!=18.1.0"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

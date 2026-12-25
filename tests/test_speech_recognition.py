@@ -251,6 +251,130 @@ def test_offline_service_transcribes_marks_you_and_drops_phantoms():
     assert _collect(lambda: stt.run_stt(b"\x00\x00" * 16000)) == []
 
 
+def test_language_guard_keeps_clear_english_and_wake_phrases(tmp_path, monkeypatch):
+    from nandi.voice.asr import LanguageGuard
+
+    guard = LanguageGuard(tmp_path, ["hey nandi", "nandi"])
+    pcm = b"\x10\x01" * 32000
+    assert not guard.uncertain("Hey Nandi", -0.8, pcm * 4)
+    assert guard.uncertain("Nandi do", -0.8, pcm * 4)
+    assert guard.uncertain("Open something", -0.3, pcm)
+    monkeypatch.setattr(guard, "_english_probability", lambda _: 0.1)
+    assert not guard.uncertain("Open Notepad", -0.04, pcm)
+    assert not guard.uncertain("Hey Nandi!", -0.8, pcm)
+    assert not guard.uncertain("", None, bytes(len(pcm)))
+    assert guard.uncertain("open something", -0.22, pcm)
+    monkeypatch.setattr(guard, "_english_probability", lambda _: 0.85)
+    assert not guard.uncertain("open something", -0.22, pcm)
+    long = "I think the meeting should be moved to tomorrow at noon."
+    assert guard.uncertain(long, -0.18, pcm * 3)
+    assert not guard.uncertain(long, -0.04, pcm * 3)
+    assert guard.uncertain("uncertain", -0.9, pcm)
+
+
+def test_language_guard_respects_sleep_and_speaker(tmp_path):
+    from pipecat.frames.frames import LLMTextFrame, TranscriptionFrame
+    from nandi.voice.asr import LanguageGuard
+    from nandi.voice.stt_pipecat import OwnerCheck, SherpaSegmentedSTT
+
+    rec = _OfflineRec("unreliable")
+    rec.transcribe_scored = lambda _: (rec.text, -0.8)
+    guard = LanguageGuard(tmp_path, ["nandi"])
+    owner = OwnerCheck(_Verifier(0.1), 0.68, only_owner=lambda: True)
+    stt = SherpaSegmentedSTT(recognizer=rec, owner=owner, guard=guard, addressed=lambda _: True)
+    stt._user_id = ""
+    def frames():
+        return _collect(lambda: stt.run_stt(b"\x10\x01" * 32000))
+
+    assert frames() == []
+    owner.verifier = _Verifier(0.9)
+    result = frames()
+    assert not any(isinstance(f, TranscriptionFrame) for f in result)
+    assert any(isinstance(f, LLMTextFrame) and "English" in f.text for f in result)
+    stt._addressed = lambda _: False
+    assert not any(isinstance(f, LLMTextFrame) for f in frames())
+    rec.text = "Nandi open something"
+    assert frames() == []
+
+
+def test_wake_retry_only_accepts_wake_phrases_while_asleep(tmp_path):
+    pytest.importorskip("scipy.signal")
+    from pipecat.frames.frames import TranscriptionFrame
+    from nandi.voice.asr import LanguageGuard
+    from nandi.voice.stt_pipecat import SherpaSegmentedSTT
+
+    rec = _OfflineRec("Hey Nandi")
+    rec.wake_candidates = lambda _: iter([rec.text])
+    rec.transcribe_scored = lambda _: ("Mandy", -0.7)
+    stt = SherpaSegmentedSTT(recognizer=rec, guard=LanguageGuard(tmp_path, ["hey nandi"]),
+                             addressed=lambda _: False)
+    stt._user_id = ""
+
+    def heard():
+        frames = _collect(lambda: stt.run_stt(b"\x10\x01" * 32000))
+        return [f.text for f in frames if isinstance(f, TranscriptionFrame)]
+
+    assert heard() == ["Mandy"]
+    stt._wake_retry = True
+    assert heard() == ["Hey Nandi"]
+    rec.text = "Hey Nandi open notepad"
+    assert heard() == ["Mandy"]
+    stt._addressed = lambda _: True
+    rec.wake_candidates = lambda _: pytest.fail("retried a command while awake")
+    assert heard() == []
+
+
+def test_wake_retry_skips_silence_and_confident_speech(tmp_path):
+    from nandi.voice.asr import LanguageGuard
+    guard = LanguageGuard(tmp_path, ["hey nandi"])
+    rec = _OfflineRec("")
+    rec.wake_candidates = lambda _: iter(["open calculator", "Hey Nandi!"])
+    pcm = b"\x10\x01" * 32000
+    assert guard.recover_wake(rec, pcm, "", None) == "Hey Nandi!"
+    assert not guard.recover_wake(rec, bytes(len(pcm)), "", None)
+    assert not guard.recover_wake(rec, pcm, "Monday", -0.02)
+    assert not guard.recover_wake(rec, pcm * 3, "Monday", -0.8)
+    assert not guard.recover_wake(rec, pcm, "Hey Nandi stop", -0.8)
+
+
+def test_hinglish_decode_is_addressed_and_respects_wake_expiry(tmp_path):
+    from unittest.mock import Mock
+    from pipecat.frames.frames import TranscriptionFrame
+    from nandi.voice.asr import LanguageGuard
+    from nandi.voice.stt_pipecat import SherpaSegmentedSTT
+
+    rec = _OfflineRec("")
+    mixed = Mock()
+    mixed.transcribe.return_value = "Kal subah dawai lena yaad dila dena"
+    rec.transcribe_scored = lambda _: ("something invented", -0.8)
+    stt = SherpaSegmentedSTT(recognizer=rec, guard=LanguageGuard(tmp_path, ["nandi"]),
+                             mixed=mixed, addressed=lambda _: False)
+    stt._user_id = ""
+
+    def heard():
+        frames = _collect(lambda: stt.run_stt(b"\x10\x01" * 32000))
+        return [f.text for f in frames if isinstance(f, TranscriptionFrame)]
+
+    heard()
+    mixed.transcribe.assert_not_called()
+    stt._addressed = lambda _: True
+    assert heard() == [mixed.transcribe.return_value]
+    rec.transcribe_scored = lambda _: ("Open Notepad", -0.03)
+    assert heard() == ["Open Notepad"]
+    mixed.transcribe.assert_called_once()
+    rec.transcribe_scored = lambda _: ("unreliable", -0.8)
+    stt._addressed = Mock(side_effect=[True, True, False])
+    assert heard() == []
+
+
+def test_whisper_auto_language_and_local_model(tmp_path):
+    config = _config(engine="whisper", model="models/multi", language="auto")
+    (tmp_path / "models/multi").mkdir(parents=True)
+    cfg = ASRConfig.from_config(Config(config.data, root=tmp_path))
+    assert cfg.language == ""
+    assert Path(cfg.model) == tmp_path / "models/multi"
+
+
 class _Session:
     def __init__(self, words):
         self.words, self.fed, self.text, self.finished = list(words), 0, "", False

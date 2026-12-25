@@ -55,6 +55,77 @@ def _perms(tmp: Path, **fs) -> Permissions:
     return Permissions(data, tmp)
 
 
+def test_empty_agent_retries_once_then_reports_failure(tmp_path):
+    backend = ScriptedBackend([[], ["  "]])
+    orch = _orch(tmp_path, _perms(tmp_path), [WriteDocumentTool(_perms(tmp_path))], backend)
+    try:
+        reply = orch.handle("draft a letter and save it", "s")
+        assert reply.strip() and len(backend.calls) == 2
+        assert orch.memory.recent("s", 2)[-1].content == reply
+        assert not orch.audit.recent()
+    finally:
+        orch.close()
+
+
+def test_blank_plain_chat_never_saves_an_unanswered_request(tmp_path):
+    backend = ScriptedBackend([])
+    backend.supports_tools = False
+    backend.generate = lambda *a, **kw: iter([" ", ""])
+    orch = _orch(tmp_path, _perms(tmp_path), [], backend)
+    try:
+        reply = orch.handle("hello", "s")
+        assert reply and orch.memory.recent("s", 2)[-1].content == reply
+    finally:
+        orch.close()
+
+
+def test_file_choice_expiry_does_not_open_anything(tmp_path):
+    for sub in ("A", "B"):
+        (tmp_path / sub).mkdir()
+        (tmp_path / sub / "report.pdf").touch()
+    opened = []
+    perms = _perms(tmp_path, allow_read=[str(tmp_path)])
+    tool = OpenFileTool(perms, opener=opened.append)
+    orch = _orch(tmp_path, perms, [tool], ScriptedBackend([]))
+    try:
+        orch.confirm_timeout = -1
+        assert "Which one" in orch.handle("open report.pdf", "s")
+        assert "expired" in orch.handle("the first one", "s")
+        assert not opened
+    finally:
+        orch.close()
+
+
+def test_empty_response_after_write_reports_result_without_repeating(tmp_path):
+    opened = []
+    writer = WriteDocumentTool(_perms(tmp_path), opener=lambda app, p: opened.append(p))
+    backend = ScriptedBackend([[], [ToolCall("write_document", {"filename": "doc.txt", "content": "abc"})], []])
+    orch = _orch(tmp_path, _perms(tmp_path), [writer], backend)
+    try:
+        assert "doc.txt" in orch.handle("draft a letter and save it", "s")
+        assert len(opened) == len(orch.audit.recent()) == 1
+        assert len(backend.calls) == 3
+    finally:
+        orch.close()
+
+
+def test_editor_failure_after_save_does_not_repeat_the_write(tmp_path):
+    def unavailable(*_):
+        raise OSError("editor unavailable")
+
+    writer = WriteDocumentTool(_perms(tmp_path), opener=unavailable)
+    call = ToolCall("write_document", {"filename": "draft.txt", "content": "Hello"})
+    backend = ScriptedBackend([[call], []])
+    orch = _orch(tmp_path, _perms(tmp_path), [writer], backend)
+    try:
+        reply = orch.handle("draft a note and save it", "s")
+        assert "saved draft.txt" in reply and "couldn't open" in reply
+        assert [p.name for p in (tmp_path / "docs").iterdir()] == ["draft.txt"]
+        assert len(orch.audit.recent()) == 1
+    finally:
+        orch.close()
+
+
 def test_model_writes_document_then_summarizes():
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
@@ -303,6 +374,38 @@ def test_strip_wake_phrase():
     assert strip_wake_phrase("Nandi open spotify", phrases) == "open spotify"
     assert strip_wake_phrase("Hey Nandi.", phrases) == ""
     assert strip_wake_phrase("open chrome", phrases) == "open chrome"
+
+
+def test_file_choice_keeps_scope_and_rechecks_paths(tmp_path):
+    from nandi.tools.file_lookup import FileLookupTool
+
+    docs = tmp_path / "Documents"
+    for sub in ("A", "B"):
+        (docs / sub).mkdir(parents=True)
+        (docs / sub / "resume.pdf").touch()
+    opened = []
+    perms = _perms(tmp_path, allow_read=[str(docs)])
+    lookup = FileLookupTool(perms)
+    tool = OpenFileTool(perms, opener=opened.append)
+    orch = _orch(tmp_path, perms, [lookup, tool], ScriptedBackend([]))
+    try:
+        assert "Found 2" in orch.handle("find my resume", "s")
+        assert "Found 2" in orch.handle("find my resume.", "s")
+        (docs / "downloads.pdf").touch()
+        assert "available" in orch.handle("open my downloads folder", "s")
+        for verb in ("find", "open the file"):
+            assert "available" in orch.handle(f"{verb} resume in Downloads", "s")
+        assert "separately" in orch.handle("open the file resume.pdf and then open Calculator", "s")
+        assert "Which one" in orch.handle("open the file resume.pdf", "s")
+        assert not opened and not orch.awaiting_answer("other")
+        assert "Opening" in orch.handle("the one in B", "s")
+        assert opened == [str((docs / "B/resume.pdf").resolve())]
+        assert "Which one" in orch.handle("open the file resume.pdf", "s")
+        (docs / "B/resume.pdf").unlink()
+        assert "no longer" in orch.handle("the one in B", "s")
+        assert len(opened) == 1
+    finally:
+        orch.close()
 
 
 # -- false-claim guard: the model must not say it acted without calling a tool --

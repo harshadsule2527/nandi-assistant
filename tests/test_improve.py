@@ -310,6 +310,21 @@ def test_code_trial_rejects_a_patch_that_no_longer_applies(tmp_path):
     assert trial.decision == REJECT and "doesn't apply" in trial.reason
 
 
+@pytest.mark.parametrize("key,missing", [
+    ("voice.stt.model", "stt.wer"), ("memory.ltm.top_k", "memory.recall_pct"),
+    ("voice.voice_wake_threshold", "wake.margin"),
+])
+def test_unmeasured_setting_never_auto_adopts(tmp_path, key, missing):
+    cfg = _config(tmp_path, level=2, tunable=[key])
+    c = setting_candidate(cfg, key, 5, "explore")
+    trial = Trial(1, "", "")
+    runner = _runner(tmp_path, cfg, FakeShell(lambda *a: {}), _code_root(tmp_path))
+    runner._judge(c, trial, _bench(**{"tools.pass_pct": 80}), _bench(**{"tools.pass_pct": 95}))
+    assert trial.decision == PROPOSE and missing in trial.reason
+    assert missing + " (before)" in trial.verdict["unmeasured"]
+    assert missing + " (after)" in trial.verdict["unmeasured"]
+
+
 def test_trial_stops_when_the_owner_starts_talking(tmp_path):
     cfg = _config(tmp_path)
     c = setting_candidate(cfg, "memory.ltm.top_k", 6, "explore")

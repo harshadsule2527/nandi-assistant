@@ -1,9 +1,6 @@
 """Exploration tests for the voice bugs (spec ``system-audit-voice-fix``, task 1.3).
 
-These are written to FAIL on the unfixed code: each failure confirms a bug the owner reported.
-They are marked ``xfail(strict=False)`` so the full suite stays green before the fixes; once
-tasks 4.1/4.2 (wake), 4.6 (split sentence) and 4.5 (language guard) land they should start
-passing (reported as XPASS), and the markers come off at the voice checkpoint (task 5).
+Regression tests for wake recall, pause recovery and uncertain speech.
 
 They run on the owner's own recordings, through the same pieces the live voice uses
 (``build_stt`` -> ``run_stt`` -> ``VoiceWakeStrategy`` / ``NandiLLMProcessor``), and skip when
@@ -37,8 +34,6 @@ HINGLISH_SET = ROOT / "data" / "stt" / "rejected" / "s20261211-184039"
 
 # Requirement 2.3: wake on at least 70% of the owner's recorded wake takes.
 WAKE_TARGET = 0.70
-
-exploration = pytest.mark.xfail(strict=False, reason="voice bug exploration: fails until fixed")
 
 
 def _plain(text: str) -> str:
@@ -125,8 +120,8 @@ def _wakes(frames, phrases: list[str]) -> bool:
     return asyncio.run(run())
 
 
-@exploration
-def test_short_wake_phrase_takes_wake_nandi(stt):
+@pytest.mark.parametrize("apps", [False, True])
+def test_short_wake_phrase_takes_wake_nandi(stt, apps, monkeypatch):
     """Requirement 1.1 / 2.3: the owner's recorded "Hey Nandi" takes wake Nandi on at least 70%
     of attempts. Unfixed: 19 of 36 (empty or misheard turns, no wake)."""
     from nandi.stt.wake import wake_phrases
@@ -134,6 +129,10 @@ def test_short_wake_phrase_takes_wake_nandi(stt):
     takes = sorted(WAKE_SET.glob("clip-*.wav"))
     if not takes:
         pytest.skip("the owner's wake recordings aren't on this machine")
+    if apps:
+        from nandi.improve.bench import _app_names
+        monkeypatch.setattr(stt._rec.hotwords, "_extra", _app_names(load_config(), stt._rec.cfg))
+    monkeypatch.setattr(stt, "_addressed", lambda _: False)
     phrases = wake_phrases(load_config())
     missed = []
     for wav in takes:
@@ -175,7 +174,6 @@ def _run_processor(proc, frames):
     return "".join(f.text for f in pushed if isinstance(f, LLMTextFrame))
 
 
-@exploration
 def test_pause_split_sentence_is_answered_once(tmp_path):
     """Requirement 1.7 / 2.8: "Can you explain ... how rainbows form", split by a pause, reaches
     the orchestrator as one request, and history keeps only what was spoken. The second half
@@ -217,6 +215,58 @@ def test_pause_split_sentence_is_answered_once(tmp_path):
     assert users == ["can you explain how rainbows form"], f"history saved {saved!r}"
 
 
+@pytest.mark.parametrize("second,expected", [
+    ("in ten minutes", [("call Sam", True)]),
+    ("Remind me to buy milk", [("buy milk", False), ("call Sam", False)]),
+])
+def test_pause_after_reminder_never_replays_create(tmp_path, second, expected):
+    from pipecat.frames.frames import LLMContextFrame
+    from nandi.audit import AuditLog
+    from nandi.memory import MemoryStore
+    from nandi.models.mock_backend import MockBackend
+    from nandi.orchestrator import Orchestrator
+    from nandi.tools import ToolRegistry
+    from nandi.tools.reminders import ReminderStore, RemindersTool
+    from nandi.voice_pipecat import _build_nandi_llm_processor
+
+    db = tmp_path / "voice.db"
+    store = ReminderStore(db)
+    orch = Orchestrator(load_config(), MockBackend(), MemoryStore(db),
+                        registry=ToolRegistry([RemindersTool(store)]), audit=AuditLog(db))
+    try:
+        proc = _build_nandi_llm_processor(orch, "s", ["hey nandi"])
+        history = []
+        for request in ("Remind me to call Sam", second):
+            history.append({"role": "user", "content": request})
+            reply = _run_processor(proc, [LLMContextFrame(context=_Context(history.copy()))])
+            history.append({"role": "assistant", "content": reply})
+        assert [(r["text"], bool(r["due_ts"])) for r in store.open_reminders()] == expected
+        actions = [json.loads(r["args"])["op"] for r in orch.audit.recent()]
+        assert actions.count("create") == len(expected)
+        assert len(actions) == 2
+    finally:
+        orch.close()
+
+
+def test_wake_retry_adds_no_wakes_to_recorded_non_wake_speech(stt, monkeypatch):
+    """Protect recall improvements against false positives on the available speech set."""
+    from nandi.improve.bench import _app_names, _load_audio, speech_clips
+
+    clips = speech_clips(ROOT / "data" / "bench" / "speech")
+    if not clips or not stt._guard or not stt._wake_retry:
+        pytest.skip("needs the local speech benchmark and wake retry")
+    monkeypatch.setattr(stt._rec.hotwords, "_extra", _app_names(load_config(), stt._rec.cfg))
+    false_wakes = []
+    for path, reference in clips:
+        if stt._guard.has_wake_phrase(reference):
+            continue
+        samples = _load_audio(path)
+        text, confidence = stt._rec.transcribe_scored(samples)
+        if stt._guard.recover_wake(stt._rec, samples, text, confidence):
+            false_wakes.append(path.name)
+    assert not false_wakes
+
+
 # ---- (c) Hinglish answered as invented English (bug 1.4) ----------------------------------
 
 HINGLISH_TAKES = ["clip-009", "clip-014", "clip-025", "clip-032", "clip-034", "clip-047",
@@ -234,7 +284,6 @@ class _Listener:
         yield "Sure."
 
 
-@exploration
 @pytest.mark.parametrize("clip", HINGLISH_TAKES)
 def test_hinglish_is_not_answered_as_invented_english(stt, clip):
     """Requirement 1.4 / 2.6: a Hinglish take is either understood (what reaches the orchestrator

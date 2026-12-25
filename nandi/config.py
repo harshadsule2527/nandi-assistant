@@ -29,6 +29,7 @@ default = "ollama"
 fallback = "mock"
 
 [models.ollama]
+hinglish_chat = true
 host = "http://localhost:11434"
 model = "qwen2.5:7b-instruct"
 temperature = 0.7
@@ -137,6 +138,10 @@ hotwords = "Nandi, Hey Nandi, Hi Nandi, Okay Nandi, Hello Nandi"
 hotwords_apps = true
 hotwords_score = 1.5
 blank_penalty = 1.0
+language_guard = true
+wake_retry = true
+hinglish = true
+hinglish_model = "models/whisper/hinglish-swift"
 compute_type = "int8"
 language = "en"
 tail_secs = 0.6

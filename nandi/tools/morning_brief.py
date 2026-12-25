@@ -130,7 +130,7 @@ class MorningBriefTool(Tool):
             events = events_between(self.ics_path, today, today)
         except OSError:
             log.warning("morning brief: calendar file unreadable", extra={"path": self.ics_path})
-            return None
+            return "I couldn't read your calendar today."
         if not events:
             return "Nothing on your calendar today."
         items = []
@@ -138,7 +138,10 @@ class MorningBriefTool(Tool):
             start = e["start"]
             all_day = e.get("all_day", False)
             title = e.get("summary") or "something"
-            items.append(title if all_day else f"{title} at {say_time(start)}")
+            if not all_day and start.date() < today:
+                items.append(f"{title} continuing from yesterday")
+            else:
+                items.append(title if all_day else f"{title} at {say_time(start)}")
         more = f", and {len(events) - 5} more" if len(events) > 5 else ""
         n = len(events)
         return f"You have {n} thing{'s' if n != 1 else ''} on your calendar: {_join(items)}{more}."

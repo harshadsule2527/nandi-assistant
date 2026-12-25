@@ -23,8 +23,10 @@ import asyncio
 import threading
 
 from . import app as nandi_app
+from . import hinglish
 from .config import load_config
 from .logging_setup import get_logger
+from .orchestrator.orchestrator import VoiceTurn
 from .voice.transcript_filter import is_filler
 
 log = get_logger("nandi.voice_pipecat")
@@ -276,11 +278,13 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
             self._asked = False  # Nandi's last reply asked something: filler may answer it
             # Pause-split recovery: if a continuation arrives before the previous reply ever
             # started playing on the speakers, roll back the unspoken turn and answer once.
-            self._unspoken: tuple[str, int | None, float, bool] | None = None
+            self._unspoken: tuple[str, int | None, float, bool, VoiceTurn] | None = None
+            self._speech_started = False
 
         async def process_frame(self, frame: "Frame", direction: "FrameDirection"):
             await super().process_frame(frame, direction)
             if isinstance(frame, (BotStartedSpeakingFrame, BotSpeakingFrame)):
+                self._speech_started = True
                 self._unspoken = None
             if isinstance(frame, LLMContextFrame):
                 await self._answer(frame)
@@ -333,6 +337,12 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
 
             await self.push_frame(LLMFullResponseStartFrame())
             said_alone = normalize_phrase(text)
+            if hinglish.is_hinglish(text):
+                phrase = hinglish.normalized(text)
+                if phrase in ("kahaan ho tum", "kahan ho tum", "kidhar ho tum"):
+                    phrase = "kahan ho"
+                if phrase in calls or phrase in sleeps:
+                    said_alone = phrase
             quick = ("Yes?" if not text                      # just "Hey Nandi"
                      else sleep_reply if said_alone in sleeps
                      else CALL_REPLY if said_alone in calls
@@ -353,15 +363,20 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
             # continuation fragment arrived right after, combine them into one request and
             # drop the unspoken first turn from memory so history keeps only what was spoken.
             unspoken, self._unspoken = self._unspoken, None
+            turn = VoiceTurn()
+            self._speech_started = False
             if (unspoken is not None
                     and text == raw.strip()
                     and time.monotonic() - unspoken[2] <= _UNSPOKEN_MERGE_SECS
                     and (unspoken[3] or _prev_role_before_last_user(context) == "assistant")):
-                prev_text, prev_mark, _ts, _interrupted = unspoken
-                self._rollback_memory(prev_mark)
-                text = f"{prev_text} {text}".strip()
-                log.info("merged pause-split voice turn",
-                         extra={"session": self._session, "merged": text})
+                prev_text, prev_mark, _ts, _interrupted, previous = unspoken
+                if previous.touched_tool:
+                    turn.continuation = previous.untimed
+                else:
+                    self._rollback_memory(prev_mark)
+                    text = f"{prev_text} {text}".strip()
+                    log.info("merged pause-split voice turn",
+                             extra={"session": self._session, "merged": text})
 
             mem_mark = self._memory_mark()
             said: list[str] = []
@@ -373,19 +388,21 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
             stop = threading.Event()
             try:
                 await relay_stream(
-                    lambda: self._orch.handle_stream(text, self._session, extra_system=VOICE_STYLE,
-                                                     cancelled=stop.is_set),
+                    lambda: turn.stream(lambda: self._orch.handle_stream(
+                        text, self._session, extra_system=VOICE_STYLE, cancelled=stop.is_set)),
                     speak, stop=stop)
             except asyncio.CancelledError:
                 # Barge-in: Pipecat cancels this task when you start talking over Nandi.
                 # relay_stream has set ``stop``: the model stops, and an action it chose
                 # but hasn't run yet is skipped.
-                self._unspoken = (text, mem_mark, time.monotonic(), True)
+                if not self._speech_started:
+                    self._unspoken = (text, mem_mark, time.monotonic(), True, turn)
                 log.info("voice turn interrupted", extra={"session": self._session})
                 print(f"nandi> {''.join(said).strip()} [interrupted]\n", flush=True)
                 raise
             reply = "".join(said).strip()
-            self._unspoken = (text, mem_mark, time.monotonic(), False)
+            if not self._speech_started:
+                self._unspoken = (text, mem_mark, time.monotonic(), False, turn)
             self._asked = "?" in reply
             print(f"nandi> {reply}\n", flush=True)
             await self.push_frame(LLMFullResponseEndFrame())
@@ -699,6 +716,7 @@ async def _run(config, announcer: VoiceAnnouncer | None = None, keep_turns: bool
                             only_owner=lambda: wake.only_owner)
                  if verifier is not None else None)
         stt = build_stt(config, owner=owner, app_names=_app_names(orchestrator),
+                        addressed=wake.addressed if wake is not None else None,
                         keeper=_turn_keeper(config, wake, verifier, keep_turns))
 
         # Text-to-speech: [voice.tts] engine (Pocket TTS by default; see voice/tts_pipecat.py).

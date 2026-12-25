@@ -408,10 +408,43 @@ def run_stt(config, result: BenchResult) -> None:
         result.skipped["stt"] = f"missing package: {exc.name}"
         return
     refs, hyps, heard, audio_secs, spent = [], [], [], 0.0, 0.0
+    from ..voice.asr import LanguageGuard
+    from ..voice.mixed_speech import MixedSpeech, model_path
+    from ..voice.transcript_filter import phantom_reason
+    wake_paths = {p for p, _ in wake_clips}
+    guard = mixed = None
+    retry = config.get("voice", "stt", "wake_retry", default=True)
+    if (cfg.engine == "sherpa-offline" and cfg.language == "en" and hasattr(recognizer, "transcribe_scored")
+            and config.get("voice", "stt", "language_guard", default=True)):
+        guard = LanguageGuard(config.resolve_path("models/whisper/tiny"), wake.wake_phrases(config))
+        if config.get("voice", "stt", "hinglish", default=True):
+            mixed = MixedSpeech(model_path(config), cfg.threads)
+    recovered = clarified = mixed_turns = 0
     for path, ref in clips:
         audio = _load_audio(path)
         start = time.perf_counter()
-        text = recognizer.transcribe(audio)
+        if guard and retry and path in wake_paths:
+            text, confidence = recognizer.transcribe_scored(audio)
+            try:
+                alternate = guard.recover_wake(recognizer, audio, text, confidence)
+            except ImportError:
+                result.skipped["wake_retry"] = "scipy not installed"
+                alternate = ""
+            if alternate:
+                recovered += 1
+                text = alternate
+        elif guard and path not in wake_paths:
+            # Simulate an addressed segment. A request for repetition has no transcript.
+            pcm = (audio * 32768).round().clip(-32768, 32767).astype("int16").tobytes()
+            text, confidence = recognizer.transcribe_scored(pcm)
+            if phantom_reason(text):
+                text = ""
+            elif guard.uncertain(text, confidence, pcm):
+                text = mixed.transcribe(pcm) if mixed else ""
+                mixed_turns += int(bool(text))
+                clarified += int(not text)
+        else:
+            text = recognizer.transcribe(audio)
         spent += time.perf_counter() - start
         audio_secs += len(audio) / 16000
         refs.append(normalize_text(ref))
@@ -421,7 +454,10 @@ def run_stt(config, result: BenchResult) -> None:
     result.metrics["stt.wer"] = round(float(jiwer.wer(refs, hyps)), 4)
     result.metrics["stt.ms_per_s"] = round(1000 * spent / max(audio_secs, 1e-6), 1)
     result.samples["stt.wer"] = result.samples["stt.ms_per_s"] = len(clips)
+    if guard:
+        result.info.update(stt_clarified=clarified, stt_mixed=mixed_turns)
     if wake_clips:
+        result.info["wake_recovered"] = recovered
         phrases = wake.wake_phrases(config)
         # As heard, not normalised: the live wake check sees the recogniser's own text.
         woke = sum(wake.wakes(h, phrases) for h in heard[len(clips) - len(wake_clips):])
@@ -522,6 +558,10 @@ def format_result(result: BenchResult) -> str:
             lines.append(f"  {m.label:<44} {_fmt(result.metrics[name]):>8}"
                          + (f"   ({n} items)" if n else ""))
     kinds = result.details.get("stt_kinds") or {}
+    if "stt_clarified" in result.info:
+        lines.append(f"  wake retries recovered {result.info.get('wake_recovered', 0)}, "
+                     f"Hinglish transcripts {result.info['stt_mixed']}, "
+                     f"requests to repeat {result.info['stt_clarified']}")
     if len(kinds) > 1:
         lines.append("  speech-to-text word errors by kind:")
         lines += [f"    {kind:<42} {_fmt(k['wer']):>8}   ({k['clips']} clips)"

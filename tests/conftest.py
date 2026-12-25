@@ -29,6 +29,7 @@ _SHARED = ("models", "evals")
 
 _home: Path | None = None
 _saved_env: str | None = None
+_saved_overlay: str | None = None
 
 
 def _link_dir(link: Path, target: Path) -> None:
@@ -43,10 +44,14 @@ def _link_dir(link: Path, target: Path) -> None:
 
 def pytest_configure(config) -> None:
     """Runs before any test module is imported, so every ``load_config()`` sees the test home."""
-    global _home, _saved_env
+    global _home, _saved_env, _saved_overlay
     _saved_env = os.environ.get("NANDI_HOME")
     _home = Path(tempfile.mkdtemp(prefix="nandi-test-home-"))
-    shutil.copytree(REPO / "config", _home / "config")
+    defaults = os.environ.get("NANDI_TEST_PROFILE") == "defaults"
+    if defaults:
+        _saved_overlay = os.environ.pop("NANDI_CONFIG_EXTRA", None)
+    shutil.copytree(REPO / "config", _home / "config",
+                    ignore=shutil.ignore_patterns("*.local.toml") if defaults else None)
     for name in _SHARED:
         if (REPO / name).is_dir():
             _link_dir(_home / name, REPO / name)
@@ -87,6 +92,8 @@ def _close_files_in(home: Path) -> None:
 
 
 def pytest_unconfigure(config) -> None:
+    if _saved_overlay is not None:
+        os.environ["NANDI_CONFIG_EXTRA"] = _saved_overlay
     if _saved_env is None:
         os.environ.pop("NANDI_HOME", None)
     else:

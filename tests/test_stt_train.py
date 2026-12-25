@@ -23,7 +23,7 @@ def _config(tmp_path, **stt) -> Config:
     data["bench"] = {**data.get("bench", {}), "dir": str(tmp_path / "bench")}
     data["stt"] = {**data.get("stt", {}), "train_dir": str(tmp_path / "train"),
                    "runs_dir": str(tmp_path / "runs"), "models_dir": str(tmp_path / "models"), **stt}
-    data["improve"] = {**data.get("improve", {}), "db_path": str(tmp_path / "improve.db"),
+    data["improve"] = {**data.get("improve", {}), "enabled": True, "db_path": str(tmp_path / "improve.db"),
                        "trial_dir": str(tmp_path / "trials")}
     return Config(data, root=tmp_path)
 
