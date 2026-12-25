@@ -25,6 +25,11 @@ _EXPLICIT_RE = re.compile(
     re.IGNORECASE,
 )
 _BARE_RE = re.compile(r"^\s*run\s+(?P<cmd>.+?)\s*$", re.IGNORECASE)
+_RUNNING_RE = re.compile(
+    r"(?:(?:show me )?(?:which|what) (?:apps|programs|applications|processes) are "
+    r"(?:currently )?running(?: right now)?|(?:list|show) (?:the )?running (?:apps|programs|applications|processes))",
+    re.IGNORECASE,
+)
 
 # Rejected ANYWHERE in the command, not just as separate words: an allow-listed
 # "cmd /c dir" or "powershell -c ..." would otherwise interpret "dir &del x".
@@ -44,6 +49,8 @@ class CommandRunnerTool(Tool):
         self.cwd = Path(cwd).expanduser() if cwd else Path.home()
 
     def match(self, text: str) -> dict | None:
+        if _RUNNING_RE.fullmatch(text.strip().rstrip("?.!")) and self.permissions.is_command_allowed("tasklist"):
+            return {"command": "tasklist"}
         m = _EXPLICIT_RE.match(text)
         if m:
             cmd = (m.group("cmd") or m.group("cmd2") or "").strip().strip("`")

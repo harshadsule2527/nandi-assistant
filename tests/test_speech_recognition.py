@@ -375,6 +375,41 @@ def test_whisper_auto_language_and_local_model(tmp_path):
     assert Path(cfg.model) == tmp_path / "models/multi"
 
 
+def test_missed_number_is_rechecked_only_while_listening(tmp_path):
+    from unittest.mock import Mock
+    from pipecat.frames.frames import TranscriptionFrame
+    from nandi.voice.asr import LanguageGuard
+    from nandi.voice.stt_pipecat import SherpaSegmentedSTT
+    from nandi.voice.mixed_speech import MixedSpeech
+
+    rec = _OfflineRec("Tusk minute baad Arav ko call karna yaad dilana")
+    rec.transcribe_scored = lambda _: (rec.text, -0.01)
+    mixed = MixedSpeech(tmp_path, verifier=tmp_path)
+    mixed._swift = True
+    mixed._decode_swift = Mock(return_value="Das minute baad Arav ko call karna yaad dilana")
+    mixed._hindi = Mock()
+    mixed._hindi.transcribe.return_value = "दस मिनट बाद अरव को कॉल करना याद दिलाना"
+    stt = SherpaSegmentedSTT(recognizer=rec, guard=LanguageGuard(tmp_path, ["hey nandi"]),
+                             mixed=mixed, names={"Arav": "Aarav"}, addressed=lambda _: False)
+    stt._user_id = ""
+
+    def heard():
+        frames = _collect(lambda: stt.run_stt(b"\x10\x01" * 32000))
+        return [f.text for f in frames if isinstance(f, TranscriptionFrame)]
+
+    heard()
+    mixed._decode_swift.assert_not_called()
+    mixed._hindi.transcribe.assert_not_called()
+    stt._addressed = lambda _: True
+    assert heard() == ["Das minute baad Aarav ko call karna yaad dilana"]
+    mixed._hindi.transcribe.return_value = "बीस मिनट बाद अरव को कॉल करना याद दिलाना"
+    assert heard() == [rec.text]  # the orchestrator will ask for the missing number
+    mixed._hindi.transcribe.return_value = "दस मिनट बाद नेहा को कॉल करना याद दिलाना"
+    assert heard() == [rec.text]
+    rec.text = "Remind me to call Arav in ten minutes"
+    assert heard() == [rec.text] and mixed._hindi.transcribe.call_count == 3
+
+
 class _Session:
     def __init__(self, words):
         self.words, self.fed, self.text, self.finished = list(words), 0, "", False

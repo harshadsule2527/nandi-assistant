@@ -43,6 +43,8 @@ def orch(tmp_path):
     ("gaana band karo", "system_control", {"kind": "media", "action": "pause"}),
     ("music chala do", "system_control", {"kind": "media", "action": "play"}),
     ("Screen pe kya hai?", "screen_read", {}),
+    ("Abhi kaun se apps chal rahe hain?", "command_runner", {"command": "tasklist"}),
+    ("कौन से ऐप्स चल रहे हैं?", "command_runner", {"command": "tasklist"}),
 ])
 def test_hinglish_commands_use_existing_permissions_and_tools(orch, said, name, args):
     choice = orch.preview(said)
@@ -189,6 +191,7 @@ def test_hinglish_model_failure_retries_only_before_output(orch):
     "shaam ko walk karna yaad dilana", "roz doodh lana yaad dilana",
     "pani peene ki yaad dilate rehna", "kal subah 8:72 baje dawai lena yaad dilana",
     "kal subah saat baje mujhe yaad dilana", "kal subah 7 baje ki yaad dila do",
+    "kal subah seven Riya ko call karna yaad dilana", "kal shaam 6 bje taxi book karna yaad dilana",
 ])
 def test_incomplete_reminder_never_creates_a_row(orch, text):
     store = next(t.store for t in orch.registry.tools if t.name == "reminders")
@@ -216,3 +219,236 @@ def test_no_drop_of_unclear_negation_before_second_segment(tmp_path):
     good = SimpleNamespace(text="Notepad khol do", avg_logprob=-0.1, compression_ratio=1, no_speech_prob=0.1)
     model._model.transcribe.return_value = ([bad, good], None)
     assert not model.transcribe(b"\x10\x01" * 32000)
+
+
+@pytest.mark.parametrize("words,expected", [
+    ("पच्चीस मिनट के बाद", "in 25 minutes"),
+    ("dedh ghante mein", "in 90 minutes"),
+    ("ढाई घंटे बाद", "in 150 minutes"),
+    ("forty five minutes baad", "in 45 minutes"),
+    ("twenty-five minutes baad", "in 25 minutes"),
+    ("saadhe teen ghante baad", "in 210 minutes"),
+    ("ek ghanta bees minute baad", "in 80 minutes"),
+    ("कल शाम पाँच बजकर बयालीस मिनट", "tomorrow at 5:42pm"),
+    ("kal subah saat bajkar bees minute", "tomorrow at 7:20am"),
+    ("kal shaam 6 45 baje", "tomorrow at 6:45pm"),
+    ("कल शाम सवा पाँच बजे", "tomorrow at 5:15pm"),
+    ("raat 7 pm baje", "at 7pm"),
+    ("kal subah 7:05", "tomorrow at 7:05am"),
+    ("kal 5:30pm", "tomorrow at 5:30pm"),
+    ("kal 18:35 baje", "tomorrow at 6:35pm"),
+    ("kal 00:15", "tomorrow at 12:15am"),
+    ("roz subah saade saat baje", "every day at 7:30am"),
+    ("har pandrah minute", "every 15 minutes"),
+    ("kal subah 7 pm baje", None),
+    ("kal 7:61pm", None),
+    ("raat saat bajkar 65 minute", None),
+    ("zero minutes baad", None),
+    ("kitne baje", None),
+    ("shaam ko koi meeting hai", None),
+])
+def test_spoken_schedule(words, expected):
+    assert hinglish.time_only(words) == expected
+
+
+@pytest.mark.parametrize("words,level", [
+    ("volume forty five percent pe set karo", 45),
+    ("volume ko pachaas pe karo", 50),
+    ("वॉल्यूम पैंतालीस प्रतिशत पर सेट करो", 45),
+    ("brightness 35% kar do", 35),
+])
+def test_spoken_control_levels(orch, words, level):
+    choice = orch.preview(words)
+    assert choice.tool == "system_control"
+    assert choice.args["level"] == level
+
+
+@pytest.mark.parametrize("said,task,when", [
+    ("dus minute baad report 2026 bhejna yaad dilana", "report 2026 bhejna", "in 10 minutes"),
+    ("Friday ko call karna pandrah minute baad yaad dilana", "Friday ko call karna", "in 15 minutes"),
+    ("kal subah 8:55 baje mujhe yaad dilana ki Neha ko 1,500 dene hain",
+     "Neha ko 1,500 dene hain", "tomorrow at 8:55am"),
+    ("saade chhe baje Ravi ko 5 files bhejna yaad dilana", "Ravi ko 5 files bhejna", "at 6:30"),
+    ("कल शाम सवा छह बजे आरोही को फोन करना याद दिलाना", "आरोही को फोन करना", "tomorrow at 6:15pm"),
+    ("Asha Singh ko phone karna kal shaam 6 baje yaad dila do", "Asha Singh ko phone karna", "tomorrow at 6pm"),
+    ("May ko report 2026 bhejna yaad dilana", "May ko report 2026 bhejna", ""),
+])
+def test_voice_saves_the_confirmed_task_and_only_its_schedule(orch, said, task, when):
+    from nandi.tools.reminders import parse_schedule
+    pytest.importorskip("dateparser")
+    store = next(t.store for t in orch.registry.tools if t.name == "reminders")
+    prompt = voice(orch, said)
+    assert "Should I" in prompt and not store.open_reminders()
+    if "आरोही" in task:
+        assert "aarohee" in prompt and "18:15" in prompt
+    else:
+        assert task in prompt
+    voice(orch, "yes")
+    row, = store.open_reminders()
+    assert row["text"] == task
+    if when:
+        assert abs(row["due_ts"] - parse_schedule(when).due.timestamp()) < 5
+    else:
+        assert row["due_ts"] is None
+
+
+def test_clock_cannot_roll_forward_during_a_confirmation(orch, monkeypatch):
+    tool = next(t for t in orch.registry.tools if t.name == "reminders")
+    args = dict(orch.preview("kal subah saat baje Ravi ko call karna yaad dilana").args)
+    assert tool.validate(args) is None
+    monkeypatch.setattr("nandi.tools.reminders.time.time", lambda: args["confirmed_clock"] + 1)
+    assert not tool.run(args).ok
+    assert not tool.store.open_reminders()
+
+
+def test_name_spelling_is_exact_and_only_for_the_recipient():
+    from nandi.voice.mixed_speech import apply_names
+    names = {"आरव": "Aarav", "arav": "Aarav", "Aru": "Aruna"}
+    assert apply_names("कल आरव को कॉल करना याद दिलाना", names) == "कल Aarav को कॉल करना याद दिलाना"
+    request = "kal subah Arav ko call karna yaad dilana"
+    assert apply_names(request, names) == request.replace("Arav", "Aarav")
+    for text in ("kal subah Aravi ko call karna yaad dilana", "Arav khol do",
+                 "kal Arav ko paani dena yaad dilana", "Arav ko call mat karna"):
+        assert apply_names(text, names) == text
+    assert apply_names(request, {"Arav": "Aarav", "arav": "Arvind"}) == request
+
+
+def test_number_repair_needs_agreement_and_never_overrides_a_negative():
+    from nandi.voice.mixed_speech import choose_transcript, needs_number_check
+    unclear = "Tusk minute baad bill barna yaad dila dena"
+    swift = "Das minute baad bill bharna yaar dila dena"
+    hindi = "दस मिनट बाद बिल भरना याद दिला देना"
+    assert needs_number_check(unclear)
+    assert not needs_number_check("remind me to call Sam in five minutes")
+    assert choose_transcript(unclear, swift, hindi) == hindi
+    assert choose_transcript(unclear, swift, "") == ""
+    assert choose_transcript(unclear, "Spotify chalu karo", hindi) == ""
+    assert choose_transcript(unclear, swift, hindi.replace("दस", "बीस")) == ""
+    assert choose_transcript("yaad mat dilana", swift, hindi) == ""
+    assert choose_transcript("", swift, "नहीं करना") == ""
+    assert choose_transcript("", "", "हाँ कर दो") == ""
+
+
+def test_recipient_and_amount_disagreement_prevent_actions():
+    from nandi.voice.mixed_speech import choose_transcript
+    roman = "kal subah Ravi ko 500 ka message bhejna yaad dilana"
+    hindi = "कल सुबह रवि को ५०० का मैसेज भेजना याद दिलाना"
+    assert choose_transcript("", roman, hindi) == roman
+    assert choose_transcript("", roman, hindi.replace("रवि", "रानी")) == ""
+    assert choose_transcript("", roman, hindi.replace("५००", "५०")) == ""
+    assert choose_transcript("", roman, hindi.replace("रवि को ", "")) == ""
+    assert choose_transcript("", roman, hindi.replace("रवि ", "")) == ""
+    assert choose_transcript("", roman, hindi.replace("सुबह", "शाम")) == ""
+    assert choose_transcript(roman, roman.replace("Ravi", "Rani"), "") == ""
+    assert choose_transcript(roman, roman.replace("subah", "shaam"), "") == ""
+    assert choose_transcript("", roman.replace("500", "pachaas"), hindi.replace("५००", "पंद्रह")) == ""
+
+
+@pytest.mark.parametrize("text", [
+    "Leo", "Leo ko call karna yaad dilana", "Leo suno Spotify chalu karo",
+    "suno mat", "Leo suno Nandi", "kal uth jao", "please call Leo",
+])
+def test_attention_never_swallows_a_task_or_activates_on_a_name(text):
+    assert hinglish.attention_phrase(text) is None
+
+
+def test_water_task_and_addressee_are_distinct():
+    request = hinglish.reminder("पानी पिलाने के लिए याद दिला देना भाई")
+    assert request == hinglish.Reminder("पानी पिलाने")
+    assert hinglish.reminder("har do ghante paani peene ki yaad dilate rehna bhai") == (
+        hinglish.Reminder("paani peene", "every 2 hours"))
+    assert hinglish.reminder("Bhai ko call karna yaad dila dena yaar").task == "Bhai ko call karna"
+    assert hinglish.reminder("paani peene ki yaad dilate rehna bhai").question
+    assert not hinglish.command("paani pilane ke liye yaad mat dilana bhai")
+
+
+def test_water_conflict_only_clarifies_an_agreed_topic(tmp_path):
+    from nandi.voice.hindi_recovery import Clarification
+    mixed = MixedSpeech(tmp_path, verifier=tmp_path, ctc=tmp_path)
+    mixed._swift = True
+    mixed._decode_swift = Mock(return_value="Paani pilaane ki nahin yaad dila dena bhai.")
+    mixed._hindi = Mock()
+    mixed._hindi.transcribe.return_value = "पानी फिलाने के लिए याद दिला देना भाई"
+    mixed._ctc = Mock()
+    mixed._ctc.transcribe.side_effect = ["पानी पिलाने के लिए याद दिला देना भाई",
+                                         "पानी पीने की याद दिलाना", ValueError("bad model")]
+    for expected in ("Paani pilane ka", "Paani ka", "Paani ka", "Paani ka"):
+        result = mixed.transcribe(b"\x10\x01" * 32000)
+        assert isinstance(result, Clarification) and result.message.startswith(expected)
+    assert mixed.ctc is None and mixed.available
+
+
+def test_uncertain_family_call_is_only_a_proposal(orch):
+    from nandi.voice.hindi_recovery import family_call
+
+    proposal = family_call("कॉल करना है या", "मम्मी को कॉल करना है या",
+                           "मेरे कोो कैल करना है याद दिला देना")
+    assert proposal == "Mummy ko call karna hai yaad dila dena"
+    store = next(t.store for t in orch.registry.tools if t.name == "reminders")
+    for answer in ("nahi", "haan"):
+        prompt = voice(orch, proposal)
+        assert "Should I" in prompt and "Mummy ko call karna hai" in prompt
+        assert not store.open_reminders()
+        voice(orch, answer)
+        if answer == "nahi":
+            assert not store.open_reminders()
+    row, = store.open_reminders()
+    assert row["text"] == "Mummy ko call karna hai" and row["due_ts"] is None
+
+
+@pytest.mark.parametrize("independent", [
+    "रवि को कॉल करना है याद दिला देना", "पापा को कॉल करना है याद दिलाना",
+    "मेरे को कॉल करना है याद दिला देना", "मम्मी को कॉल करना है",
+    "मम्मी को कॉल नहीं करना है याद दिलाना", "कल मम्मी को कॉल करना है याद दिलाना",
+    "मम्मी को कॉल करना है याद दिलाना 5 बजे", "मम्मी को मैसेज करना है याद दिलाना", "",
+])
+def test_family_recovery_refuses_conflicting_or_incomplete_speech(independent):
+    from nandi.voice.hindi_recovery import family_call
+    assert not family_call("कॉल करना है या", "मम्मी को कॉल करना है या", independent)
+
+
+def test_focused_retry_needs_independent_support(tmp_path):
+    from nandi.voice.hindi_recovery import family_call
+    complete = "पापा को फोन करना है याद दिलाना"
+    assert family_call("फोन करना है या", "पापा को फोन करना है या", complete).startswith("पापा ko phone")
+    assert not family_call("रवि को फोन करना है या", "पापा को फोन करना है या", complete)
+    assert not family_call("फोन करना है", "पापा को फोन करना है या", complete)
+    mixed = MixedSpeech(tmp_path, verifier=tmp_path)
+    mixed._swift = True
+    mixed._decode_swift = Mock(side_effect=["", "Nandi suno", "", "Leo suno"])
+    mixed._hindi = Mock()
+    mixed._hindi.transcribe.side_effect = ["", "लियो सुनो", "", "लियो सुनो"]
+    audio = b"\x10\x01" * 32000
+    assert not mixed.transcribe(audio)
+    assert mixed.transcribe(audio) == "Leo suno"
+    assert not mixed.transcribe(audio, "yaad mat dilana")
+    assert not mixed.transcribe(bytes(len(audio)))
+    assert mixed._hindi.transcribe.call_count == 4
+
+
+def test_ctc_collapses_runs_but_keeps_repeats_separated_by_blank():
+    np = pytest.importorskip("numpy")
+    from nandi.voice.hindi_recovery import HindiCTC
+    check = HindiCTC.__new__(HindiCTC)
+    check.pieces = ["▁म", "ी"]
+    check.session = Mock()
+    check.session.run.return_value = [np.eye(3)[[2, 0, 0, 1, 1, 2, 1, 2]]]
+    assert check.transcribe(b"\0\0" * 16000) == "मीी"
+    check.session.run.return_value = [np.eye(4)]
+    with pytest.raises(ValueError):
+        check.transcribe(b"\0\0" * 16000)
+
+
+def test_running_apps_request_preserves_command_scope_and_confirmation(orch):
+    tool = next(t for t in orch.registry.tools if t.name == "command_runner")
+    tool.run = Mock(side_effect=AssertionError("executed command"))
+    assert orch.preview("which applications are currently running?").route == "fast"
+    assert "tasklist" in voice(orch, "Abhi kaun se apps chal rahe hain?")
+    assert orch.awaiting_answer("voice")
+    assert "cancelled" in voice(orch, "nahi")
+    assert tool.match("list running apps and close Chrome") is None
+    assert tool.match("don't list running programs") is None
+    from nandi.tools.permissions import Permissions
+    tool.permissions = Permissions({"commands": {"allow": []}}, orch.config.root)
+    assert tool.match("list running apps") is None
+    tool.run.assert_not_called()

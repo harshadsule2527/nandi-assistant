@@ -41,10 +41,17 @@ def pipecat_readiness(config) -> tuple[list[str], list[str]]:
         details.append("English confidence check + local language detector"
                        if detector.is_file() and find_spec("faster_whisper") else "English confidence check only")
         if config.get("voice", "stt", "hinglish", default=True):
-            from .mixed_speech import installed, model_path
+            from .mixed_speech import installed, model_path, verifier_path
             path = model_path(config)
             details.append("Local Hinglish fallback ready" if installed(path) and find_spec("faster_whisper")
                            else f"Optional Hinglish fallback unavailable. Check faster-whisper and {path}")
+            if verifier_path(config):
+                details.append("Local Hindi reminder verification ready")
+                from .hindi_recovery import ctc_path
+                if ctc_path(config) and find_spec("onnxruntime"):
+                    details.append("Local Hindi CTC cross-check ready")
+            elif config.get("voice", "stt", "hinglish_verifier", default=""):
+                details.append("Optional Hindi reminder verifier unavailable")
         if config.get("voice", "stt", "wake_retry", default=True):
             if find_spec("scipy") is None:
                 issues.append("wake retry requires scipy")

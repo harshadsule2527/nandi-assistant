@@ -58,7 +58,8 @@ from .diagnostics import (
     tag_frame,
 )
 from .speaker import OWNER
-from .mixed_speech import MixedSpeech, model_path
+from .hindi_recovery import Clarification, ctc_path
+from .mixed_speech import MixedSpeech, apply_names, model_path, needs_number_check, verifier_path
 from .transcript_filter import phantom_reason, weak_segment
 
 log = get_logger("nandi.voice.stt")
@@ -223,7 +224,7 @@ class SherpaSegmentedSTT(SegmentedSTTService):
     def __init__(self, *, recognizer: SherpaOfflineRecognizer, owner: OwnerCheck | None = None,
                  keeper: TurnKeeper | None = None, guard: LanguageGuard | None = None,
                  addressed: Callable[[bool], bool] | None = None, wake_retry: bool = False,
-                 mixed: MixedSpeech | None = None, **kwargs):
+                 mixed: MixedSpeech | None = None, names: dict[str, str] | None = None, **kwargs):
         super().__init__(settings=STTSettings(model=recognizer.cfg.model,
                                               language=recognizer.cfg.language or "en"),
                          **kwargs)
@@ -232,6 +233,7 @@ class SherpaSegmentedSTT(SegmentedSTTService):
         self._addressed = addressed
         self._wake_retry = wake_retry
         self._mixed = mixed
+        self._names = names or {}
         self._owner = owner
         self._keeper = keeper
 
@@ -283,14 +285,22 @@ class SherpaSegmentedSTT(SegmentedSTTService):
 
             if self._guard and (listening() or self._guard.has_wake_phrase(text)):
                 doubtful = await asyncio.to_thread(self._guard.uncertain, text, confidence, audio)
-                if doubtful:
+                repair = self._mixed and needs_number_check(text)
+                if doubtful or repair:
                     # An uncertain wake + command must not start a session while asleep.
                     if not listening():
                         emit_voice_outcome("unsupported_language", audio_stats(audio))
                         return
-                    alternate = await asyncio.to_thread(self._mixed.transcribe, audio) if self._mixed else ""
+                    alternate = await asyncio.to_thread(self._mixed.transcribe, audio, text) if self._mixed else ""
                     if not listening() or (self._owner and self._owner.only_owner() and frame.user_id != OWNER):
                         return
+                    if isinstance(alternate, Clarification):
+                        yield LLMFullResponseStartFrame()
+                        yield LLMTextFrame(alternate.message)
+                        yield LLMFullResponseEndFrame()
+                        return
+                    if repair and not alternate:
+                        alternate = text  # preserve the targeted clarification, never an action
                     if not alternate:
                         emit_voice_outcome("unsupported_language", audio_stats(audio))
                         yield LLMFullResponseStartFrame()
@@ -299,6 +309,9 @@ class SherpaSegmentedSTT(SegmentedSTTService):
                         yield LLMFullResponseEndFrame()
                         return
                     frame.text = text = alternate
+                    tag_frame(frame, transcript_len=len(text))
+                if self._names and self._mixed:
+                    frame.text = text = apply_names(text, self._names)
                     tag_frame(frame, transcript_len=len(text))
             if not text:
                 emit_empty_outcome(audio)
@@ -445,8 +458,10 @@ def build_stt(config, owner: OwnerCheck | None = None,
         from ..stt.wake import wake_phrases
         guard = LanguageGuard(config.resolve_path("models/whisper/tiny"), wake_phrases(config))
     mixed = None
+    names = config.get("voice", "stt", "hinglish_names", default={})
     if guard and config.get("voice", "stt", "hinglish", default=True):
-        mixed = MixedSpeech(model_path(config), cfg.threads)
+        mixed = MixedSpeech(model_path(config), cfg.threads, verifier_path(config), names, ctc_path(config))
     return SherpaSegmentedSTT(recognizer=recognizer, owner=owner, keeper=keeper, guard=guard,
                               addressed=addressed, mixed=mixed,
+                              names=names,
                               wake_retry=config.get("voice", "stt", "wake_retry", default=True))

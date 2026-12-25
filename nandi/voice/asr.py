@@ -210,6 +210,10 @@ class HotwordSource:
         decodes with beam search, which hotwords need."""
         return bool(self._joined) or self._extra is not None
 
+    def scored(self, phrases: Iterable[str], score: float) -> str:
+        """Spell a separate vocabulary for one stream, without changing the defaults."""
+        return "/".join(f"{line} :{score}" for line in spell_hotwords(phrases, self._vocab))
+
     def current(self) -> str:
         if self._extra is None:
             return self._joined
@@ -400,26 +404,31 @@ class SherpaStreamingRecognizer:
 
     streaming = True
 
-    def __init__(self, cfg: ASRConfig, extra_hotwords: Callable[[], Iterable[str]] | None = None):
+    def __init__(self, cfg: ASRConfig, extra_hotwords: Callable[[], Iterable[str]] | None = None,
+                 *, retry_hints: tuple[str, ...] = (), retry_score: float = 1.5):
         import sherpa_onnx
 
         self.cfg = cfg
         files = model_files(cfg.model)
         self.hotwords, options = _hotwords(cfg, files["tokens"], extra_hotwords)
+        self._retry = self.hotwords.scored(retry_hints, retry_score) if retry_hints else ""
+        if self._retry:
+            options["decoding_method"] = "modified_beam_search"
         self._rec = sherpa_onnx.OnlineRecognizer.from_transducer(
             **files, num_threads=cfg.threads, sample_rate=RATE, **options)
         self._lock = threading.Lock()   # one decode at a time (sessions may share threads)
 
-    def session(self) -> "StreamingSession":
-        stream = _create_stream(self._rec, self.hotwords)
+    def session(self, *, retry: bool = False) -> "StreamingSession":
+        stream = (self._rec.create_stream(self._retry) if retry and self._retry
+                  else _create_stream(self._rec, self.hotwords))
         lang = self.cfg.language
         if lang and lang.lower() not in ("en",) and hasattr(stream, "set_option"):
             # Multilingual models take a locale ("hi-IN") or "auto"; English-only ones ignore it.
             stream.set_option("language", lang)
         return StreamingSession(self, stream)
 
-    def transcribe(self, audio) -> str:
-        session = self.session()
+    def transcribe(self, audio, *, retry: bool = False) -> str:
+        session = self.session(retry=retry)
         session.feed(audio)
         return session.finish()
 

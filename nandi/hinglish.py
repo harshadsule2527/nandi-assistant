@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from dataclasses import dataclass
+
+from .hinglish_time import number, time_prefix
 
 # The same token positions are used to slice names, tasks and file queries out of
 # the original input. Devanagari vowel signs are combining characters, not \w.
@@ -24,6 +27,8 @@ _WORDS = {
     "मिनट": "minute", "घंटे": "ghante", "घंटा": "ghanta", "आधे": "aadhe", "आधा": "aadha",
     "रोज": "roz", "रोज़": "roz", "हर": "har", "दिन": "din", "दिलाते": "dilate",
     "रहना": "rehna", "साढ़े": "saadhe", "सवा": "sava", "पौने": "paune",
+    "बजकर": "bajkar", "बजके": "bajke", "कि": "ki", "या": "ya", "यार": "yaar",
+    "रोजाना": "rozana", "प्रतिशत": "percent", "बजें": "baje", "सेट": "set",
     "एक": "ek", "दो": "do", "तीन": "teen", "चार": "chaar", "पांच": "paanch", "पाँच": "paanch",
     "छह": "chhe", "छः": "chhe", "सात": "saat", "आठ": "aath", "नौ": "nau", "दस": "dus",
     "ग्यारह": "gyarah", "बारह": "barah", "पंद्रह": "pandrah", "बीस": "bees", "तीस": "tees",
@@ -39,21 +44,26 @@ _WORDS = {
     "सारे": "saare", "सभी": "sab", "सब": "sab", "रिमाइंडर": "reminder", "रिमाइंडर्स": "reminders",
     "समय": "time", "टाइम": "time", "डेट": "date", "तारीख": "date", "तारीख़": "date",
     "मौसम": "mausam", "बारिश": "baarish", "न्यूज़": "news", "न्यूज": "news", "खबरें": "news",
+    "सुना": "suna", "कॉल": "call", "फोन": "phone", "मैसेज": "message", "मेसेज": "message",
+    "माइक्रोसोफ्ट": "microsoft", "ऑफिस": "office", "एक्सेल": "excel", "वर्ड": "word",
+    "टीम्स": "teams", "आउटलुक": "outlook", "स्पॉटिफाई": "spotify", "ज़ूम": "zoom",
+    "कौन": "kaun", "ऐप्स": "apps", "प्रोग्राम": "programs", "चल": "chal", "रहे": "rahe",
+    "टू": "to", "डू": "do", "कमांड": "command", "प्रॉम्प्ट": "prompt", "ड्राइव": "drive",
     "प्लान": "plan", "मीटिंग": "meeting", "कैलेंडर": "calendar", "फाइल": "file", "फ़ाइल": "file",
     "फोल्डर": "folder", "ढूंढो": "dhundo", "ढूँढो": "dhundo", "खोजो": "khojo", "डाउनलोड्स": "downloads",
     "क्रोम": "chrome", "गूगल": "google", "नोटपैड": "notepad", "कैलकुलेटर": "calculator",
     "माइक्रोसॉफ्ट": "microsoft", "एज": "edge", "यूट्यूब": "youtube", "व्हाट्सएप": "whatsapp",
     "सो": "so", "जाओ": "jao", "उठो": "utho", "चुप": "chup", "रुको": "ruko",
+    "उठ": "uth", "काम": "kaam", "लियो": "leo", "लीओ": "leo", "लिए": "liye",
+    "भाई": "bhai", "मम्मी": "mummy", "पानी": "paani", "पीने": "peene", "पिलाने": "pilane",
 }
-_NUMBERS = dict(zip("ek do teen chaar paanch chhe saat aath nau dus gyarah barah".split(), range(1, 13)))
-_NUMBERS.update(char=4, panch=5, che=6, chhah=6, sat=7, ath=8, das=10, pandrah=15, bees=20, tees=30)
 _DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
 _HINDI = re.compile(r"[\u0900-\u097f]|\b(?:kya|kaise|kaisa|kaisi|kahaa?n|kidhar|mujhe|hai|hain|aaj|kal|abhi|"
                     r"karo|karna|khol\w*|chalao|chalu|dikhao|sunao|batao|baje|subah|shaam|yaad|dila|"
                     r"nahi[n]?|nai|suno|awaaz|awaz|dho?undo|khojo|ba+rish|mausam|thoda|thodi|bata|band kar|kar do|"
                     r"cha+lu+|gaana|badhao|chala do|lagao|aap|mera|meri|mere|tum|kyun|kyon|samjhao|bataiye|"
-                    r"mujhko|bahut|chahiye|accha|nandi suno|ruko|so jao|uth jao|chup ho jao|"
-                    r"baad|ghant[ae]|shaam|sham ko|raat|dopahar|yad|dilana|dilate|dikhana|kar de|"
+                    r"mujhko|bahut|chahiye|accha|nandi suno|ruko|so jao|uth jao|utho|chup ho jao|"
+                    r"baad|ghant[ae]|sham ko|raat|dopahar|yad|dilana|dilate|dikhana|kar de|bajkar|bajke|"
                     r"namaste|namaskar|kaise|theek|thik|hinglish|samjha do|samjhaao|bata do)\b", re.I)
 
 
@@ -62,13 +72,24 @@ def is_hinglish(text: str) -> bool:
 
 
 def _tokens(text: str) -> tuple[list[str], list[str]]:
-    raw = re.sub(r"[,!?।]+", " ", text.strip().rstrip(".")).split()
+    raw = re.sub(r"[!?।]+|(?<!\d),|,(?!\d)", " ", text.strip().rstrip(".")).split()
     words = [unicodedata.normalize("NFC", w.lower().translate(_DIGITS)) for w in raw]
     return raw, [_WORDS.get(w, w) for w in words]
 
 
 def normalized(text: str) -> str:
     return " ".join(_tokens(text)[1])
+
+
+def attention_phrase(text: str) -> str | None:
+    """Match an entire call to the assistant after wake, never a command prefix."""
+    t = normalized(text)
+    if t in ("kahaan ho tum", "kahan ho tum", "kidhar ho tum"):
+        return "kahan ho"
+    match = re.fullmatch(r"(?:(leo|nandi) )?(suno|uth jao|utho)(?: (leo|nandi))?(?: kaam hai)?", t)
+    if match and not (match[1] and match[3]):
+        return match[2]
+    return None
 
 
 def local_reply(text: str) -> str | None:
@@ -97,112 +118,97 @@ def negated_action(text: str) -> bool:
         and not (t.endswith("kar do na") and not re.search(r"\b(?:mat|nahi|nahin|nai|na)\b", t[:-3])))
 
 
-def _number(word: str) -> int | None:
-    return int(word) if word.isdecimal() and len(word) <= 3 else _NUMBERS.get(word)
-
-
-def time_prefix(words: list[str]) -> tuple[str, int]:
-    """A time at the start of a reminder, and how many words it used."""
-    if len(words) >= 3 and words[0] == "har" and words[2] in ("minute", "minutes", "ghante", "hours"):
-        n = _number(words[1])
-        if n:
-            return f"every {n} {'minutes' if words[2].startswith('min') else 'hours'}", 3
-    if len(words) >= 3 and words[2] in ("baad", "mein", "me"):
-        unit = words[1]
-        n = _number(words[0])
-        if unit in ("ghante", "ghanta", "hour", "hours") and words[0] in ("aadhe", "aadha", "adhe"):
-            return "in 30 minutes", 3
-        if n and unit in ("min", "minute", "minutes", "ghante", "ghanta", "hours", "hour"):
-            return f"in {n} {'minutes' if unit.startswith('min') else 'hours'}", 3
-    i, day, period = 0, "", ""
-    if words and words[0] in ("aaj", "kal"):
-        day, i = ("today" if words[0] == "aaj" else "tomorrow"), 1
-    elif words and words[0] in ("roz", "roj", "rozana", "daily"):
-        day, i = "every day", 1
-    elif words[:2] == ["har", "din"]:
-        day, i = "every day", 2
-    if i < len(words) and words[i] in ("subah", "shaam", "sham", "raat", "dopahar"):
-        period = {"subah": "morning", "raat": "night", "dopahar": "afternoon"}.get(words[i], "evening")
-        i += 1
-        i += int(words[i:i+1] in (["ko"], ["ke"]))
-    fraction = {"saadhe": 30, "sadhe": 30, "saade": 30, "sava": 15, "sawa": 15, "paune": 45}
-    minute = fraction.get(words[i], 0) if i < len(words) else 0
-    if minute:
-        i += 1
-    if len(words) > i + 1 and words[i + 1] == "baje":
-        hour, sep, mins = words[i].partition(":")
-        n = _number(hour)
-        if sep:
-            if minute or not re.fullmatch(r"[0-5]\d", mins):
-                return "", 0
-            minute = int(mins)
-        if not n or n > 12 or (day == "every day" and not period):
-            return "", 0
-        if words[i-1:i] == ["paune"]:
-            n = n - 1 or 12
-        am = period == "morning" or (period == "night" and n in (12, 1, 2, 3, 4))
-        suffix = ("am" if am else "pm") if period else ""
-        clock = f"{n}:{minute:02d}" if minute else str(n)
-        return f"{day} at {clock}{suffix}".strip(), i + 2
-    if minute:
-        return "", 0
-    if day and period and day != "every day":
-        return f"{day} {period}", i
-    if day and not period and day != "every day":
-        return day, i + int(words[i:i+1] == ["ko"])
-    return "", 0
-
-
 def time_only(text: str) -> str | None:
     _, words = _tokens(text)
     when, used = time_prefix(words)
     return when if used and used == len(words) else None
 
 
-_REMINDER = re.compile(r"(.+?) (?:yaad|yad|yaar|ya) (?:dila(?: dena| do| de| dijiye)?|dilana|dilate rehna)")
-_UNRESOLVED = re.compile(r"\b(?:baje|mins?|minutes?|ghant[ae]|baad|subah|shaam|sham|raat|dopahar|"
-                         r"roz|roj|rozana|daily|har|kal|aaj)\b")
+_REMINDER = re.compile(r"\b(?:yaad|yad|yaar|ya) (?:dila(?: dena| do| de| dijiye)?|dilana|dilate rehna)\b")
+_UNRESOLVED = re.compile(r"\b(?:baje|bajkar|bajke|mins?|minut[e]?s?|minat|ghant[ae]y?|hours?|baad|"
+                         r"subah|subha|subeh|shaam|sham|raat|dopah[ae]r|roz|roj|rozana|daily|har|"
+                         r"kal|aaj|today|tomorrow|am|pm|saadhe|sadhe|paune|sava|sawa)\b|\d:\d|\d[ap]m\b")
+_NEED_TIME = "Kitne baje? Please repeat the reminder with a clear time."
+_NEED_TASK = "Kis cheez ki yaad dilani hai? Please repeat the reminder with the task."
+
+
+@dataclass(frozen=True)
+class Reminder:
+    task: str = ""
+    when: str = ""
+    question: str = ""
+
+    @property
+    def body(self) -> str:
+        return f"{self.task} {self.when}".strip()
+
+
+def reminder(text: str) -> Reminder | None:
+    """Keep task words out of date parsing, including names like May and numbers like 2026."""
+    if not is_hinglish(text) or negated_action(text):
+        return None
+    raw, words = _tokens(text)
+    while words and words[0] in ("nandi", "please", "zara", "jara", "mujhe", "mujhko"):
+        words.pop(0)
+        raw.pop(0)
+    t = " ".join(words)
+    marker = _REMINDER.search(t)
+    if not marker:
+        return None
+    left = len(t[:marker.start()].split())
+    right = left + len(marker[0].split())
+    if _REMINDER.search(t, marker.end()):
+        return Reminder(question=_NEED_TASK)
+    # A trailing form of address belongs to the request, not the task. Keep
+    # "Bhai ko call karna" and "yaad dilana Bhai ko call karna" intact.
+    if left and words[right:] in (["bhai"], ["yaar"], ["please"]):
+        words = words[:right]
+    if right < len(words):
+        # "kal ... yaad dilana ki Ravi ko call karna hai"
+        if left and words[left-1] == "mujhe":
+            left -= 1
+        when, used = time_prefix(words[:left])
+        if used != left:
+            return Reminder(question=_NEED_TIME)
+        start = right + int(words[right] == "ki")
+        end = len(words)
+    else:
+        end = left - int(words[left-1:left] == ["ki"])
+        if words[max(0, left-2):left] == ["ke", "liye"]:
+            end = left - 2
+        when, start = time_prefix(words[:end])
+        if not start:
+            # A schedule after the task must consume the entire suffix.
+            for i in range(max(1, end - 8), end):
+                suffix, used = time_prefix(words[i:end])
+                if used and i + used == end:
+                    when, end = suffix, i
+                    break
+    if words[start:start+1] == ["mujhe"]:
+        start += 1
+    task = words[start:end]
+    if not task or all(w in ("mujhe", "ki", "ko") for w in task):
+        return Reminder(question=_NEED_TASK)
+    if task[0] == "ko":
+        return Reminder(question="Kisko? Please repeat the reminder with the name.")
+    if marker[0].endswith("dilate rehna") and not when.startswith("every "):
+        return Reminder(question="Kitni baar? Please repeat with a schedule, like har do ghante.")
+    if _UNRESOLVED.search(" ".join(task)) or any(w in ("bje", "bajey", "bajein", "bajege") for w in task):
+        return Reminder(question=_NEED_TIME)
+    return Reminder(" ".join(raw[start:end]), when)
 
 
 def clarification(text: str) -> str | None:
-    """Don't turn a missed number into an unscheduled note, or a time into its task."""
-    if not is_hinglish(text):
+    request = reminder(text)
+    if not request:
         return None
-    t = re.sub(r"^(?:(?:nandi|please|zara|jara|mujhe|mera|mere|meri) )+", "", normalized(text))
-    match = _REMINDER.fullmatch(t)
-    if not match:
-        return None
-    words = match[1].split()
-    when, used = time_prefix(words)
-    task = words[used:]
-    if not task or all(w in ("mujhe", "ki") for w in task):
-        return "Kis cheez ki yaad dilani hai? Please repeat the reminder with the task."
-    if t.endswith("dilate rehna") and not when.startswith("every "):
-        return "Kitni baar? Please repeat with a schedule, like har do ghante."
-    if _UNRESOLVED.search(" ".join(task)):
-        return "Kitne baje? Please repeat the reminder with the time first."
-    if when:
-        from .tools.reminders import parse_when
-        parsed = parse_when("task " + when)
-        if not parsed.due or parsed.text != "task" or (when.startswith("every ") and not parsed.rrule):
+    if request.question:
+        return request.question
+    if request.when:
+        from .tools.reminders import parse_schedule
+        if parse_schedule(request.when) is None:
             return "Time clear nahi hai. Please repeat with a future time."
     return None
-
-
-def _reminder(raw: list[str], words: list[str]) -> str | None:
-    m = _REMINDER.fullmatch(" ".join(words))
-    if not m:
-        return None
-    end = len(m[1].split())
-    when, used = time_prefix(words[:end])
-    if used < end and words[used] == "mujhe":
-        used += 1
-    if words[end-1] == "ki":
-        end -= 1
-    body = " ".join(raw[used:end])
-    if not body or _UNRESOLVED.search(" ".join(words[used:end])):
-        return None
-    return f"remind me to {body} {when}".strip()
 
 
 def command(text: str) -> str | None:
@@ -214,8 +220,8 @@ def command(text: str) -> str | None:
         words.pop(0)
         raw.pop(0)
     t = " ".join(words)
-    if "yaad" in words or "dila" in words or "dilana" in words or "dilate" in words:
-        return None if clarification(text) else _reminder(raw, words)
+    if request := reminder(text):
+        return None if request.question else "remind me to " + request.body
     if re.fullmatch(r"(?:abhi )?(?:kitne baje(?: hai| hain)?|(?:kya )?time (?:kya |kitna )?"
                     r"(?:ho raha |hua )?(?:hai|hain)|time batao)", t):
         return "what time is it"
@@ -223,7 +229,7 @@ def command(text: str) -> str | None:
         return "what is the date"
     if re.fullmatch(r"(?:(?:sab|saare|sare) )?(?:reminders?|list) (?:dikhao|batao|padho|sunao)", t):
         return "list reminders"
-    if re.fullmatch(r"(?:aaj (?:ki )?)?(?:latest )?(?:news|khabar|khabrein) (?:sunao|batao|dikhao)", t):
+    if re.fullmatch(r"(?:aaj (?:k[ie] )?)?(?:latest )?(?:news|khabar|khabrein) (?:sunao|suna|batao|dikhao)", t):
         return "latest news"
     if re.fullmatch(r"(?:aaj )?(?:(?:ka )?(?:weather|mausam) kaisa (?:hai|hoga)|"
                     r"ba{1,2}rish (?:hogi kya|hogi|kab hogi|ho rahi hai|ho gai kya|ho gayi kya))(?: aaj)?", t):
@@ -234,6 +240,8 @@ def command(text: str) -> str | None:
         return "my calendar " + ("tomorrow" if m[1] == "kal" else "today")
     if t in ("screen par kya hai", "screen pe kya hai", "screen padho"):
         return "what's on my screen"
+    if re.fullmatch(r"(?:abhi )?(?:kaun |kon ){1,2}se (?:apps|programs|applications) chal rahe (?:hai|hain)", t):
+        return "list running apps"
     if t in ("gaana band karo", "music band karo", "music rok do", "gaana roko", "music pause karo"):
         return "pause music"
     if t in ("gaana chala do", "music chala do", "music chalao", "music play karo"):
@@ -243,9 +251,11 @@ def command(text: str) -> str | None:
     if m:
         return ("brightness" if m[1] == "brightness" else "volume") + (
             " down" if m[2] in ("kam", "ghatao") else " up")
-    m = re.fullmatch(r"(volume|brightness) (\d{1,3})(?:%| percent)? (?:pe |par )?(?:set )?(?:karo|kar do)", t)
+    m = re.fullmatch(r"(volume|brightness) (?:ko )?(.+?)(?:%| percent)? (?:pe |par )?(?:set )?(?:karo|kar do)", t)
     if m:
-        return f"set {m[1]} to {m[2]}"
+        level = number(m[2].split())
+        if level is not None and level <= 100:
+            return f"set {m[1]} to {level}"
     if len(words) > 1 and words[-1] in ("dhundo", "dhoondo", "khojo"):
         start = int(words[0] == "file")
         end = -2 if words[-2] == "file" else -1

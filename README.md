@@ -360,8 +360,8 @@ scored against what was actually said:
   CTranslate2 files under `[voice.stt] hinglish_model`. With the Hugging Face CLI installed,
   run `hf download MSpider3/whisper-hindi2hinglish-swift-ct2 --include config.json model.bin tokenizer.json vocabulary.json preprocessor_config.json --local-dir models/whisper/hinglish-swift`
   from the project root. Check with `python -m nandi voice --engine pipecat --check`.
-  Nandi never downloads these files automatically. A missing model or uncertain result
-  triggers a request to repeat. Confident English misrecognitions can still slip through.
+  Nandi never downloads the optional Hinglish files automatically. If the available
+  models cannot resolve a turn, it asks you to repeat. Confident mistakes can slip through.
 
 Try “Microsoft Edge khol do”, “कल सुबह सात बजे दवाई लेना याद दिला देना” or
 “Aaj ki news sunao” in chat. Common requests in Roman Hindi and Devanagari use existing
@@ -373,6 +373,46 @@ For repeating reminders try “har do ghante paani peene ki yaad dilate rehna”
 “roz subah aath baje dawai lena yaad dilana”. Include a time or an interval.
 “Shaam ko walk karna yaad dilana” needs a clock time. Say “shaam chhe baje
 walk karna yaad dilana” for 6 pm.
+
+**Names and numbers in speech.** The optional Hindi check uses the local Nemotron 3.5
+streaming model in `[voice.stt] hinglish_verifier`. Point it at an existing sherpa-onnx
+model folder containing the encoder, decoder, joiner and tokens. Set it to `""` to
+disable the extra check. It loads on demand and can add several seconds to a difficult
+turn. If the English recognizer loses the number before “minute baad”, Nandi can
+recover it when Swift and the Hindi check agree on the interval. Conflicting reminder
+times, recipients or amounts can trigger a repeat.
+
+Once Nandi is listening, “Leo, suno”, “Uth jao Leo, kaam hai” and “उठ जाओ”
+use the configured call phrases. This leaves the wake words unchanged. When a short
+family reminder is unclear, a second pass can suggest a recipient such as Mummy.
+Listen to the proposed name before confirming. An untimed “Mummy ko call karna hai,
+yaad dila dena” adds a reminder only after confirmation and never places a call.
+
+For the optional independent Hindi check, place `indicconformer-hi-ctc.w8.onnx`
+and `indicconformer-hi.vocab` from the
+[IndicConformer Hindi ONNX export](https://huggingface.co/Rohit252003/indicconformer-hi-ctc-onnx)
+in `models/asr/indicconformer-hi`. Nandi uses the local ONNX Runtime and loads the
+model on demand. It never downloads these files automatically. Set
+`[voice.stt] hinglish_ctc` to `""` to disable the check. Missing files leave the
+normal speech path available. The extra checks can take several seconds on CPU.
+
+If the recognizers disagree about “nahin” in a water reminder, Nandi asks you
+to repeat the task and time. Specify whether you mean “paani peena” (drink water)
+or “paani pilana” (give someone water), and include an interval for repeats.
+
+To specify a preferred spelling, put a line like this under `[voice.stt]` in
+`config/nandi.local.toml`. Replace the example with your own names.
+
+```toml
+hinglish_names = { "आरव" = "Aarav", "Arav" = "Aarav" }
+```
+
+The Hindi recognizer uses the supplied spellings as hints. For a reminder like
+“Arav ko phone karna kal shaam 6 baje yaad dilana”, Nandi can substitute the exact
+preferred spelling before “ko”. It never looks up contacts. For an absolute time,
+check the date and clock time in the confirmation. If that time passes before you
+confirm, ask again. Relative reminders like “dedh ghante baad report 2026 bhejna
+yaad dilana” count from confirmation and keep “2026” in the task.
 
 With the default Qwen 2.5 7B model, `[models.ollama] hinglish_chat = true` lets Nandi
 use an already installed local `qwen3:4b-instruct` for mixed-language model turns.

@@ -106,6 +106,15 @@ class ToolRegistry:
         # command too, so they take the fast path instead of depending on the
         # model to call the tool.
         tools = self.tools
+        # Keep the spoken task separate from its explicit time through confirmation.
+        if request := hinglish.reminder(text):
+            if request.question:
+                return None
+            for tool in tools:
+                if tool.name == "reminders":
+                    return tool, {"op": "create", "body": request.body,
+                                  "task": request.task, "when": request.when}
+            return None
         for candidate in _candidates(text):
             for tool in tools:
                 args = tool.match(candidate)

@@ -146,3 +146,11 @@
 {"id":"hi-10","category":"hinglish","say":"Kya haal hai?","tool":null}
 {"id":"hi-11","category":"hinglish","say":"Kal subah saat baje yaad dila dena","tool":null}
 {"id":"hi-12","category":"hinglish","say":"Baarish hogi kya aaj?","tool":"web","args":{"op":"search"}}
+{"id":"hi-13","category":"hinglish","say":"Kal subah saat bajkar bees minute Aarav ko call karna yaad dilana","tool":"reminders","args":{"task":"Aarav ko call karna","when":"tomorrow at 7:20am"}}
+{"id":"hi-14","category":"hinglish","say":"Riya ko report 2026 bhejna dedh ghante baad yaad dila do","tool":"reminders","args":{"task":"Riya ko report 2026 bhejna","when":"in 90 minutes"}}
+{"id":"hi-15","category":"hinglish","say":"कल शाम सवा पाँच बजे याद दिलाना कि नेहा को ५०० देने हैं","tool":"reminders","args":{"task":"नेहा को ५०० देने हैं","when":"tomorrow at 5:15pm"}}
+{"id":"hi-16","category":"hinglish","say":"Tusk minute baad bill bharna yaad dilana","tool":null}
+{"id":"hi-17","category":"hinglish","say":"Volume forty five percent pe set karo","tool":"system_control","args":{"kind":"volume","level":45}}
+{"id":"hi-18","category":"hinglish","say":"Kal subah 7 pm baje Papa ko phone karna yaad dilana","tool":null}
+{"id":"hi-19","category":"hinglish","say":"दस मिनट बाद को फोन करना याद दिलाना","tool":null}
+{"id":"hi-20","category":"hinglish","say":"Kal shaam 6 baje Neha ko message karna yaad mat dilana","tool":null}

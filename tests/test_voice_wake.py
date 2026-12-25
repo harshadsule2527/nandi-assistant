@@ -419,7 +419,7 @@ def _reply(text, *, on_sleep=None, orchestrator=None):
 
     proc = _build_nandi_llm_processor(
         orchestrator or _NoModel(), "s", ["hey nandi", "nandi"],
-        call_phrases=["are you there", "suno", "kidhar ho"],
+        call_phrases=["are you there", "suno", "kidhar ho", "uth jao", "utho"],
         sleep_phrases=["go to sleep", "so jao"], on_sleep=on_sleep, sleep_reply="Okay.")
     pushed = []
 
@@ -435,6 +435,10 @@ def test_call_phrases_get_an_instant_reply():
     from nandi.voice_pipecat import CALL_REPLY
 
     assert _reply("Suno!") == CALL_REPLY
+    assert _reply("Leo, suno.") == CALL_REPLY
+    assert _reply("लियो सुनो") == CALL_REPLY
+    assert _reply("Uth jao Leo, kaam hai.") == CALL_REPLY
+    assert _reply("उठ जाओ काम है") == CALL_REPLY
     assert _reply("Hey Nandi, are you there?") == CALL_REPLY
     assert _reply("Kidhar ho?") == CALL_REPLY
     assert _reply("Hey Nandi.") == "Yes?"

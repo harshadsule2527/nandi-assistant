@@ -5,6 +5,9 @@ Use this index with the [project review](PROJECT_REVIEW.md). It covers the track
 ## Runtime and tests
 
 The wake and language follow-up adds [Hindi and Hinglish command matching](../nandi/hinglish.py),
+[spoken numbers and times](../nandi/hinglish_time.py),
+[name comparison and pronunciation](../nandi/voice/hindi_text.py),
+[addressed Hindi speech retries](../nandi/voice/hindi_recovery.py),
 [optional offline speech recognition](../nandi/voice/mixed_speech.py) and
 [mixed-language regression tests](../tests/test_hinglish.py).
 

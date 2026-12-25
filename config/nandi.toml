@@ -261,6 +261,10 @@ language_guard = true                  # ask for a repeat on uncertain English P
 wake_retry = true                      # retry doubtful short wake phrases only while asleep
 hinglish = true                        # local Roman Hindi fallback for uncertain addressed speech
 hinglish_model = "models/whisper/hinglish-swift"  # optional local CTranslate2 folder, never auto-downloaded
+hinglish_ctc = "models/asr/indicconformer-hi" # optional independent Hindi check on unclear short turns
+hinglish_verifier = "models/asr/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11" # optional Hindi check, empty disables
+# Optional spellings in nandi.local.toml, matched only for a reminder recipient before "ko".
+# hinglish_names = { "आरव" = "Aarav", "Arav" = "Aarav" }
 compute_type = "int8"                    # whisper only
 language = "en"                          # whisper: language code or "auto". A multilingual sherpa
                                          # model takes "auto" or a language ("en", "hi")

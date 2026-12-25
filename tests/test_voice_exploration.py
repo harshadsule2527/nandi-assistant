@@ -273,6 +273,60 @@ HINGLISH_TAKES = ["clip-009", "clip-014", "clip-025", "clip-032", "clip-034", "c
                   "clip-052", "clip-065"]   # each came out as non-empty invented English
 
 
+def test_recorded_hinglish_reminders_keep_task_and_time(stt, monkeypatch):
+    """Development recordings, separate from the held-out speech benchmark."""
+    from nandi import hinglish
+    from nandi.improve.bench import _app_names
+    from nandi.voice.mixed_speech import installed
+
+    if not stt._mixed or not stt._mixed.verifier or not installed(stt._mixed.path):
+        pytest.skip("needs both optional local Hinglish models")
+    if not Path(stt._rec.cfg.model).name.startswith("nandi-tuned-"):
+        pytest.skip("these recordings use the owner's local tuned profile")
+    clips = {}
+    for meta in sorted((ROOT / "data/stt/train").glob("*/*.json")):
+        prompt = json.loads(meta.read_text(encoding="utf-8")).get("prompt")
+        if prompt:
+            clips.setdefault(prompt, meta.with_suffix(".wav"))
+    expected = [
+        ("Dus minute baad bill bharna yaad dila dena.", {"बिल भरना", "bill bharna"}, "in 10 minutes"),
+        ("Dus minute baad paudhon ko pani dena yaad dila dena.",
+         {"पौधों को पानी देना", "paudhon ko pani dena", "paudhon ko paani dena"}, "in 10 minutes"),
+        ("Kal subah dawai lena yaad dila dena.", {"दवाई लेना", "dawai lena", "davai lena"}, "tomorrow morning"),
+        ("Dus minute baad doodh lana yaad dila dena.", {"दूध लाना", "doodh lana", "doodh laana"}, "in 10 minutes"),
+    ]
+    if not all(prompt in clips and clips[prompt].is_file() for prompt, _, _ in expected):
+        pytest.skip("these local speech samples are absent")
+    monkeypatch.setattr(stt._rec.hotwords, "_extra", _app_names(load_config(), stt._rec.cfg))
+    for prompt, tasks, when in expected:
+        texts = _texts(_heard(stt, clips[prompt]))
+        assert len(texts) == 1, prompt
+        request = hinglish.reminder(texts[0])
+        assert request and request.task.lower() in tasks and request.when == when, texts
+
+
+def test_addressed_hinglish_attention_and_family_recordings(stt, monkeypatch):
+    """Keep the original prompts for WER. Check actual speech and safe outcomes here."""
+    from pipecat.frames.frames import LLMTextFrame
+    from nandi import hinglish
+    from nandi.improve.bench import _app_names
+
+    folder = ROOT / "data/bench/speech/s20261211-160346"
+    recordings = [folder / f"clip-{i:03d}.wav" for i in (14, 22, 23, 48)]
+    if not all(p.is_file() for p in recordings):
+        pytest.skip("needs the local December Hinglish recordings")
+    if not stt._mixed or not (stt._mixed.ctc and stt._mixed.verifier and stt._mixed._swift):
+        pytest.skip("needs the local Hinglish and Hindi models")
+    monkeypatch.setattr(stt._rec.hotwords, "_extra", _app_names(load_config(), stt._rec.cfg))
+    monkeypatch.setattr(stt, "_addressed", lambda owner: True)
+    attention, named, family, water = [_heard(stt, p) for p in recordings]
+    assert [hinglish.normalized(t) for t in _texts(attention)] == ["uth jao kaam hai"]
+    assert [hinglish.normalized(t) for t in _texts(named)] == ["leo suno"]
+    assert [hinglish.reminder(t) for t in _texts(family)] == [hinglish.Reminder("Mummy ko call karna hai")]
+    assert not _texts(water)
+    assert any(isinstance(f, LLMTextFrame) and "Paani pilane" in f.text for f in water)
+
+
 class _Listener:
     """Stands in for the orchestrator to record what it would be asked to answer."""
 

@@ -338,9 +338,7 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
             await self.push_frame(LLMFullResponseStartFrame())
             said_alone = normalize_phrase(text)
             if hinglish.is_hinglish(text):
-                phrase = hinglish.normalized(text)
-                if phrase in ("kahaan ho tum", "kahan ho tum", "kidhar ho tum"):
-                    phrase = "kahan ho"
+                phrase = hinglish.attention_phrase(text) or hinglish.normalized(text)
                 if phrase in calls or phrase in sleeps:
                     said_alone = phrase
             quick = ("Yes?" if not text                      # just "Hey Nandi"

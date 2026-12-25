@@ -294,6 +294,14 @@ def parse_when(body: str, now: datetime | None = None) -> When:
     return when
 
 
+def parse_schedule(when: str, now: datetime | None = None) -> When | None:
+    """Parse just the schedule. Reject a partial parse or lost repetition."""
+    parsed = parse_when("task " + when, now)
+    if not parsed.due or parsed.text != "task" or (when.startswith("every ") and not parsed.rrule):
+        return None
+    return parsed
+
+
 def _parse_due(body: str, now: datetime | None = None) -> tuple[float | None, str]:
     """Return (due_timestamp or None, reminder_text_with_time_phrase_removed)."""
     when = parse_when(body, now)
@@ -525,9 +533,30 @@ class RemindersTool(Tool):
             when = "in " + when
         return {"op": "create", "body": f"{text} {when}".strip()}
 
+    def validate(self, args: dict) -> ToolResult | None:
+        if args.get("op") != "create" or not args.get("when") or "task" not in args:
+            return None
+        if "confirmed_clock" in args:
+            if args["confirmed_clock"] <= time.time():
+                return ToolResult(False, "That time has passed. Please repeat the reminder with a future time.")
+            return None
+        schedule = args["when"]
+        parsed = parse_schedule(schedule)
+        if parsed is None:
+            return ToolResult(False, "I couldn't confirm the time. Please repeat the reminder.")
+        # A bare clock time must not roll forward to tomorrow while waiting for "yes".
+        if not parsed.repeat and not schedule.startswith("in "):
+            args["confirmed_clock"] = parsed.due.timestamp()
+        return None
+
     def describe(self, args: dict) -> str:
         op = args.get("op")
         if op == "create":
+            from ..voice.hindi_text import pronunciation
+            if "confirmed_clock" in args:
+                return f"remind you to {pronunciation(args['task'])} on {_fmt(args['confirmed_clock'])}"
+            if "task" in args:
+                return f"set a reminder for {pronunciation(args['body'])}"
             return f"set a reminder for {args['body']}"
         if op == "schedule":
             return f"set reminder #{args['id']} for {_fmt(args['due_ts'])}"
@@ -558,11 +587,23 @@ class RemindersTool(Tool):
             return self._done(args)
         if op == "snooze":
             return self._snooze(args)
+        if "task" in args and "when" in args:
+            if "confirmed_clock" in args:
+                if failure := self.validate(args):
+                    return failure
+                return self._save(When(datetime.fromtimestamp(args["confirmed_clock"]), args["task"]))
+            parsed = parse_schedule(args["when"]) if args["when"] else When(None, args["task"])
+            if parsed is None:
+                return ToolResult(False, "I couldn't confirm the time. Please repeat the reminder.")
+            return self._save(dataclasses.replace(parsed, text=args["task"]))
         return self._create(args["body"])
 
     def _create(self, body: str) -> ToolResult:
         when = parse_when(body)
-        text = when.text or body.strip()
+        return self._save(dataclasses.replace(when, text=when.text or body.strip()))
+
+    def _save(self, when: When) -> ToolResult:
+        text = when.text
         due_ts = when.due.timestamp() if when.due else None
         rid = self.store.add(text, due_ts, when.rrule, when.repeat)
         note = ""

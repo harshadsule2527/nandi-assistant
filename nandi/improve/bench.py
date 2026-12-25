@@ -409,16 +409,18 @@ def run_stt(config, result: BenchResult) -> None:
         return
     refs, hyps, heard, audio_secs, spent = [], [], [], 0.0, 0.0
     from ..voice.asr import LanguageGuard
-    from ..voice.mixed_speech import MixedSpeech, model_path
+    from ..voice.hindi_recovery import Clarification, ctc_path
+    from ..voice.mixed_speech import MixedSpeech, apply_names, model_path, needs_number_check, verifier_path
     from ..voice.transcript_filter import phantom_reason
     wake_paths = {p for p, _ in wake_clips}
     guard = mixed = None
+    names = config.get("voice", "stt", "hinglish_names", default={})
     retry = config.get("voice", "stt", "wake_retry", default=True)
     if (cfg.engine == "sherpa-offline" and cfg.language == "en" and hasattr(recognizer, "transcribe_scored")
             and config.get("voice", "stt", "language_guard", default=True)):
         guard = LanguageGuard(config.resolve_path("models/whisper/tiny"), wake.wake_phrases(config))
         if config.get("voice", "stt", "hinglish", default=True):
-            mixed = MixedSpeech(model_path(config), cfg.threads)
+            mixed = MixedSpeech(model_path(config), cfg.threads, verifier_path(config), names, ctc_path(config))
     recovered = clarified = mixed_turns = 0
     for path, ref in clips:
         audio = _load_audio(path)
@@ -439,10 +441,16 @@ def run_stt(config, result: BenchResult) -> None:
             text, confidence = recognizer.transcribe_scored(pcm)
             if phantom_reason(text):
                 text = ""
-            elif guard.uncertain(text, confidence, pcm):
-                text = mixed.transcribe(pcm) if mixed else ""
-                mixed_turns += int(bool(text))
-                clarified += int(not text)
+            elif guard.uncertain(text, confidence, pcm) or (mixed and needs_number_check(text)):
+                repair = mixed and needs_number_check(text)
+                alternate = mixed.transcribe(pcm, text) if mixed else ""
+                if isinstance(alternate, Clarification):
+                    alternate = ""
+                mixed_turns += int(bool(alternate))
+                clarified += int(not alternate)
+                text = alternate or (text if repair else "")
+            if mixed and names:
+                text = apply_names(text, names)
         else:
             text = recognizer.transcribe(audio)
         spent += time.perf_counter() - start

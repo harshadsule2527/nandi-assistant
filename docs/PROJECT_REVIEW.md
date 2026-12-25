@@ -6,7 +6,67 @@ The original audit found two reminders saved for one spoken request. The follow-
 
 [Source map and related tests](SOURCE_MAP.md) · [Existing refinement tracker](PROD_REFINEMENT_TRACKER.md) · [Implementation plan](../IMPLEMENTATION_PLAN.md)
 
-## Wake and Hinglish follow-up
+## Follow-up on short calls and reminders · 25 December 2026
+
+Replaying the same 81 recordings with the tuned profile lowered word error from
+14.96% to 12.52%. All 11 wake examples still matched. With the shared defaults
+the error rate fell from 16.00% to 13.57%, with 8 of 11 wake matches unchanged.
+The six Hinglish examples
+went from 92.86% to 42.86% word error. The clips guided development, so use new
+recordings to estimate accuracy on unseen speech. All reference prompts remain
+unchanged. These tests use saved audio and do not measure live microphone quality.
+
+| Spoken example | Result |
+|---|---|
+| “Leo, suno” | Both the Hindi and Roman retries agree. The existing call response handles this after wake. |
+| “Uth jao Leo, kaam hai” | The replay recovers “Uth jao kaam hai”. The name is unclear in the recording. The full phrase also works when the name is heard. |
+| “Mummy ko call karna hai, yaad dila dena” | The focused pass suggests Mummy. The independent model hears the reminder but struggles with the opening words. Nandi reads the proposed task back before saving it. |
+| Water reminder | The recording sounds like “paani pilane” and has no clear interval. The decoders disagree about a negative. Nandi asks for the task and time without sending a command to the agent. |
+
+The optional local model and settings are described in the [speech setup guide](../README.md#speech-recognition).
+
+## Spoken names, numbers and reminder times · 25 December 2026
+
+The English offline Pipecat path can now recheck a missing number even when the
+primary speech model reports high confidence. Swift and the installed Hindi Nemotron
+model must agree on the interval for this repair. Two recognizers can still agree on
+the wrong words. Voice actions still require a readback before execution. Optional
+name spellings, controls and examples are in the [setup guide](../README.md#speech-recognition).
+
+| Local replay | Observation |
+|---|---|
+| Four development recordings of reminders | The plant-watering and bill-payment tasks came through in Hindi with ten-minute intervals. The medicine task kept “tomorrow morning” and the milk task kept “in ten minutes”. These clips are on the training side. |
+| Six held-out Hinglish clips | “Kahan ho tum?” and the request for today's news were recovered. Four needed repetition, including both clips with “Leo”, the call to “Mummy” and the recurring water reminder. The previous incorrect negative on the water reminder no longer reached the assistant. |
+| Tuned profile, 81 benchmark clips | 11 of 11 wake clips matched. Overall word error rate stayed at 14.96%. The six Hinglish clips still scored 92.86% word error. The Hindi news transcript differs in script from the Roman reference. |
+| Shared profile, same 81 clips | 8 of 11 wake clips matched. Overall word error rate stayed at 16.00%. |
+
+The tool now parses the schedule independently of the task. Tests exercise names that
+look like dates, years, amounts, clock fractions, mixed Hindi and English numbers,
+recipient disagreements and expired clock times. A readback can use approximate Roman
+pronunciation while the saved task keeps its script. Speaker and microphone quality
+were outside the replay checks. A fresh set with named recipients and exact clock times
+is still needed to estimate live performance.
+
+The [Qwen3-ASR 0.6B comparison model](https://k2-fsa.github.io/sherpa/onnx/qwen3-asr/export.html)
+missed several names and switched languages on short clips. Its temporary download was
+removed. The final configuration uses existing local assets. In a separate comparison,
+giving the Hindi recognizer example spellings recovered part of “Leo, suno” but left
+the command incomplete. The recognizer still asked for a repeat. No personal names
+were added to the local settings.
+
+The first tool preview run missed an English request for running programs. The same
+request passed by itself. English and Hindi requests for the running app list now use
+the existing allow-listed `tasklist` route and require confirmation. The final local
+run passed all 139 previews, including 20 Hinglish cases. These measure routing and
+arguments without executing desktop commands. The dashboard passed all 19 tests and
+the TypeScript check.
+
+The final local Python run passed 1,155 tests with no exclusions. The isolated run
+from the lockfile passed 1,154 and skipped the single replay test for the locally
+tuned model. Both reported the same two dependency deprecations. These runs include
+the in-memory Piper speech tests that were excluded in the earlier rounds.
+
+## Earlier wake and Hinglish follow-up
 
 The English offline Pipecat path now retries short, doubtful speech while asleep. The retry
 uses a fixed vocabulary without app names and accepts a configured wake phrase on its own.
