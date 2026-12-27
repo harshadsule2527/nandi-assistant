@@ -72,12 +72,13 @@ class VoiceWakeStrategy(WakePhraseUserTurnStartStrategy):
 
     def __init__(self, *, phrases: list[str], timeout: float, voice: bool = True,
                  verify: bool | None = None, owner_follow_ups: bool = True,
-                 guests_can_wake: bool = False, **kwargs):
+                 guests_can_wake: bool = False, protect_first_command: bool = False, **kwargs):
         super().__init__(phrases=phrases, timeout=timeout, **kwargs)
         self._verify = voice if verify is None else verify
         self._voice = voice and self._verify
         self._voice_paused = False
         self._guests_can_wake = guests_can_wake
+        self._protect_first_command = protect_first_command
         self._owner_follow_ups = self._verify and owner_follow_ups
         self._owner_session = False      # awake because you woke it (not a guest)
         self._waker_is_owner = False     # the transcription being checked for a wake phrase
@@ -134,6 +135,16 @@ class VoiceWakeStrategy(WakePhraseUserTurnStartStrategy):
                 await self.trigger_user_turn_started()
                 return ProcessFrameResult.STOP
             self._waker_is_owner = mine   # read if this frame completes a wake phrase
+            if (self._protect_first_command and self._owner_follow_ups
+                    and not self._guests_can_wake and not mine):
+                # Short wake words are hard to verify. Allow a bare greeting, but
+                # never pass an unverified command in the same audio segment.
+                from ..voice_pipecat import strip_wake_phrase
+                if strip_wake_phrase(frame.text, self._phrases):
+                    self._accumulated_text = ""
+                    await self.trigger_reset_aggregation()
+                    _report_outcome("speaker_below_threshold", frame)
+                    return ProcessFrameResult.STOP
             listening = self.listening_for_voice
             result = await super()._process_idle(frame)
             if self.state == _WakeState.AWAKE:

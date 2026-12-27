@@ -79,6 +79,7 @@ class WebSettings:
     max_page_chars: int = 4000
     browser: str = "default"       # open_website: default | chrome | edge | brave | firefox
     profile: str = ""              # browser profile to use when you don't name one
+    github_repo: str = ""          # owner/repo for "open Nandi issues on GitHub"
 
     @classmethod
     def from_config(cls, config) -> "WebSettings":
@@ -93,7 +94,8 @@ class WebSettings:
                    max_page_kb=int(g("max_page_kb", 3000)),
                    max_page_chars=int(g("max_page_chars", 4000)),
                    browser=str(g("browser", "default") or "default").lower(),
-                   profile=str(g("profile", "") or ""))
+                   profile=str(g("profile", "") or ""),
+                   github_repo=str(g("github_repo", "") or ""))
 
 
 def _region(value: str) -> str:
@@ -697,8 +699,18 @@ def chromium_profiles(user_data: Path) -> dict[str, str]:
         state = json.loads((user_data / "Local State").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    cache = (state.get("profile") or {}).get("info_cache") or {}
-    return {str(info.get("name") or folder): folder for folder, info in cache.items()}
+    profile = state.get("profile") or {}
+    cache = profile.get("info_cache") or {}
+    order = profile.get("profiles_order") or []
+    # Local State can be sorted by folder rather than Chrome's picker order.
+    folders = dict.fromkeys([*order, *cache])
+    result = {}
+    for folder in folders:
+        if folder not in cache or not re.fullmatch(r"Default|Profile \d+", folder):
+            continue
+        label = str(cache[folder].get("name") or folder)
+        result[label if label not in result else f"{label} ({folder})"] = folder
+    return result
 
 
 def firefox_profiles() -> dict[str, str]:
@@ -755,8 +767,46 @@ def default_open(url: str, browser: str | None, exe: str | None, profile: str | 
                      close_fds=True, **kwargs)
 
 
+def _github_page(site: str, repo: str) -> str | None:
+    """Resolve spoken GitHub destinations directly, without a search redirect."""
+    spoken = re.sub(r"\bgit\s+hub\b", "github", site.strip().lower())
+    spoken = re.sub(r"^my\s+", "", spoken)
+    if spoken in {"github", "github dashboard"}:
+        return "https://github.com/"
+    if spoken in {"github notifications", "github pull requests", "github issues"}:
+        return "https://github.com/" + {"notifications": "notifications", "pull requests": "pulls",
+                                        "issues": "issues"}[spoken[7:]]
+    if not re.fullmatch(r"[\w-]+/[\w.-]+", repo) or repo.split("/")[1] in {".", ".."}:
+        return None
+    name = re.escape(normalize(repo.split("/")[1])).replace(r"\ ", r"[ _-]+")
+    if normalize(repo.split("/")[1]) == "nandi assistant":
+        name = rf"(?:{name}|nandi)"
+    reverse = re.fullmatch(rf"(?:a |the )?(.+?) (?:on github )?(?:for|in) (?:the )?({name})"
+                           r"(?: repo(?:sitory)?)?(?: on github)?", spoken)
+    if reverse:
+        spoken = f"{reverse[2]} {reverse[1]}"
+    m = re.fullmatch(rf"(?:github )?{name}(?: github)?(?: repo(?:sitory)?)?"
+                     r"(?: (.*?))?(?: on github)?", spoken)
+    if not m:
+        return None
+    page = m[1] or ""
+    sections = {"issues": "issues", "new issue": "issues/new", "pull requests": "pulls",
+                "actions": "actions", "releases": "releases", "branches": "branches",
+                "settings": "settings", "discussions": "discussions"}
+    if not page and ("github" in spoken or "repo" in spoken):
+        return f"https://github.com/{repo}"
+    if page in sections and (page != "settings" or "github" in spoken):
+        return f"https://github.com/{repo}/{sections[page]}"
+    ticket = re.fullmatch(r"(issue|pull request|pr) (?:number )?#?(\d{1,9})", page)
+    if ticket:
+        section = "issues" if ticket[1] == "issue" else "pull"
+        return f"https://github.com/{repo}/{section}/{ticket[2]}"
+    return None
+
+
 class OpenWebsiteTool(Tool):
     name = "open_website"
+    answers_directly = True
     description = "Open a website in your browser."
 
     def __init__(self, settings: WebSettings | None = None,
@@ -784,12 +834,19 @@ class OpenWebsiteTool(Tool):
                 rest = rest[: m.start()]
                 continue
             break
+        search = re.fullmatch(r"search git\s*hub for (.+)", rest, re.I)
+        if search:
+            url = "https://github.com/search?" + urlencode({"q": search[1]})
+            return {**self._args(url, browser or "", profile or ""), "site": f"GitHub search for {search[1]}"}
         m = _OPEN_RE.match(rest)
         if not m:
             return None
         site = m.group("site").strip().strip("\"'")
         if m.group("kind2") and m.group("kind2").lower().startswith("dot"):
             site += ".com"
+        github = _github_page(site, self.settings.github_repo)
+        if github:
+            return {**self._args(github, browser or "", profile or ""), "site": site}
         if re.search(r"\b(?:and|then|also)\b", site, re.IGNORECASE):
             return None     # two requests in one: the model splits them
         if browser is None and normalize(site) in _BROWSER_WORDS and profile:

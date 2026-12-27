@@ -372,9 +372,12 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
                     turn.continuation = previous.untimed
                 else:
                     self._rollback_memory(prev_mark)
-                    text = f"{prev_text} {text}".strip()
-                    log.info("merged pause-split voice turn",
-                             extra={"session": self._session, "merged": text})
+                    # A new, complete control request can replace a misheard one.
+                    classify = getattr(self._orch, "classify_intent", None)
+                    if not classify or classify(text) not in {"browser_session", "desktop_click"}:
+                        text = f"{prev_text} {text}".strip()
+                        log.info("merged pause-split voice turn",
+                                 extra={"session": self._session, "merged": text})
 
             mem_mark = self._memory_mark()
             said: list[str] = []
@@ -618,12 +621,17 @@ def _turn_keeper(config, wake, verifier, force: bool = False):
     """Keeps your turns for ``nandi stt review`` when ``[stt] keep_turns`` (or ``force``,
     ``nandi voice --keep-turns``) is on; else None. Kept: turns Nandi takes as you talking to
     it (see ``stt/turns.py``): with a voice profile, yours while it's awake or your voice is
-    waking it; without one, any while it's awake (or always, with no wake gate)."""
+    waking it. With keep_turns_owner_only, a missing verifier disables collection."""
     from .stt.turns import TurnKeeper, conversations_dir, keep_turns_on
     from .voice.asr import ASRConfig
     from .voice.speaker import OWNER
 
     if not (force or keep_turns_on(config)):
+        return None
+    if config.get("stt", "keep_turns_owner_only", default=False) and (
+            verifier is None or wake is None):
+        print("[conversation recording disabled because owner verification is unavailable]",
+              flush=True)
         return None
 
     def wanted(user_id: str) -> bool:
@@ -690,10 +698,14 @@ async def _run(config, announcer: VoiceAnnouncer | None = None, keep_turns: bool
         wake_phrases = [str(p) for p in config.get("voice", "wake_phrases", default=[]) or []]
         # Your voice, once you've enrolled: to wake on it in any words ([voice] voice_wake) and to
         # answer only you once awake ([voice] voice_follow_ups). Both need a wake gate.
-        from .voice.speaker import setup_voice_check
+        from .voice.speaker import profile_path, setup_voice_check
         owner_only = _owner_follow_ups(config)
         verifier, voice_threshold, wake_on_voice = (setup_voice_check(config, owner_only)
                                                     if wake_phrases else (None, 0.0, False))
+        local_only = config.get("privacy", "local_only", default=False)
+        if local_only and owner_only and profile_path(config).exists() and verifier is None:
+            raise RuntimeError("Owner verification unavailable. Check your wake phrases, voice "
+                               "profile and local speaker model before using the microphone.")
         wake = None
         if wake_phrases:
             from .voice.voice_wake import VoiceWakeStrategy
@@ -704,6 +716,7 @@ async def _run(config, announcer: VoiceAnnouncer | None = None, keep_turns: bool
                 verify=verifier is not None,
                 owner_follow_ups=owner_only,
                 guests_can_wake=bool(config.get("voice", "guests_can_wake", default=False)),
+                protect_first_command=local_only,
             )
 
         # Speech-to-text: [voice.stt] engine (Parakeet by default; see voice/asr.py). It also

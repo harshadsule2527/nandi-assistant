@@ -431,8 +431,33 @@ def test_strip_wake_phrase_strips_repeated_leading_wake_calls():
     assert strip_wake_phrase("open notepad", phrases) == "open notepad"
 
 
-def test_voice_vad_and_agc_defaults():
+def test_voice_vad_and_agc_defaults(tmp_path, monkeypatch):
+    # Check the shipped defaults independently of this machine's mic calibration.
+    monkeypatch.setenv("NANDI_HOME", str(tmp_path))
+    monkeypatch.delenv("NANDI_CONFIG_EXTRA", raising=False)
+    defaults = tmp_path / "config"
+    defaults.mkdir()
+    shipped = Path(__file__).resolve().parents[1] / "config" / "nandi.toml"
+    (defaults / "nandi.toml").write_bytes(shipped.read_bytes())
     cfg = load_config()
     assert cfg.get("voice", "auto_gain_control") is True
     assert float(cfg.get("voice", "vad_min_volume")) <= 0.3
     assert float(cfg.get("voice", "vad_start_secs")) <= 0.15
+
+
+def test_local_gain_override_keeps_echo_and_owner_checks(tmp_path, monkeypatch):
+    from nandi.voice import echo
+    from nandi.voice_pipecat import _owner_follow_ups, setup_echo_cancellation
+
+    monkeypatch.setenv("NANDI_HOME", str(tmp_path))
+    monkeypatch.delenv("NANDI_CONFIG_EXTRA", raising=False)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "nandi.local.toml").write_text(
+        '[voice]\nauto_gain_control = false\nvoice_wake = "off"\n', encoding="utf-8")
+    monkeypatch.setattr(echo, "echo_cancellation_available", lambda: True)
+    monkeypatch.setattr(echo, "EchoCanceller", lambda **settings: settings)
+    cfg = load_config()
+    settings = setup_echo_cancellation(cfg)
+    assert settings["auto_gain_control"] is False
+    assert settings["noise_suppression"] is True
+    assert _owner_follow_ups(cfg)

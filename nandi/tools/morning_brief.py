@@ -47,6 +47,10 @@ _GOOD_MORNING = re.compile(
     r"(?:[,!.\s]+(?:how\s+are\s+you|what's\s+up))?",
     re.IGNORECASE,
 )
+_NEXT = re.compile(
+    r"(?:what(?:'s| is) (?:coming up |up )?next(?: for me| today)?"
+    r"|what do i have next|what(?:'s| is) my next (?:commitment|thing)"
+    r"|a(?:b|bhi) (?:kya hai|kya karna hai)|agla kaam kya hai|अब क्या करना है)", re.I)
 
 
 def _clean(text: str) -> str:
@@ -102,6 +106,8 @@ class MorningBriefTool(Tool):
 
     def match(self, text: str) -> dict | None:
         t = _clean(text)
+        if _NEXT.fullmatch(t.replace("’", "'")):
+            return {"next": True}
         if _BRIEF.fullmatch(t):
             return {}
         if _GOOD_MORNING.fullmatch(t) and self.now().hour < 12:
@@ -112,7 +118,7 @@ class MorningBriefTool(Tool):
         return [function_spec(
             "morning_brief",
             "The user's day at a glance: today's calendar, reminders still to come, yesterday's "
-            "screen time and the news headlines. Use it when they ask about their day as a whole.",
+            "screen time and any enabled headlines. Use it for the day as a whole.",
             {})]
 
     def args_for(self, function: str, arguments: dict) -> dict | None:
@@ -187,8 +193,65 @@ class MorningBriefTool(Tool):
             return None
         return "In the news: " + " ".join(h.title.rstrip(".") + "." for h in items)
 
+    def _next(self, now: dt.datetime) -> ToolResult:
+        """Read only timed commitments. Do not mark reminders fired or infer availability."""
+        from .calendar_read import events_between
+        today = now.date()
+        last = today + dt.timedelta(days=6)
+        entries: list[tuple[dt.datetime, str]] = []
+        notes = []
+        if "calendar" in self.settings.sections and self.ics_path:
+            try:
+                for event in events_between(self.ics_path, today, last):
+                    if event["all_day"]:
+                        continue
+                    title = event.get("summary") or "Calendar event"
+                    if event["start"] <= now < event["end"]:
+                        notes.append(f"{title} is in progress.")
+                    elif event["start"] >= now:
+                        entries.append((event["start"], title))
+            except (OSError, ValueError):
+                notes.append("I couldn't read your calendar.")
+        else:
+            notes.append("Calendar isn't connected to this brief.")
+        overdue = []
+        if "reminders" in self.settings.sections and self.reminders is not None:
+            for row in self.reminders.pending():
+                if row["due_ts"] is None:
+                    continue
+                when = dt.datetime.fromtimestamp(row["due_ts"])
+                if when < now:
+                    overdue.append(row["text"])
+                elif when.date() <= last:
+                    entries.append((when, row["text"]))
+        else:
+            notes.append("Reminders aren't connected to this brief.")
+        if overdue:
+            notes.append(f"Overdue reminder: {overdue[0]}." if len(overdue) == 1
+                         else f"You also have {len(overdue)} overdue reminders.")
+        entries.sort(key=lambda item: item[0])
+        parts = []
+        if entries:
+            when, title = entries[0]
+            day = when.date()
+            until = int((when - now).total_seconds() / 60)
+            relative = ""
+            if until <= 90:
+                relative = "due now" if not until else f"in {until} minute{'s' if until != 1 else ''}"
+            date = {today: "", today + dt.timedelta(days=1): "tomorrow "}.get(day, when.strftime("%A "))
+            parts.append(f"Next up, {title} {date}at {say_time(when)}"
+                         + (f", {relative}." if relative else "."))
+            if len(entries) > 1 and entries[1][0].replace(second=0, microsecond=0) == when.replace(
+                    second=0, microsecond=0):
+                parts.append(f"Also at that time, {entries[1][1]}.")
+        else:
+            parts.append("I found no upcoming timed items for today or the next six days.")
+        return ToolResult(True, " ".join(parts + notes), {"next": True})
+
     def run(self, args: dict) -> ToolResult:
         now = self.now()
+        if args.get("next"):
+            return self._next(now)
         parts = [_greeting(now)]
         makers = {"calendar": lambda: self._calendar(now.date()),
                   "reminders": lambda: self._reminders(now),

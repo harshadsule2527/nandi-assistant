@@ -123,6 +123,9 @@ def ensure_model(folder: str | Path, progress=print) -> Path:
     name = folder.name
     if not name.startswith("sherpa-onnx-") or "/" in name or "\\" in name:
         raise FileNotFoundError(f"speech model folder not found: {folder}")
+    from .. import privacy
+    if privacy.active():
+        raise FileNotFoundError(f"Local-only mode needs speech weights already installed in {folder}")
     import shutil
     import tarfile
     import tempfile
@@ -273,7 +276,9 @@ class WhisperRecognizer:
         from faster_whisper import WhisperModel
 
         self.cfg = cfg
-        self._model = WhisperModel(cfg.model, device="cpu", compute_type=cfg.compute_type)
+        from .. import privacy
+        self._model = WhisperModel(cfg.model, device="cpu", compute_type=cfg.compute_type,
+                                   local_files_only=privacy.active())
 
     def transcribe_segments(self, audio) -> list:
         segments, _ = self._model.transcribe(to_float(audio), language=self.cfg.language or None,

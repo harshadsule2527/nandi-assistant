@@ -1,4 +1,4 @@
-"""``nandi voice-enroll``: teach Nandi your voice, so anything you say wakes it.
+"""``nandi voice-enroll``: teach Nandi your voice for follow-ups and optional voice wake.
 
 You read a few short lines (English, Hindi, or how you normally talk); each becomes a
 voice embedding and the set is saved as your profile (``[voice] voice_profile``). The
@@ -17,6 +17,7 @@ import time
 
 import numpy as np
 
+from ..stt.common import SpeechTracker, problems
 from .speaker import (
     DEFAULT_THRESHOLD,
     MODEL_DIR,
@@ -37,10 +38,13 @@ LINES = [
     "What's the weather like tomorrow, and should I carry an umbrella?",
     "Listen, remind me to call my mother this evening at seven.",
 ]
-TAKE_SECS = 5.0
+VALIDATION_LINES = [
+    "What do I have planned for tomorrow morning?",
+    "Can you tell me a little more about that?",
+]
+TAKE_SECS = 10.0
 MIN_SPEECH_SECS = 1.5
 CHECK_TAKES = 4
-CHECK_SECS = 3.0
 
 
 class _Mic:
@@ -81,8 +85,13 @@ class _Mic:
             self._stream.stop()
             self._stream.close()
 
-    def take(self, secs: float) -> np.ndarray:
-        return self.record(lambda _audio: False, max_secs=secs)
+    def describe(self) -> None:
+        if self._device is not None:
+            name = self._device.device_names().get("mic")
+        else:
+            import sounddevice as sd
+            name = sd.query_devices(self._stream.device, kind="input")["name"]
+        print(f"Microphone: {name or 'system default'}")
 
     def record(self, done, max_secs: float, poll_secs: float = 0.05) -> np.ndarray:
         """Record until ``done(audio_so_far)`` says so, or ``max_secs`` have passed."""
@@ -109,6 +118,9 @@ def _ready(config) -> SpeakerVerifier | None:
     if not voice_id_available():
         print('Voice recognition needs sherpa-onnx: .venv\\Scripts\\python -m pip install -e ".[pipecat]"')
         return None
+    from ..voice_pipecat import _quiet_pipecat_logs
+
+    _quiet_pipecat_logs(config)
     print("Loading the speaker model (downloaded once, about 29 MB)...")
     return SpeakerVerifier(ensure_model(config.resolve_path(MODEL_DIR)))
 
@@ -123,6 +135,30 @@ def _leave_one_out(verifier: SpeakerVerifier, embeddings: list) -> list[float]:
     return scores
 
 
+def _sentence(mic: _Mic, prompt: str, minimum: float) -> np.ndarray | None:
+    """Wait for a complete spoken sentence. Never enroll silence, noise or a cut-off take."""
+    tracker = SpeechTracker()
+    input(f"{prompt} Press Enter, then speak: ")
+    audio = mic.record(lambda a: tracker.update(a).finished(min_speech_secs=minimum),
+                       max_secs=TAKE_SECS)
+    tracker.update(audio)
+    issues = problems(audio, tracker=tracker, min_speech=minimum, max_secs=TAKE_SECS)
+    print(f"   Detected {tracker.speech_secs:.1f} s of speech.")
+    if issues:
+        print("   " + " ".join(issues))
+        return None
+    return audio
+
+
+def _read_line(mic: _Mic, prompt: str) -> np.ndarray | None:
+    for _ in range(3):
+        audio = _sentence(mic, prompt, MIN_SPEECH_SECS)
+        if audio is not None and len(speech_only(audio)) >= MIN_SPEECH_SECS * RATE:
+            return audio
+        print("   Please read the full line clearly at your usual distance.")
+    return None
+
+
 def run_enroll(config, check: bool = False) -> int:
     threshold = float(config.get("voice", "voice_wake_threshold", default=DEFAULT_THRESHOLD))
     path = profile_path(config)
@@ -132,29 +168,45 @@ def run_enroll(config, check: bool = False) -> int:
     if verifier is None:
         return 1
 
-    print(f"\nRead each line in your normal voice, at your normal distance from the mic. "
-          f"Press Enter, then speak; each take is {TAKE_SECS:.0f} s.\n")
+    print(f"\nRead {len(LINES)} lines at your usual distance, then {len(VALIDATION_LINES)} "
+          "separate test lines. Pause after each sentence. Turn off nearby speech or music.\n")
     embeddings = []
     with _Mic(config) as mic:
+        mic.describe()
         for n, line in enumerate(LINES, 1):
-            while True:
-                input(f"[{n}/{len(LINES)}] Press Enter, then say:  {line}")
-                speech = speech_only(mic.take(TAKE_SECS))
-                if len(speech) >= MIN_SPEECH_SECS * RATE:
-                    embeddings.append(verifier.embed(speech).tolist())
-                    break
-                print("   I barely heard that. Check the mic and try once more.")
+            audio = _read_line(mic, f"[{n}/{len(LINES)}] {line}")
+            if audio is None:
+                print("No profile saved. Check the microphone and try again.")
+                return 1
+            embeddings.append(verifier.embed(speech_only(audio)).tolist())
 
-    scores = _leave_one_out(verifier, embeddings)
-    VoiceProfile(embeddings, verifier.model).save(path)
+        scores = _leave_one_out(verifier, embeddings)
+        print(f"Each line compared with the others (minimum {threshold:.3f}): "
+              + ", ".join(f"{s:.3f}" for s in scores))
+        if not all(s >= threshold for s in scores):
+            print("The takes were inconsistent. No profile changed. Try again in a quiet room.")
+            return 1
+        candidate = VoiceProfile(embeddings, verifier.model)
+        verifier.use_profile(candidate)
+        for n, line in enumerate(VALIDATION_LINES, 1):
+            audio = _read_line(mic, f"[Test {n}/{len(VALIDATION_LINES)}] {line}")
+            if audio is None:
+                print("Could not verify the new profile. No profile changed.")
+                return 1
+            score = verifier.score(audio)
+            print(f"   New profile score {score:.3f} (minimum {threshold:.3f})")
+            if not score >= threshold:
+                print("The new profile missed a follow-up. No profile changed.")
+                return 1
+
+    if path.exists():
+        backup = path.with_name(f"{path.stem}.previous-{time.time_ns()}{path.suffix}")
+        with backup.open("xb") as previous:
+            previous.write(path.read_bytes())
+        print(f"Previous profile backed up to {backup}.")
+    candidate.save(path)
     print(f"\nSaved your voice profile to {path}.")
-    print("How well each take matched the others (1 = identical, your threshold is "
-          f"{threshold:.2f}): " + ", ".join(f"{s:.2f}" for s in scores))
-    if min(scores) < threshold:
-        print("Some takes matched poorly (background noise, or a very different tone). If "
-              "Nandi doesn't wake for you, run this again somewhere quieter.")
-    print("\nNow anything you say wakes Nandi (in `nandi voice --engine pipecat`); other voices "
-          "still need the wake phrase. Test it with: python -m nandi voice-enroll --check")
+    print("Start or restart Nandi to use the new profile. Your wake settings are unchanged.")
     return 0
 
 
@@ -171,18 +223,25 @@ def _run_check(config, threshold: float) -> int:
     except ValueError as exc:
         print(exc)
         return 1
-    print(f"\nSay anything for each take ({CHECK_SECS:.0f} s), or let someone else talk, or "
-          f"play a video. Scores of {threshold:.2f} or more wake Nandi.\n")
+    print(f"\nSay a full sentence at your usual distance, then pause. "
+          f"Scores of {threshold:.3f} or more match your voice profile. "
+          "This check leaves your profile and settings unchanged.\n")
+    matched = 0
+    scored = 0
     with _Mic(config) as mic:
+        mic.describe()
         for n in range(1, CHECK_TAKES + 1):
-            input(f"[{n}/{CHECK_TAKES}] Press Enter, then speak")
-            speech = speech_only(mic.take(CHECK_SECS))
-            if len(speech) < 0.3 * RATE:
-                print("   (nothing heard)")
+            audio = _sentence(mic, f"[{n}/{CHECK_TAKES}]", minimum=0.4)
+            if audio is None:
                 continue
-            score = verifier.score(speech)
-            verdict = "wakes Nandi" if score >= threshold else "ignored"
-            print(f"   score {score:.2f}: {verdict}")
-    print("\nIf your own takes are ignored, lower [voice] voice_wake_threshold in "
-          "config/nandi.toml (or enroll again); if other voices wake Nandi, raise it.")
+            # Pass the raw take just like live STT. score() trims silence itself.
+            score = verifier.score(audio)
+            scored += 1
+            matched += int(score >= threshold)
+            verdict = "match" if score >= threshold else "below threshold"
+            print(f"   Score {score:.3f} ({verdict})")
+    print(f"\n{matched} of {scored} scored takes matched. {CHECK_TAKES - scored} unusable.")
+    if scored and matched < scored:
+        print("If your own sentences repeatedly miss, try again in a quiet room at your "
+              "usual distance. Run python -m nandi voice-enroll to replace the profile if needed.")
     return 0

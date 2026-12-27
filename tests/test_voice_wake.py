@@ -54,6 +54,70 @@ def test_speech_only_drops_the_silence_around_speech():
     assert to_float(b"\x00\x40").tolist() == [0.5]
 
 
+def test_profile_check_scores_raw_takes_like_live_voice(tmp_path, monkeypatch, capsys):
+    from contextlib import nullcontext
+
+    from nandi.voice import enroll
+
+    cfg = _config(tmp_path, voice_wake="off", voice_wake_threshold=0.62)
+    path = tmp_path / "profile.json"
+    VoiceProfile([[0.1, 0.2]]).save(path)
+    original = path.read_bytes()
+    silence = np.zeros(16000, dtype=np.float32)
+    sentence = np.concatenate([silence, silence + 0.1, silence])
+    takes = iter([sentence, sentence, None, sentence])
+    scores = iter([0.62, 0.465, 0.75])
+
+    def score(audio):
+        assert audio is sentence
+        return next(scores)
+
+    verifier = types.SimpleNamespace(use_profile=lambda profile: None, score=score)
+    mic = types.SimpleNamespace(describe=lambda: None)
+    monkeypatch.setattr(enroll, "_ready", lambda config: verifier)
+    monkeypatch.setattr(enroll, "_Mic", lambda config: nullcontext(mic))
+    monkeypatch.setattr(enroll, "_sentence", lambda *args, **kw: next(takes))
+    assert enroll.run_enroll(cfg, check=True) == 0
+    report = capsys.readouterr().out
+    assert "2 of 3 scored takes matched" in report and "1 unusable" in report
+    assert "wakes Nandi" not in report
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("consistency,follow_ups,success", [
+    (0.4, [], False),
+    (0.8, [0.7, 0.589], False),
+    (0.8, [0.62, 0.75], True),
+])
+def test_reenroll_only_replaces_profile_after_fresh_checks(
+        tmp_path, monkeypatch, consistency, follow_ups, success):
+    from contextlib import nullcontext
+
+    from nandi.voice import enroll
+
+    cfg = _config(tmp_path, voice_wake="off", voice_wake_threshold=0.62)
+    path = tmp_path / "profile.json"
+    VoiceProfile([[0.1]]).save(path)
+    original = path.read_bytes()
+    scores = iter(follow_ups)
+    audio = np.full(2 * 16000, 0.1, dtype=np.float32)
+    verifier = types.SimpleNamespace(
+        model=MODEL_FILE, use_profile=lambda profile: None,
+        embed=lambda speech: np.array([0.5]), score_embedding=lambda e: consistency,
+        score=lambda take: next(scores))
+    monkeypatch.setattr(enroll, "_ready", lambda config: verifier)
+    monkeypatch.setattr(enroll, "_Mic", lambda config: nullcontext(
+        types.SimpleNamespace(describe=lambda: None)))
+    monkeypatch.setattr(enroll, "_sentence", lambda *a: audio)
+    assert (enroll.run_enroll(cfg) == 0) is success
+    backups = list(tmp_path.glob("profile.previous-*.json"))
+    if success:
+        assert VoiceProfile.load(path).embeddings == [[0.5]] * len(enroll.LINES)
+        assert len(backups) == 1 and backups[0].read_bytes() == original
+    else:
+        assert not backups and path.read_bytes() == original
+
+
 # ---- turning it on ------------------------------------------------------------------
 
 def test_setup_voice_wake_needs_a_profile_unless_off(tmp_path):
@@ -315,6 +379,20 @@ def test_awake_for_you_stays_awake_while_nandi_talks():
         assert not slept and gate.only_owner
         await gate.cleanup()
 
+    asyncio.run(scenario())
+
+
+def test_protected_first_turn_allows_bare_wake_but_rejects_unverified_command():
+    async def scenario():
+        gate, turns, _ = await _gate(timeout=30, voice=False, verify=True, protect_first_command=True)
+        await gate.process_frame(_transcript("hey nandi read my calendar"))
+        assert not gate.awake and not turns
+        await gate.process_frame(_transcript("hey nandi"))
+        assert gate.only_owner and len(turns) == 1
+        gate.sleep()
+        await gate.process_frame(_transcript("hey nandi read my calendar", user="owner"))
+        assert gate.only_owner and len(turns) == 2
+        await gate.cleanup()
     asyncio.run(scenario())
 
 

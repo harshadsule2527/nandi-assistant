@@ -44,7 +44,9 @@ class OpenWakeWordDetector(WakeWord):
                     "Wake word needs 'openwakeword'. Install: pip install -e \".[voice]\""
                 ) from exc
             try:
-                openwakeword.utils.download_models()  # fetches base models on first run
+                from .. import privacy
+                if not privacy.active():
+                    openwakeword.utils.download_models()
             except Exception as exc:  # noqa: BLE001
                 log.warning("Could not pre-download openWakeWord models: %s", exc)
             # Force ONNX: tflite_runtime has no Windows wheel, so the default path

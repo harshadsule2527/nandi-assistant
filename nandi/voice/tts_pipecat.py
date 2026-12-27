@@ -70,6 +70,9 @@ def offline_first(make):
         try:
             return make()
         except LocalEntryNotFoundError:
+            from .. import privacy
+            if privacy.active():
+                raise
             constants.HF_HUB_OFFLINE = was
             log.info("downloading the voice model (first run only)")
             return make()

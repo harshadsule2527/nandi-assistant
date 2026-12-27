@@ -32,6 +32,7 @@ expose only unnamed panes): Nandi says so instead of guessing where to click.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import sys
@@ -55,6 +56,8 @@ _RISKY = re.compile(
     r"\b(?:delete|remove|erase|discard|trash|bin|clear|reset|format|wipe|purge|destroy"
     r"|uninstall|install|update|upgrade|restart|reboot|shut\s*down|power\s*off|sign\s*out|log\s*out"
     r"|send|submit|post|publish|share|reply|forward|upload|tweet|comment"
+    r"|merge|commit|push|deploy|fork|archive|invite|revoke|release|create|close|reopen"
+    r"|resolve|enable|disable|run workflow|squash|rebase|discard|save changes|make public"
     r"|buy|purchase|pay|checkout|check\s*out|order|subscribe|unsubscribe|donate|transfer|withdraw"
     r"|confirm|accept|agree|allow|approve|grant|authori[sz]e|continue|proceed|apply|ok|okay|yes"
     r"|block|report|end\s*task|kill|terminate|close\s*account|deactivate|overwrite|replace"
@@ -129,11 +132,11 @@ class UiaDesktop:
     def _call(self, fn: Callable, *args):
         return self._worker.call(fn, *args)
 
-    def windows(self) -> list[Window]:
+    def windows(self, *, include_minimized: bool = False) -> list[Window]:
         """Windows you can see, front to back."""
         from ..windows import app_windows, window_process, window_title
         out = []
-        for hwnd in app_windows():
+        for hwnd in app_windows(include_minimized=include_minimized):
             owner = window_process(hwnd)
             if owner is None:
                 continue
@@ -143,8 +146,8 @@ class UiaDesktop:
         return out
 
     @staticmethod
-    def _elements(hwnd: int):
-        """(element, name, type id, enabled) for every named, on-screen clickable control."""
+    def _elements(hwnd: int, types=_KINDS):
+        """(element, name, type id, enabled) for visible controls of the requested types."""
         import uiautomation as auto
         from uiautomation.uiautomation import _AutomationClient
 
@@ -153,8 +156,8 @@ class UiaDesktop:
         for pid in (auto.PropertyId.NameProperty, auto.PropertyId.ControlTypeProperty,
                     auto.PropertyId.IsEnabledProperty, auto.PropertyId.IsOffscreenProperty):
             cache.AddProperty(pid)
-        kinds = ia.CreateOrConditionFromArray(
-            [ia.CreatePropertyCondition(auto.PropertyId.ControlTypeProperty, t) for t in _KINDS])
+        conditions = [ia.CreatePropertyCondition(auto.PropertyId.ControlTypeProperty, t) for t in types]
+        kinds = conditions[0] if len(conditions) == 1 else ia.CreateOrConditionFromArray(conditions)
         root = ia.ElementFromHandle(hwnd)
         # One cross-process call with the properties cached: ~3x faster than walking the tree
         # (a full Chrome window: 0.15 s).
@@ -163,7 +166,7 @@ class UiaDesktop:
         for i in range(found.Length if found else 0):
             el = found.GetElement(i)
             name = (el.CachedName or "").strip()
-            if name and not el.CachedIsOffscreen:
+            if (name or el.CachedControlType == 50004) and not el.CachedIsOffscreen:
                 out.append((el, name, el.CachedControlType, bool(el.CachedIsEnabled)))
         return out
 
@@ -185,9 +188,11 @@ class UiaDesktop:
             import uiautomation as auto
 
             nth = 0
-            for el, name, type_id, _ in self._elements(hwnd):
+            for el, name, type_id, enabled in self._elements(hwnd):
                 if name[:120] == target.name and _KINDS[type_id] == target.kind:
                     if nth == target.nth:
+                        if not enabled:
+                            raise LookupError(target.name)
                         return self._activate(auto.Control.CreateControlFromElement(el), hwnd)
                     nth += 1
             raise LookupError(target.name)
@@ -221,6 +226,8 @@ class UiaDesktop:
         import ctypes
         ctypes.windll.user32.SetForegroundWindow(hwnd)
         time.sleep(0.15)
+        if ctypes.windll.user32.GetForegroundWindow() != hwnd:
+            raise LookupError("window is no longer in front")
         ctrl.Click(simulateMove=False)
         return "mouse"
 
@@ -381,8 +388,9 @@ class DesktopClickTool(Tool):
         return None
 
     # -- which window ----------------------------------------------------------------------
-    def _window(self, app: str | None) -> Window | None:
-        wins = self.backend.windows()
+    def _window(self, app: str | None, *, include_minimized: bool = False) -> Window | None:
+        wins = (self.backend.windows(include_minimized=True)
+                if include_minimized and isinstance(self.backend, UiaDesktop) else self.backend.windows())
         if not app:
             return next((w for w in wins if w.pid not in self._own), None)
         key = normalize(app)
@@ -454,9 +462,9 @@ class DesktopClickTool(Tool):
             return ToolResult(False, f"I couldn't find {_quote(args['target'])} in {win.app}.{tail}")
         if not hit.enabled:
             return ToolResult(False, f"{_quote(hit.name)} in {win.app} is greyed out right now.")
-        found = {"name": hit.name, "kind": hit.kind, "nth": hit.nth, "hwnd": win.hwnd, "app": win.app}
-        if before is not None and (before["name"], before["kind"], before.get("nth"), before["hwnd"]) != \
-                (found["name"], found["kind"], found["nth"], found["hwnd"]):
+        found = {"name": hit.name, "kind": hit.kind, "nth": hit.nth, "hwnd": win.hwnd,
+                 "app": win.app, "pid": win.pid, "page": hashlib.sha256(win.title.encode()).hexdigest()}
+        if before is not None and before != found:
             return ToolResult(False, _CHANGED)
         args["found"] = found
         return None

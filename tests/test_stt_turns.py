@@ -261,7 +261,7 @@ def test_the_service_passes_the_turn_on_then_keeps_it(tmp_path):
 def test_only_turns_said_to_nandi_are_kept(tmp_path, capsys):
     from nandi.voice_pipecat import _turn_keeper
 
-    config = _config(tmp_path)
+    config = _config(tmp_path, keep_turns=False, keep_turns_owner_only=False)
     assert _turn_keeper(config, None, None) is None                  # off by default
     wake = types.SimpleNamespace(addressed=lambda mine: mine or wake.awake, awake=False)
 
@@ -272,7 +272,23 @@ def test_only_turns_said_to_nandi_are_kept(tmp_path, capsys):
     assert not keeper.wanted("")
     wake.awake = True
     assert keeper.wanted("")
-    assert _turn_keeper(_config(tmp_path, keep_turns=True), None, None).wanted("")
+    enabled = _config(tmp_path, keep_turns=True, keep_turns_owner_only=False)
+    assert _turn_keeper(enabled, None, None).wanted("")
+
+
+def test_owner_only_collection_requires_verification_even_when_forced(tmp_path):
+    from nandi.voice_pipecat import _turn_keeper
+
+    config = _config(tmp_path, keep_turns=True, keep_turns_owner_only=True)
+    wake = types.SimpleNamespace(addressed=lambda mine: wake.awake, awake=True)
+    for force in (False, True):
+        assert _turn_keeper(config, wake, None, force=force) is None
+        assert _turn_keeper(config, None, object(), force=force) is None
+    assert not (tmp_path / "talk").exists()
+    keeper = _turn_keeper(config, wake, object())
+    assert keeper.wanted("owner") and not keeper.wanted("") and not keeper.wanted("guest")
+    wake.awake = False
+    assert not keeper.wanted("owner")
 
 
 def test_the_wake_gate_says_whether_speech_is_said_to_nandi():

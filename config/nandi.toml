@@ -1,6 +1,10 @@
 # Nandi configuration. Edit freely; a copy with defaults is created if this file is missing.
 # For machine-local overrides that git ignores, use config/nandi.local.toml (same keys).
 
+[privacy]
+# Enforced after local settings. See docs/LOCAL_ASSISTANT.md for restricted tools.
+local_only = true
+
 [app]
 name = "Nandi"
 wake_word = "hey nandi"
@@ -416,6 +420,7 @@ max_page_kb = 3000                       # bigger pages aren't read
 max_page_chars = 4000                    # page text given to the model
 browser = "default"                      # for open_website: default | chrome | edge | brave | firefox
 profile = ""                             # browser profile when you don't name one ("" = the browser's own)
+github_repo = ""                         # owner/repository for spoken GitHub shortcuts
 
 [mcp]
 # Tools from MCP (Model Context Protocol) servers. Which servers run and which of their tools
@@ -512,6 +517,8 @@ train_dir = "data/stt/train"
 # Only turns Nandi took as you talking to it (your voice, once enrolled); kept on this computer.
 # For one run instead: nandi voice --engine pipecat --keep-turns
 keep_turns = false
+# Suspend recording if the voice profile or speaker verification is unavailable.
+keep_turns_owner_only = false
 conversations_dir = "data/stt/conversations"
 # `nandi stt record --wake`: "Hey Nandi" on its own, said many ways (Parakeet often misses the
 # name said alone). A quarter join the test set (nandi bench: stt.wake_pct), the rest training.

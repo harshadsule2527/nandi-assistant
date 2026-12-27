@@ -15,6 +15,7 @@ import urllib.request
 from typing import Iterator
 
 from ..logging_setup import get_logger
+from .. import privacy
 from ..observability import set_attributes
 from .base import Message, ModelBackend, ToolCall
 from .hosts import LocalEndpoint
@@ -27,7 +28,30 @@ def is_cloud_model(name: str | None) -> bool:
     """True for Ollama cloud models ("glm-5.3-flash:cloud", "gpt-oss:120b-cloud"): they run
     on Ollama's servers, so prompts sent to them leave this machine."""
     name = (name or "").strip().lower()
-    return ":" in name and name.split(":", 1)[1].endswith("cloud")
+    return name.endswith((":cloud", "-cloud", ":cloud:latest", "-cloud:latest")) or (
+        ":" in name and name.split(":", 1)[1].endswith("cloud"))
+
+
+def require_local_model(host: str, model: str) -> None:
+    """Check the resolved model, including aliases, before sending any user content."""
+    if is_cloud_model(model):
+        raise RuntimeError("Cloud models are disabled.")
+    if not privacy.active():
+        return
+    if not privacy.local_url(host):
+        raise RuntimeError("Ollama must run on loopback.")
+    request = urllib.request.Request(
+        host.rstrip("/") + "/api/show", data=json.dumps({"model": model}).encode(),
+        headers={"Content-Type": "application/json"})
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(request, timeout=5) as response:
+            info = json.load(response)
+    except (OSError, ValueError) as exc:
+        raise RuntimeError("Could not verify local Ollama model. Check the installed weights.") from exc
+    if (not isinstance(info, dict) or info.get("remote_host") or info.get("remote_model")
+            or not info.get("model_info")):
+        raise RuntimeError("Ollama did not identify local model weights. Request blocked.")
 
 
 # What Ollama says when a model doesn't fit the memory it was given.
@@ -216,6 +240,7 @@ class OllamaBackend(ModelBackend):
 
     def _stream_once(self, payload: dict) -> Iterator[str | ToolCall]:
         model = payload["model"]
+        require_local_model(self.host, model)
         data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
             f"{self.host}/api/chat",

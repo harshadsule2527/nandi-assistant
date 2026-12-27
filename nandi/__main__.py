@@ -26,6 +26,7 @@ import argparse
 from . import __version__
 from .config import load_config
 from .logging_setup import setup_logging
+from . import privacy
 
 
 def _init_logging(config, service: str = "nandi", live: bool = False, tracing: bool = True) -> None:
@@ -68,6 +69,9 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         code = _main(argv)
+    except privacy.PrivacyError as exc:
+        print(f"Privacy check failed: {exc}")
+        return 2
     except KeyboardInterrupt:
         if not restart_requested():
             raise
@@ -127,7 +131,7 @@ def _main(argv: list[str] | None = None) -> int:
                         help="control run with echo cancellation and mic mute off")
 
     p_enroll = sub.add_parser("voice-enroll",
-                              help="Pipecat voice: teach Nandi your voice, so anything you say wakes it")
+                              help="Pipecat voice: teach Nandi your voice for follow-ups and optional voice wake")
     p_enroll.add_argument("--check", action="store_true",
                           help="score a few takes against your saved voice profile")
 
@@ -269,6 +273,7 @@ def _main(argv: list[str] | None = None) -> int:
     p_audit.add_argument("--no-run", action="store_true", help="only list the functions, run nothing")
     p_audit.add_argument("--timeout", type=float, default=60.0, help="seconds per command (default 60)")
 
+    sub.add_parser("privacy", help="show effective local-only policy and retention settings")
     sub.add_parser("version", help="print version")
 
     args = parser.parse_args(argv)
@@ -281,6 +286,14 @@ def _main(argv: list[str] | None = None) -> int:
             parser.print_help()
             return 0
 
+    config = load_config()
+    local_only = config.get("privacy", "local_only")
+    if local_only:
+        privacy.check_command(args)
+        privacy.activate(config)
+    if args.command == "privacy":
+        print("\n".join(privacy.report(config)))
+        return 0
     if args.command == "voice":
         if sum((args.real, args.sim, args.check)) > 1:
             p_voice.error("choose only one of --real, --sim and --check")
@@ -292,7 +305,6 @@ def _main(argv: list[str] | None = None) -> int:
             from .voice.factory import pipecat_readiness
             from .mcp_client import servers_from_config
             from .improve.cycle import improve_enabled, improve_level
-            config = load_config()
             details, issues = pipecat_readiness(config)
             print("Pipecat configuration check (no microphone or model started)")
             for detail in details:
@@ -304,13 +316,15 @@ def _main(argv: list[str] | None = None) -> int:
             if problems:
                 print("MCP configuration needs attention. Run nandi mcp for details.")
             for section, key in (("web", "enabled"), ("research", "enabled"),
-                                 ("dashboard", "keep_request_text"), ("stt", "keep_turns")):
+                                 ("dashboard", "keep_request_text"), ("stt", "keep_turns"),
+                                 ("stt", "keep_turns_owner_only")):
                 print(f"{section}.{key} = {config.get(section, key, default=False)}")
             print(f"Self-improvement enabled = {improve_enabled(config)}, level = {improve_level(config)}")
             for issue in issues:
                 print(f"Unavailable: {issue}")
             return int(bool(issues))
-    config = load_config()
+    if local_only and args.command in _RUNTIMES:
+        print("[local-only mode: internet and external actions blocked]", flush=True)
     service = args.command
     if args.command == "voice":
         service = f"voice-{args.engine}"
@@ -319,7 +333,7 @@ def _main(argv: list[str] | None = None) -> int:
                   tracing=args.command not in ("dashboard", "mic", "audit"))
     # Perform any waiting switchover BEFORE acquiring runtime or voice locks, so a re-exec
     # after a code change does not deadlock against the parent's own locks.
-    if args.command in _RUNTIMES and not getattr(args, "remote", None):
+    if not local_only and args.command in _RUNTIMES and not getattr(args, "remote", None):
         from .improve.restart import supervised
 
         if not supervised():
@@ -693,7 +707,9 @@ def _supervise(config, nandi_args: list[str]) -> int:
 
     return supervise(nandi_args, max_restarts=int(w("max_restarts", 5)),
                      window_secs=float(w("restart_window_mins", 10)) * 60, notify=deliver,
-                     rollback=rollback, on_give_up=on_give_up, before_start=before_start)
+                     rollback=None if config.get("privacy", "local_only") else rollback,
+                     on_give_up=on_give_up,
+                     before_start=None if config.get("privacy", "local_only") else before_start)
 
 
 if __name__ == "__main__":

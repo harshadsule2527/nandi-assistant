@@ -57,11 +57,13 @@ def build_registry(config, ltm=None) -> ToolRegistry:
 
     perms = load_permissions(config)
     store = ReminderStore(config.resolve_path(config.get("memory", "db_path", default="data/nandi.db")))
-    try:  # Nandi's own folder for documents it writes (also the default allow_write root)
-        perms.documents_dir().mkdir(parents=True, exist_ok=True)
-    except OSError:
-        pass
-    apps = AppIndex(aliases=perms.allowed_apps(), deny=perms.denied_apps())
+    local_only = config.get("privacy", "local_only", default=True)
+    if not local_only:
+        try:
+            perms.documents_dir().mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        apps = AppIndex(aliases=perms.allowed_apps(), deny=perms.denied_apps())
 
     from .web import OpenWebsiteTool, WebSettings, WebTool
     web = WebSettings.from_config(config)
@@ -71,11 +73,13 @@ def build_registry(config, ltm=None) -> ToolRegistry:
         from ..usage.tracker import UsageSettings, UsageStore
         usage = UsageSettings.from_config(config)
         usage_store = UsageStore(UsageSettings.db_path(config)) if usage.enabled else None
-    ics_path = config.get("calendar", "ics_path", default="")
+    raw_ics = str(config.get("calendar", "ics_path", default="") or "").strip()
+    ics_path = str(config.resolve_path(raw_ics)) if raw_ics else ""
 
     registry = ToolRegistry()
     registry.register(RemindersTool(store))
-    registry.register(FileLookupTool(perms))
+    if not local_only:
+        registry.register(FileLookupTool(perms))
     registry.register(CalendarReadTool(ics_path=ics_path))
     from .clock import ClockTool
     # "What time is it?": the PC's clock, fast path only (the 7B guessed the time; no
@@ -86,8 +90,13 @@ def build_registry(config, ltm=None) -> ToolRegistry:
     # time and the news, from the tools around it.
     registry.register(MorningBriefTool(BriefSettings.from_config(config), reminders=store,
                                        ics_path=ics_path, web=web_tool, usage=usage_store))
-    registry.register(web_tool)                 # news fast path; search/read only when [web] enabled
-    registry.register(OpenWebsiteTool(web))     # before files and apps: "open youtube.com", "... in chrome"
+    if not local_only:
+        registry.register(web_tool)
+        websites = OpenWebsiteTool(web)
+        if sys.platform == "win32":
+            from .browser_session import BrowserSessionTool
+            registry.register(BrowserSessionTool(websites, perms))
+        registry.register(websites)
     from .screen_read import ScreenReadTool, VisionSettings
     if VisionSettings.from_config(config).enabled:
         # "What's on my screen?" (local vision model). Its place in the model's tool list
@@ -102,25 +111,26 @@ def build_registry(config, ltm=None) -> ToolRegistry:
         # (3/3) and a reminder case (0/3 -> 3/3) got better; next to the system controls,
         # that command request was never run (0/3).
         registry.register(AppUsageTool(usage_store, enabled=usage.enabled))
-        from .desktop_click import DesktopClickTool
+        from .desktop_control import DesktopControlTool
         # "Click Save", "what can I click in Chrome": Windows UI Automation. Eval (3 runs per
         # case, 2026-12-15): in every position it made qwen2.5:7b answer "I already paid the
         # electricity bill, you can drop that reminder" with "Reminder removed" without
         # removing it; that phrasing is now on the reminders fast path, and with it no position
         # was worse than another (here and after file ops: 51/57 each; the rest is run-to-run noise).
-        registry.register(DesktopClickTool(perms))
-    registry.register(OpenFileTool(perms))      # before app launch: "open the file x" / "open x.pdf"
-    registry.register(AppLaunchTool(perms, index=apps))
-    registry.register(WriteDocumentTool(perms, index=apps))
-    registry.register(CommandRunnerTool(
-        perms,
-        timeout=float(config.get("tools", "command_timeout_secs", default=30)),
-        cwd=config.get("tools", "command_cwd", default="") or None,
-    ))
-    registry.register(FileOpsTool(perms))
-
-    from ..scheduler.notify import deliver
-    registry.register(build_coding_agent(config, perms, sink=deliver))
+        if not local_only:
+            registry.register(DesktopControlTool(perms))
+    if not local_only:
+        registry.register(OpenFileTool(perms))
+        registry.register(AppLaunchTool(perms, index=apps))
+        registry.register(WriteDocumentTool(perms, index=apps))
+        registry.register(CommandRunnerTool(
+            perms,
+            timeout=float(config.get("tools", "command_timeout_secs", default=30)),
+            cwd=config.get("tools", "command_cwd", default="") or None,
+        ))
+        registry.register(FileOpsTool(perms))
+        from ..scheduler.notify import deliver
+        registry.register(build_coding_agent(config, perms, sink=deliver))
 
     if sys.platform == "win32":  # volume, media, brightness, lock: Windows APIs
         from .system_control import SystemControlTool
@@ -142,4 +152,7 @@ def build_registry(config, ltm=None) -> ToolRegistry:
         registry.register(ForgetTool(ltm))          # before remember: "forget that ..."
         registry.register(RememberTool(ltm))
         registry.register(RecallTool(ltm, top_k=top_k, min_score=min_score))
+    if local_only:
+        from .local_only import LocalOnlyTool
+        registry.register(LocalOnlyTool(web_tool))
     return registry

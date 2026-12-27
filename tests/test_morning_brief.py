@@ -84,6 +84,31 @@ def test_good_morning_after_noon_is_just_a_greeting(stores):
     assert tool.match("brief me") == {}
 
 
+def test_next_item_combines_local_sources_without_firing(stores):
+    reminders = stores[0]
+    reminders.add("Email the plan", MORNING.replace(hour=10, minute=0).timestamp())
+    reminders.add("Untimed", None)
+    tool = _tool(stores)
+    answer = tool.run(tool.match("What's next?")).message
+    assert "Standup at 10 am, in 90 minutes" in answer
+    assert "Also at that time, Email the plan" in answer
+    assert "Untimed" not in answer and "Story" not in answer
+    assert len(reminders.pending()) == 2
+    reminders.add("Call home", (MORNING + dt.timedelta(minutes=5)).timestamp())
+    assert "Call home at 8:35 am, in 5 minutes" in tool.run(tool.match("ab kya hai")).message
+
+
+def test_next_item_handles_missing_calendar_and_old_reminders(stores):
+    tool = _tool(stores, ics=False)
+    stores[0].add("Old", (MORNING - dt.timedelta(minutes=2)).timestamp())
+    stores[0].add("Review", (MORNING + dt.timedelta(days=1)).timestamp())
+    message = tool.run({"next": True}).message
+    assert "Review tomorrow" in message and "Overdue reminder: Old" in message
+    assert "isn't connected" in message
+    tool.ics_path = str(stores[2] / "not-here.ics")
+    assert "couldn't read" in tool.run({"next": True}).message
+
+
 def test_the_whole_brief(stores):
     rem, use, _ = stores
     rem.add("pay rent", MORNING.replace(hour=18, minute=0).timestamp())

@@ -116,13 +116,16 @@ class FastEmbedEmbedder(Embedder):
             return False
 
     def _load(self):
+        from .. import privacy
         with self._lock:
             if self._engine is None:
                 from fastembed import TextEmbedding
                 kwargs = dict(model_name=self.model, cache_dir=self.cache_dir,
                               providers=["CPUExecutionProvider"])
                 cached = bool(self.cache_dir) and any(Path(self.cache_dir).glob("models--*"))
-                if cached:  # already downloaded: load from disk without touching the network
+                if privacy.active():
+                    self._engine = TextEmbedding(local_files_only=True, **kwargs)
+                elif cached:  # already downloaded: load from disk without touching the network
                     try:
                         self._engine = TextEmbedding(local_files_only=True, **kwargs)
                     except Exception:  # noqa: BLE001 - incomplete cache: fetch again below
@@ -171,6 +174,8 @@ class OllamaEmbedder(Embedder):
             return False
 
     def embed(self, text: str) -> list[float]:
+        from ..models.ollama_backend import require_local_model
+        require_local_model(self.host, self.model)
         payload = json.dumps({"model": self.model, "prompt": text}).encode("utf-8")
         req = urllib.request.Request(
             f"{self.host}/api/embeddings", data=payload,

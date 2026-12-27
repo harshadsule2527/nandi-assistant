@@ -258,7 +258,9 @@ def test_yes_after_the_window_changed_clicks_nothing():
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows tools")
 def test_registered_and_reached_by_its_phrases():
     from nandi.tools import build_registry
-    reg = build_registry(load_config())
+    config = load_config()
+    config.data["privacy"]["local_only"] = False  # exercise the external desktop tools
+    reg = build_registry(config)
     try:
         names = reg.names()
         # Its place in the model's tool list matters to qwen2.5:7b (see build_registry).

@@ -129,7 +129,7 @@ with any Python 3.11+. `--help` after any command lists its options.
 
 | Command | What it does |
 |---|---|
-| `.venv\Scripts\python -m nandi voice-enroll` | Teach Nandi your voice once, so anything you say wakes it. |
+| `.venv\Scripts\python -m nandi voice-enroll` | Teach Nandi your voice for follow-ups and optional voice wake. |
 | `.venv\Scripts\python -m nandi voice-enroll --check` | Score a few takes against your voice (try someone else, or the TV, too). |
 | `.venv\Scripts\python -m nandi echo-check --no-aec` | Speaker test, part 1: proves the mic can hear the speakers (should report pickups). |
 | `.venv\Scripts\python -m nandi echo-check` | Speaker test, part 2: does Nandi hear itself while talking? (0 is the goal). |
@@ -538,9 +538,11 @@ problems tuning can't fix, such as the start of a turn cut off or Nandi's voice 
   `nandi voice --engine pipecat --keep-turns` for one session. Each turn is saved exactly as
   the recogniser got it (16 kHz, with the second of room before you spoke), with what it
   heard, in `[stt] conversations_dir` (`data/stt/conversations/<session>/`). Only turns Nandi
-  took as you talking to it are kept. Once you've enrolled your voice, that's your voice while
-  it's awake or waking; not the TV, a guest, or anything after "go to sleep". Without a
-  voice profile, it's every turn while Nandi is awake, so delete a guest's turns in review.
+  took as you talking to it are kept. To require a speaker match, set
+  `keep_turns_owner_only = true` under `[stt]` in `config/nandi.local.toml`. This disables
+  collection if the verifier or wake gate is unavailable, even with `--keep-turns`.
+  Otherwise, without a voice profile, every turn while awake is kept. Speaker matching
+  can make mistakes and clips can include nearby sounds. Review before training.
   Like all of `data/`, they stay on this computer and out of git.
 - **Reviewing** (`nandi stt review`): what Nandi heard is the thing being tested, so it
   can't be the reference text, and training on it would teach the recogniser its own
@@ -688,13 +690,19 @@ closes it.
 
 With the Pipecat engine, Nandi can wake whenever **you** talk to it, in any words: "are you
 there", "listen", "suno", "kidhar ho", or straight to a request. No wake phrase is needed.
-Teach it your voice once (about a minute: you read six short lines, in English and Hindi):
+To enroll or recalibrate, stop Nandi and run this command in a quiet room.
 
 ```powershell
 .venv\Scripts\python -m nandi voice-enroll
 ```
 
-From then on, each thing the mic hears while Nandi is asleep is compared with your voice
+Check the microphone shown on screen. Read the six lines at your usual distance and
+pause after each one. Nandi waits for the pause, up to ten seconds per take. It checks
+each line against the other five, then tests two new sentences. If any score misses
+the threshold, your existing profile stays in place. On success Nandi backs up any
+previous profile beside the new one and prints both paths. Start Nandi to use it.
+
+With voice wake enabled, each thing the mic hears while Nandi is asleep is compared with your voice
 profile. This uses a speaker-recognition model (CAM++, run by `sherpa-onnx` on the CPU, about
 29 MB, downloaded once into `models/speaker`), takes about 50 ms, runs alongside speech recognition,
 and works in any language. Other voices (the TV, other people, Nandi's own voice) still need
@@ -714,9 +722,15 @@ guest's "Hey Nandi" open Nandi to everyone, set `guests_can_wake = true`.
 How well the check separates you from others (measured 2026-12-18 against the 12-03
 profile): your 70 recorded sentences scored 0.67-0.92, 69 of them at or above 0.68; 12
 other voices (Nandi's TTS voices, standing in for other people) scored 0.38-0.64, none at
-0.68. Nobody has measured it with a TV in the room yet. If Nandi ignores you while it's
-awake, say "Hey Nandi" with your request ("Hey Nandi, open YouTube"): a wake phrase always
-gets through.
+0.68. Nobody has measured it with a TV in the room yet.
+
+**If Nandi wakes up but ignores your next sentence**, check the dashboard's last voice
+outcome. If it says "Voice not recognised as yours", Nandi heard speech but the speaker
+check rejected it. While Nandi is awake for you, repeating "Hey Nandi" won't bypass
+that check. If this started after enabling automatic microphone gain, try
+`auto_gain_control = false` under `[voice]` in `config/nandi.local.toml` and restart
+Nandi. This keeps echo cancellation and owner-only follow-ups in place. Use the check
+below with a few full sentences at your usual distance before changing the threshold.
 
 Said alone, "yeah", "okay", "so", "um", "right" and similar are ignored (the terminal shows
 `[ignored: only a filler word]`), unless Nandi has just asked you something or is waiting
@@ -875,6 +889,54 @@ skipped: the click goes to the app you were using. Some apps don't show Windows 
 them: WhatsApp, Claude and other web-view apps often expose only unnamed panes, and Nandi
 says so instead of guessing where to click. The model can use the same clicks
 (`click_in_app`, `list_buttons`) for longer requests ("accept the cookie popup in Edge").
+
+**Working in a browser or Windows app**
+
+Say "Hey Nandi", wait for the reply, and try one of these commands.
+
+| Task | Example |
+|---|---|
+| Manage windows | "List open windows", "Switch to Chrome", "Maximize Chrome", "Minimize Notepad", "Restore Notepad" |
+| Explore a page | "What can I click in Chrome?", "Scroll down in Chrome", "List fields in Chrome" |
+| Follow several steps | "Switch to Chrome then click Issues then click New issue" |
+| Fill an empty field | "Type Audio cuts out into the Title field in Chrome" or "Type Hello into the focused field" |
+| Ask for guided clicks | "Screen task in Chrome, find the pull requests for this repository" |
+| Reuse Chrome | "Open the existing Chrome", "List Chrome profiles", "Open the first profile" |
+| Inspect and select tabs | "List Chrome tabs", "Switch to the GitHub tab", "Open the second tab" |
+| Continue in GitHub | "Log in to GitHub", "Open GitHub repositories", "Repositories tab" |
+| Navigate GitHub | "Search GitHub for Windows automation", "Open GitHub notifications", "Open Nandi issues in Chrome", "Open Nandi pull request 42" |
+
+For repository shortcuts, set `github_repo = "OWNER/REPOSITORY"` under `[web]` in
+`config/nandi.local.toml` and restart. Say the repository name in place of "Nandi".
+These commands open pages in your browser using your existing sign-in. Opening the new
+issue form leaves it unpublished.
+
+On Windows, "open Chrome" brings an existing window to the front when possible.
+Use "open the profile named Work" to choose a profile. Nandi reads Chrome's local
+profile list and asks before using a numbered or approximate match. Say "yes" only
+if the name is right. GitHub shortcuts reuse the requested profile in that session.
+Complete sign-in and two-factor authentication yourself in Chrome.
+
+"Repositories tab" uses the owner from `github_repo`, which can be different from the
+signed-in account. Nandi checks the foreground Chrome address and looks for GitHub's
+repository filter before reporting that the page loaded. A matching address alone
+is reported separately. Tab selection checks the selected tab again after switching.
+Both checks depend on Windows accessibility support. Localized labels, a hidden
+toolbar or a changed page layout can prevent verification.
+
+Separate up to six explicit steps with "then". A failed step stops the sequence. Text
+entry and sensitive clicks such as Create issue, Commit changes and Merge pull request
+require a separate yes. Say "no" to cancel the rest. Text entry sets an empty, editable
+Windows accessibility field directly and checks the result. It skips password fields.
+Some web editors and custom controls don't expose a usable field or scrolling action.
+Use the label returned by "list fields" and keep the target window open.
+
+For a screen task, open the page first. Try "In Chrome, find the issues section" or
+"On this page, find the pull requests". The local Ollama model chooses one visible
+control at a time from its labels. Nandi asks before each proposed click and looks at
+the controls again afterward, up to six clicks. Check the app and label before saying
+yes. A click doesn't establish that the website completed a transaction. Use
+"What's on my screen?" to read the result.
 
 ```toml
 [filesystem]

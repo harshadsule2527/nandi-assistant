@@ -6,8 +6,9 @@ it (16 kHz mono, with the second of room before you spoke), with what it heard, 
 ``[stt] conversations_dir``: ``data/stt/conversations/<session>/clip-NNN.wav`` and ``.json``.
 "Took as you talking to it": once you've enrolled your voice, only turns in your voice while
 Nandi is awake or your voice is waking it. Not the TV or a guest, and nothing while it sleeps
-after "go to sleep". Without a voice profile, every turn while it's awake (then a guest's
-turns are kept too; delete them in review). Like all of ``data/``, it stays on this computer.
+after "go to sleep". With ``keep_turns_owner_only = true``, recording stops if verification
+is unavailable. Otherwise, without a voice profile, every turn while awake is kept.
+Like all of ``data/``, it stays on this computer.
 
 **Reviewing** (``nandi stt review``): what Nandi heard can't be used as the right text. It's
 the very thing being tested, and training on it would teach the recogniser its own mistakes.

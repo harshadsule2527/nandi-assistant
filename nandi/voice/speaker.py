@@ -51,6 +51,9 @@ def ensure_model(model_dir: Path) -> Path:
     path = Path(model_dir) / MODEL_FILE
     if path.exists():
         return path
+    from .. import privacy
+    if privacy.active():
+        raise FileNotFoundError(f"Local-only mode needs the speaker model at {path}")
     from huggingface_hub import hf_hub_download
 
     log.info("downloading the speaker model", extra={"file": MODEL_FILE})

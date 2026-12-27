@@ -53,7 +53,10 @@ class _JsonFormatter(logging.Formatter):
             if ids:
                 payload["trace_id"], payload["span_id"] = ids
         # Include any structured extras attached via logger.info(..., extra={...}).
+        from . import privacy
         for key, val in record.__dict__.items():
+            if key == "heard" and privacy.active():
+                continue
             if key not in _RESERVED and not key.startswith("_"):
                 payload[key] = val
         # Secrets (keys, tokens, passwords) never reach the log file: each string value is

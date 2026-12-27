@@ -106,9 +106,8 @@ _WS_EX_TOOLWINDOW = 0x00000080
 _GWL_EXSTYLE = -20
 
 
-def app_windows() -> list[int]:
-    """Windows you can see and switch to, front to back: visible, not minimized, not
-    cloaked, titled, not a tool window, not the desktop or the taskbar."""
+def app_windows(*, include_minimized: bool = False) -> list[int]:
+    """Titled app windows, front to back. Include minimized windows only on request."""
     if sys.platform != "win32":
         return []
     user32 = ctypes.windll.user32
@@ -117,7 +116,7 @@ def app_windows() -> list[int]:
     proc = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
 
     def visit(hwnd, _):
-        if (user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd)
+        if (user32.IsWindowVisible(hwnd) and (include_minimized or not user32.IsIconic(hwnd))
                 and not (user32.GetWindowLongW(hwnd, _GWL_EXSTYLE) & _WS_EX_TOOLWINDOW)
                 and window_class(hwnd) not in DESKTOP_CLASSES
                 and window_title(hwnd) and not _cloaked(hwnd)):

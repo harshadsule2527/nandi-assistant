@@ -18,6 +18,9 @@ from typing import Any
 # Defaults are mirrored in config/nandi.toml; kept here so Nandi runs even if that
 # file is deleted. Keep the two in sync when you change defaults.
 _DEFAULT_NANDI_TOML = """\
+[privacy]
+local_only = true
+
 [app]
 name = "Nandi"
 wake_word = "hey nandi"
@@ -245,6 +248,7 @@ max_page_kb = 3000
 max_page_chars = 4000
 browser = "default"
 profile = ""
+github_repo = ""
 
 [research]
 enabled = false
@@ -289,6 +293,7 @@ db_path = "data/improve.db"
 [stt]
 train_dir = "data/stt/train"
 keep_turns = false
+keep_turns_owner_only = false
 conversations_dir = "data/stt/conversations"
 wake_dir = "data/stt/wake"
 runs_dir = "data/stt/runs"
@@ -381,6 +386,9 @@ def load_config() -> Config:
     if extra:
         with Path(extra).open("rb") as fh:
             data = _deep_merge(data, tomllib.load(fh))
+
+    from .privacy import apply_policy
+    apply_policy(data)
 
     # Ensure runtime directories exist.
     (root / data.get("logging", {}).get("dir", "logs")).mkdir(parents=True, exist_ok=True)

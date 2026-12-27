@@ -243,8 +243,9 @@ def start_self_healing(config, notifier=None) -> SelfHealing:
         # Phase 6: the daily try-prove-adopt cycle (when on) and the probation watch (always:
         # an adopted change is watched, and undone if it made Nandi worse, even if you turn
         # self-improvement off afterwards).
-        schedule_improve(config, sched, _notify if config.get("improve", "notify", default=True) else None,
-                         guard=shared)
+        if not config.get("privacy", "local_only"):
+            schedule_improve(config, sched, _notify if config.get("improve", "notify", default=True) else None,
+                             guard=shared)
         sched.start()
         healing.scheduler = sched
         log.info("self-healing started", extra={"jobs": sched.job_names(),
