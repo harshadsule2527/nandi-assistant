@@ -29,6 +29,8 @@ def build_orchestrator(config) -> Orchestrator:
         ltm = LongTermMemory(db_path, build_embedder(config))
 
     registry = build_registry(config, ltm=ltm)
+    from .tools.checkpoint import CheckpointTool
+    registry.register(CheckpointTool(memory))
     manager = start_mcp(config)  # MCP servers from config/permissions.toml
     if manager is not None:
         # A provider, not a fixed list: a server that reconnects later still gets its tools offered.

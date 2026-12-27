@@ -39,7 +39,7 @@ VERDICTS = ("pass", "fail", "not-testable", "manual")
 # checked to be registered (`--help`).
 SAFE_RUN = frozenset({
     "version", "health", "status", "usage", "diagnose list", "snapshot list",
-    "improve", "improve cases", "research", "stt status", "voice --check",
+    "improve", "improve cases", "research", "stt status", "voice --check", "privacy",
 })
 
 # Why a command isn't run, by its first word. A human is needed ("manual") or it acts on

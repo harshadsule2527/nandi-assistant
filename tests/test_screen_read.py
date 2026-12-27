@@ -378,7 +378,9 @@ def test_registered_with_the_rewarm_hook(monkeypatch):
     from nandi import app
     from nandi.tools import build_registry
 
-    names = build_registry(load_config()).names()
+    config = load_config()
+    config.data["privacy"]["local_only"] = False
+    names = build_registry(config).names()
     # Its place in the model's tool list matters to qwen2.5:7b (see build_registry).
     assert names.index("screen_read") == names.index("open_website") + 1
     seen = {}

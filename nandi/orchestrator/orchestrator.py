@@ -942,6 +942,8 @@ class Orchestrator:
 
     def _run_tool(self, tool: Tool, args: dict, session: str,
                   cancelled: Callable[[], bool] = _never) -> str:
+        if tool.name == "checkpoint":
+            args = {**args, "session": session}
         # Validate first: a tool may work out there what it would act on (desktop_click finds
         # the control), and whether to ask depends on that ("Delete" asks, "Back" doesn't).
         voice = _voice_turn.get()
@@ -971,7 +973,8 @@ class Orchestrator:
         # A second-language decode can keep the verb but change a name or a number.
         # Read the proposed change back through the same expiring confirmation gate.
         clarify = (voice and voice.confirm_mixed and tool.name not in
-                   {"clock", "calendar_read", "file_lookup", "app_usage", "recall", "morning_brief"}
+                     {"clock", "calendar_read", "file_lookup", "app_usage", "recall", "morning_brief",
+                      "checkpoint", "local_only"}
                    and not (tool.name == "reminders" and args.get("op") == "list"))
         if self._needs_confirmation(action) or clarify:
             action = action or "voice_review"

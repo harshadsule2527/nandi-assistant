@@ -14,9 +14,14 @@ Nandi is **source-available** under the
 noncommercial use. It is not open source, because commercial use is not allowed without the
 owner's permission. The [LICENSE](LICENSE) file is the binding text.
 
+**Local-only mode is on by default.** Run `python -m nandi privacy` to see the
+effective settings. [Local assistant review and roadmap](docs/LOCAL_ASSISTANT.md)
+explains which features are available and what still needs isolation.
+
 ## Features
 
-Built so far (all commands are listed under [Commands](#commands)):
+Built so far, including optional features disabled in local-only mode
+([Commands](#commands)):
 
 - **Voice:** wake by name or by your voice, speech recognition and speech output on the CPU,
   talking over Nandi to interrupt it.
@@ -39,15 +44,18 @@ separate trading app).
 
 ## Privacy
 
-Nandi uses local inference by default and refuses Ollama `:cloud` models. The shared settings
-disable web search and scheduled research. Opening a website still contacts that site.
-Model downloads, package trials and external tools can also use the network. The configured
-time server uses the local clock and may download its package through `uvx` on first launch.
-Review `config/permissions.toml` before enabling additional MCP servers.
+The local-only CLI restricts Python socket access to loopback and checks Ollama model
+metadata before sending prompts. It disables web and browser tools, external program
+and file actions, MCP, research, improvement trials and automatic turn recording.
+Use already installed model files. External programs, native libraries and folders synced
+by Windows need separate controls. This setting does not configure a firewall.
 
-Conversation history and diagnostics are local. By default the dashboard retains the first
-200 redacted characters of requests in traces. Set `[dashboard] keep_request_text = false`
-to disable that field. Keeping voice recordings for review is a separate opt-in.
+Conversation history, memories, reminders, app usage, diagnostics and snapshots can
+remain on disk. Local-only mode omits request previews from turn traces. It does not
+erase existing data. Ask "Are you offline?" or "What's next?" for a local status or
+your next timed reminder or calendar event. A local calendar requires an iCalendar file.
+Say “Save my place, review the microphone tests” and confirm. Next time, ask
+“Where did we leave off?” in the same session. Each session has one local checkpoint.
 Run `python -m nandi voice --engine pipecat --check` to inspect the effective settings,
 configured servers and speech assets without starting the microphone or loading models.
 
@@ -97,6 +105,10 @@ Voice, the dashboard and the other commands are described under [Commands](#comm
   `.[usage]` (app usage), `.[privacy]` (secret redaction), `.[web]` (internet access). Each feature falls back to a simpler built-in version when its extra is missing.
 - **Ollama** (optional, for real answers): https://ollama.com. Without it, Nandi
   automatically uses an offline **mock backend** so you can still run the whole pipeline.
+
+The command reference below covers the full installation. In local-only mode
+research, software changes and external tools remain disabled even when a command
+description lists them. Check the effective policy with `python -m nandi privacy`.
 
 ## Commands
 
@@ -216,8 +228,9 @@ or "take your time" to use the bigger model.
 .venv\Scripts\python -m nandi autostart on     # every time you log in to Windows
 ```
 
-That is the only command needed: nothing else has to be started by hand. However Nandi runs
-(voice, chat, `serve`), it starts every background feature with it:
+Voice, chat and `serve` start the enabled background jobs. The following table includes
+optional jobs. Local-only mode disables research, trials, automatic switchovers and
+automatic rollback to a previous configuration.
 
 | While you talk | At the next quiet moment |
 |---|---|
@@ -1066,6 +1079,9 @@ processes don't count twice: only the one running the background jobs samples. N
 about 10 ms.
 
 ## Internet: search, news, websites
+
+This entire section requires local-only mode to be off. Web and browser actions can
+send queries and personal data outside the PC.
 
 Nandi can look things up online, but it is local-first, so this is **off until you set
 `[web] enabled = true`** in `config/nandi.toml` (then restart Nandi; it needs

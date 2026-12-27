@@ -74,6 +74,7 @@ def test_voice_models_load_from_disk_without_going_online(monkeypatch):
     from huggingface_hub.errors import LocalEntryNotFoundError
 
     from nandi.voice.tts_pipecat import offline_first
+    monkeypatch.setattr("nandi.privacy.active", lambda: False)
 
     seen = []
 
@@ -96,6 +97,12 @@ def test_voice_models_load_from_disk_without_going_online(monkeypatch):
 
     assert offline_first(first_run) == "downloaded" and tries == [True, before]
     assert constants.HF_HUB_OFFLINE == before
+    monkeypatch.setattr("nandi.privacy.active", lambda: True)
+    tries.clear()
+    with pytest.raises(LocalEntryNotFoundError):
+        offline_first(first_run)
+    assert tries == [True] and constants.HF_HUB_OFFLINE == before
+    monkeypatch.setattr("nandi.privacy.active", lambda: False)
     monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
     with pytest.raises(LocalEntryNotFoundError):
         offline_first(first_run)

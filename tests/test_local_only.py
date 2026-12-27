@@ -23,7 +23,7 @@ def test_policy_overrides_machine_and_trial_settings(tmp_path, monkeypatch):
         "[web]\nenabled=true\n[research]\nenabled=true\n[mcp]\nenabled=true\n"
         "[stt]\nkeep_turns=true\n[dashboard]\nkeep_request_text=true\n")
     extra = tmp_path / "trial.toml"
-    extra.write_text("[improve]\nenabled=true\n")
+    extra.write_text("[privacy]\nlocal_only=false\n[improve]\nenabled=true\n")
     monkeypatch.setenv("NANDI_CONFIG_EXTRA", str(extra))
     config = load_config()
     assert config.get("privacy", "local_only") is True
@@ -102,6 +102,14 @@ for event, args in [('socket.getaddrinfo', ('example.invalid', 443)),
 """
     subprocess.run([sys.executable, "-c", code], check=True, timeout=15,
                    env={**os.environ, "NANDI_HOME": str(tmp_path)})
+
+
+def test_missing_speech_model_does_not_download(monkeypatch, tmp_path):
+    from nandi.voice.asr import ensure_model
+    monkeypatch.setattr(privacy, "active", lambda: True)
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: pytest.fail("unexpected download"))
+    with pytest.raises(FileNotFoundError, match="Local-only"):
+        ensure_model(tmp_path / "sherpa-onnx-missing")
 
 
 @pytest.mark.parametrize("metadata", [{}, {"remote_host": "remote", "model_info": {"x": 1}},

@@ -28,8 +28,8 @@ def is_cloud_model(name: str | None) -> bool:
     """True for Ollama cloud models ("glm-5.3-flash:cloud", "gpt-oss:120b-cloud"): they run
     on Ollama's servers, so prompts sent to them leave this machine."""
     name = (name or "").strip().lower()
-    return name.endswith((":cloud", "-cloud", ":cloud:latest", "-cloud:latest")) or (
-        ":" in name and name.split(":", 1)[1].endswith("cloud"))
+    name = name.removesuffix(":latest")
+    return name.endswith("-cloud") or (":" in name and name.split(":", 1)[1].endswith("cloud"))
 
 
 def require_local_model(host: str, model: str) -> None:

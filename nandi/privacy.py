@@ -42,7 +42,7 @@ def apply_policy(data: dict) -> None:
         if not isinstance(url, str) or not local_url(url):
             raise PrivacyError(f"{section} must be a loopback HTTP(S) origin in local-only mode")
     ics = data.get("calendar", {}).get("ics_path", "")
-    if str(ics).replace("\\", "/").startswith("//") or "://" in str(ics):
+    if str(ics).strip().replace("\\", "/").startswith("//") or "://" in str(ics):
         raise PrivacyError("calendar.ics_path must be a local file in local-only mode")
 
 

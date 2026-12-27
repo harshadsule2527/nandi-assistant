@@ -294,7 +294,9 @@ def test_registered_before_memory_and_still_reached_by_its_phrases(tmp_path):
     from nandi.tools import build_registry
     ltm = LongTermMemory(tmp_path / "ltm.db", HashingEmbedder())
     try:
-        registry = build_registry(load_config(), ltm=ltm)
+        config = load_config()
+        config.data["privacy"]["local_only"] = False
+        registry = build_registry(config, ltm=ltm)
         names = registry.names()
         # Its place in the model's tool list matters to qwen2.5:7b (see build_registry).
         assert names.index("system_control") == names.index("forget") - 1

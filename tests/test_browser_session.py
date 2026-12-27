@@ -249,7 +249,9 @@ def test_registration():
     import sys
     if sys.platform != "win32":
         pytest.skip("Windows only")
-    registry = build_registry(load_config())
+    config = load_config()
+    config.data["privacy"]["local_only"] = False
+    registry = build_registry(config)
     for text in ("Nandi, open the first profile.", "Open the profile with name bharsh.",
                  "Open Chrome for me.", "Repositories Tab.", "Uh just login to my github.",
                  "Inside GitHub, I want you to open repositories.", "open the existing Chrome"):

@@ -22,6 +22,10 @@ CREATE TABLE IF NOT EXISTS messages (
     ts         REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session, id);
+CREATE TABLE IF NOT EXISTS checkpoints (
+    session TEXT PRIMARY KEY,
+    note TEXT NOT NULL
+);
 """
 
 
@@ -57,6 +61,21 @@ class MemoryStore:
                 (session, int(limit)),
             ).fetchall()
         return [Message(role=r["role"], content=r["content"]) for r in reversed(rows)]
+
+    def checkpoint(self, session: str) -> str | None:
+        with self._lock:
+            row = self._conn.execute("SELECT note FROM checkpoints WHERE session = ?", (session,)).fetchone()
+        return row["note"] if row else None
+
+    def set_checkpoint(self, session: str, note: str | None) -> None:
+        """An explicit bookmark survives context truncation and application restarts."""
+        from ..redact import redact
+        with self._lock, self._conn:
+            if note is None:
+                self._conn.execute("DELETE FROM checkpoints WHERE session = ?", (session,))
+            else:
+                self._conn.execute("INSERT OR REPLACE INTO checkpoints(session, note) VALUES (?, ?)",
+                                   (session, redact(note)))
 
     def last_id(self, session: str) -> int:
         """Latest message row id for ``session`` (0 when empty)."""

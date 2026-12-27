@@ -106,6 +106,13 @@ class ToolRegistry:
         # command too, so they take the fast path instead of depending on the
         # model to call the tool.
         tools = self.tools
+        # A bookmark can quote another command. Keep its text out of action parsers.
+        if "save my place" in text.lower():
+            for tool in tools:
+                if tool.name == "checkpoint":
+                    args = tool.match(text) or tool.match(strip_politeness(text))
+                    if args is not None:
+                        return tool, args
         # Keep the spoken task separate from its explicit time through confirmation.
         if request := hinglish.reminder(text):
             if request.question:

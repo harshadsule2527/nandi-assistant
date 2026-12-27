@@ -385,7 +385,10 @@ def load_config() -> Config:
     extra = os.environ.get(EXTRA_CONFIG_ENV)
     if extra:
         with Path(extra).open("rb") as fh:
-            data = _deep_merge(data, tomllib.load(fh))
+            overlay = tomllib.load(fh)
+        # A benchmark or trial must not be able to opt out on the user's behalf.
+        overlay.pop("privacy", None)
+        data = _deep_merge(data, overlay)
 
     from .privacy import apply_policy
     apply_policy(data)

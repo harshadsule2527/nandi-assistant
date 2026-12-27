@@ -52,9 +52,31 @@ def pytest_configure(config) -> None:
         _saved_overlay = os.environ.pop("NANDI_CONFIG_EXTRA", None)
     shutil.copytree(REPO / "config", _home / "config",
                     ignore=shutil.ignore_patterns("*.local.toml") if defaults else None)
+    aliases = {}
     for name in _SHARED:
         if (REPO / name).is_dir():
-            _link_dir(_home / name, REPO / name)
+            try:
+                _link_dir(_home / name, REPO / name)
+            except PermissionError:
+                # Restricted Windows environments may deny both junctions and
+                # symlinks. Redirect only these read-only assets in the test home.
+                aliases[_home / name] = REPO / name
+    if aliases:
+        from unittest.mock import patch
+        from nandi.config import Config
+
+        original = Config.resolve_path
+
+        def resolve_asset(self, relative):
+            path = original(self, relative)
+            for link, target in aliases.items():
+                if path.is_relative_to(link) and ".." not in path.parts:
+                    return target / path.relative_to(link)
+            return path
+
+        redirect = patch.object(Config, "resolve_path", resolve_asset)
+        redirect.start()
+        config.add_cleanup(redirect.stop)
     os.environ["NANDI_HOME"] = str(_home)
 
 

@@ -5,6 +5,7 @@ end-to-end check."""
 from __future__ import annotations
 
 import json
+import shlex
 from pathlib import Path
 
 import numpy as np
@@ -139,7 +140,9 @@ def _fake_training(events=("gpu", "stock", "epoch", "best", "exporting", "export
     calls = []
 
     def run(cmd, log_path, on_event):
-        out = Path(cmd[6].split("--out ")[1].split(" ")[0].replace("/mnt/", "").replace("/", ":/", 1))
+        # The real shell strips quotes around paths containing spaces or punctuation.
+        argv = shlex.split(cmd[6])
+        out = Path(argv[argv.index("--out") + 1].replace("/mnt/", "").replace("/", ":/", 1))
         out.mkdir(parents=True, exist_ok=True)
         (out / "tokens.txt").write_text("x 0\n", encoding="utf-8")
         log_path.write_text("training...\n", encoding="utf-8")
@@ -334,6 +337,9 @@ def test_the_cli_has_stt_train(monkeypatch):
     import nandi.stt.train as stt_train
 
     seen = {}
+    config = load_config()
+    config.data["privacy"]["local_only"] = False
+    monkeypatch.setattr(cli, "load_config", lambda: config)
     monkeypatch.setattr(stt_train, "train", lambda config, **k: seen.update(k) or 0)
     assert cli.main(["stt", "train", "--dry-run", "--from", "data/stt/rejected", "--epochs", "3"]) == 0
     assert seen == {"dry_run": True, "source": "data/stt/rejected", "epochs": 3, "batch": None,

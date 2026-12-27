@@ -179,6 +179,7 @@ def _archive(name: str, folder_name: str | None = None) -> bytes:
 
 def test_ensure_model_downloads_a_released_model_once(tmp_path, monkeypatch):
     import urllib.request
+    monkeypatch.setattr("nandi.privacy.active", lambda: False)
 
     name = "sherpa-onnx-test-model"
     asked = []
@@ -198,6 +199,7 @@ def test_ensure_model_downloads_a_released_model_once(tmp_path, monkeypatch):
 
 def test_ensure_model_refuses_what_it_cannot_download(tmp_path, monkeypatch):
     import urllib.request
+    monkeypatch.setattr("nandi.privacy.active", lambda: False)
 
     with pytest.raises(FileNotFoundError):
         ensure_model(tmp_path / "my-own-model")      # not a sherpa-onnx release

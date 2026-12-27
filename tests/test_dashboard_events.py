@@ -277,7 +277,11 @@ def test_turn_span_keeps_the_request_unless_turned_off(store, tmp_path):
     provider.add_span_processor(SimpleSpanProcessor(SQLiteSpanExporter(store)))
     install_provider(provider)
     try:
-        orch = Orchestrator(load_config(), MockBackend(), MemoryStore(tmp_path / "m.db"))
+        config = load_config()
+        assert config.get("dashboard", "keep_request_text") is False
+        config.data["privacy"]["local_only"] = False
+        config.data["dashboard"]["keep_request_text"] = True
+        orch = Orchestrator(config, MockBackend(), MemoryStore(tmp_path / "m.db"))
         "".join(orch.handle_stream(f"remember the key {SECRET}", "s"))
         orch.keep_request_text = False
         "".join(orch.handle_stream("hello there", "s"))
