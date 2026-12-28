@@ -3,7 +3,7 @@
 Nandi takes a screenshot of the monitor you're working on (the one holding the active
 window), keeps it in memory only, and asks the vision model on the local Ollama
 (``[vision] model``, qwen3-vl:4b-instruct) about it. The picture is never written to disk,
-logged or sent anywhere else; the audit log records only the question. Ollama ``:cloud``
+logged or sent anywhere else. The audit log records only status. Ollama ``:cloud``
 models are refused, because they would send it off the PC.
 
 Understands, on the fast path:
@@ -152,10 +152,20 @@ _ON_SCREEN = re.compile(
     rf"summari[sz]e|read)\b.*\b(?:on|in)\s+{_SCREEN}\b.*)", re.IGNORECASE)
 
 
+def visual_context(text: str) -> bool:
+    """Only the user's turn can establish a reason to ask for screen access."""
+    if re.search(r"\b(?:don['’]?t|do not|never|without|mat|nahi|nahin|no)\b", text, re.I):
+        return False
+    return bool(re.search(r"\b(?:screen|display|monitor|window|screenshot|"
+                          r"this (?:error|page|dialog|message)|looking at|seeing)\b", text, re.I))
+
+
 def parse(text: str) -> dict | None:
     """``{"question": ...}`` for a request about the screen, else None."""
     t = re.sub(r"\s+", " ", text.replace("’", "'")).strip().rstrip("?.!").strip()
     t = re.sub(r"^(?:(?:hey|hi|ok|okay)\s+)?nandi[\s,]+", "", t, flags=re.IGNORECASE)
+    if not visual_context(t):
+        return None
     if _BARE.fullmatch(t):
         return {"question": DEFAULT_QUESTION}
     m = _LOOK_AND.fullmatch(t)
@@ -201,7 +211,7 @@ class VisionSettings:
 class ScreenReadTool(Tool):
     name = "screen_read"
     description = "Look at the user's screen (a local screenshot) and answer about it."
-    confirm_action = None
+    confirm_action = "screen_capture"
     answers_directly = True   # its message is the reply; the turn ends there (see module doc)
 
     def __init__(self, settings: VisionSettings, backend=None,
@@ -253,8 +263,8 @@ class ScreenReadTool(Tool):
         return [function_spec(
             "look_at_screen",
             "Look at the user's screen right now (a private screenshot that stays on this PC) "
-            "and answer about it. Use it whenever the user refers to something they can see: "
-            "'this error', 'this page', 'what am I looking at', 'read this'.",
+            "and answer about it. Only request this when the user asks to inspect visible "
+            "content. Never use it for general advice. Requires separate consent each time.",
             {"question": {"type": "string",
                           "description": "The user's request about the screen, in their words."}},
             ["question"],
@@ -267,7 +277,7 @@ class ScreenReadTool(Tool):
         return {"question": question or DEFAULT_QUESTION}
 
     def describe(self, args: dict) -> str:
-        return "look at your screen"
+        return "take one screenshot of your active monitor for local analysis"
 
     def heads_up(self, args: dict) -> str | None:
         """Said before it runs: looking takes a few seconds, longer while the model loads."""

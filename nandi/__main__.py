@@ -149,7 +149,11 @@ def _main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("health", help="run Nandi's health checks now (exit code 1 if any fail)")
 
-    sub.add_parser("brief", help="your morning brief: today's calendar, reminders, yesterday's PC time, news")
+    p_brief = sub.add_parser("brief", help="your personal morning brief or local priorities")
+    p_brief.add_argument("--session", default=None, help="conversation session name")
+    brief_mode = p_brief.add_mutually_exclusive_group()
+    brief_mode.add_argument("--focus", action="store_true", help="what needs attention now")
+    brief_mode.add_argument("--unfinished", action="store_true", help="open tasks across saved projects")
 
     p_usage = sub.add_parser("usage", help="which apps you used and for how long (today, last week, ...)")
     p_usage.add_argument("period", nargs="*", help="today (default), yesterday, this week, last 7 days, monday, ...")
@@ -273,6 +277,12 @@ def _main(argv: list[str] | None = None) -> int:
     p_audit.add_argument("--no-run", action="store_true", help="only list the functions, run nothing")
     p_audit.add_argument("--timeout", type=float, default=60.0, help="seconds per command (default 60)")
 
+    phase1 = sub.add_parser("phase1", help="compare local models on synthetic assistant tasks")
+    phase1.add_argument("--models", help="comma-separated installed local Ollama model names")
+    phase1.add_argument("--with-holdout", action="store_true", help="also score the separate Phase 2 cases")
+    model = sub.add_parser("model", help="inspect local Nandi-Core training prerequisites")
+    model.add_argument("action", choices=("check",))
+    model.add_argument("--probe-gpu", action="store_true", help="test a small synthetic CUDA gradient")
     sub.add_parser("privacy", help="show effective local-only policy and retention settings")
     sub.add_parser("version", help="print version")
 
@@ -291,6 +301,12 @@ def _main(argv: list[str] | None = None) -> int:
     if local_only:
         privacy.check_command(args)
         privacy.activate(config)
+    if args.command == "phase1":
+        from .evals import phase1
+        return phase1.main(config, args.models, with_holdout=args.with_holdout)
+    if args.command == "model":
+        from .models import readiness
+        return readiness.main(config, probe_gpu=args.probe_gpu)
     if args.command == "privacy":
         print("\n".join(privacy.report(config)))
         return 0
@@ -483,7 +499,7 @@ def _main(argv: list[str] | None = None) -> int:
 
     if args.command == "brief":
         from .tools.morning_brief import run_brief_cli
-        return run_brief_cli(config)
+        return run_brief_cli(config, session=session, focus=args.focus, unfinished=args.unfinished)
 
     if args.command == "usage":
         from .usage.cli import run_usage

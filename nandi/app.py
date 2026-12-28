@@ -28,9 +28,13 @@ def build_orchestrator(config) -> Orchestrator:
     if config.get("memory", "ltm", "enabled", default=True):
         ltm = LongTermMemory(db_path, build_embedder(config))
 
-    registry = build_registry(config, ltm=ltm)
+    registry = build_registry(config, ltm=ltm, memory=memory)
     from .tools.checkpoint import CheckpointTool
+    from .tools.projects import ProjectsTool
+    from .tools.reply_preferences import ReplyPreferencesTool
     registry.register(CheckpointTool(memory))
+    registry.register(ProjectsTool(memory))
+    registry.register(ReplyPreferencesTool(config, memory))
     manager = start_mcp(config)  # MCP servers from config/permissions.toml
     if manager is not None:
         # A provider, not a fixed list: a server that reconnects later still gets its tools offered.

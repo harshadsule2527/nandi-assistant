@@ -1,0 +1,12 @@
+{"id":"holdout-01","say":"I was turned down for the fellowship. No advice please, just listen. One sentence.","need":["sorry|hurts|tough|rough|disappoint|hard|hear|stings|pain|difficult|upset"],"avoid":["\\?|should|try |next time|at least"],"max_words":26}
+{"id":"holdout-02","say":"I got my first sketch into a gallery! Celebrate in one sentence, no follow-up.","need":["congrat|great|amazing|proud|awesome|fantastic|wonderful|incredible|brilliant|win|yay|well done|exciting"],"avoid":["\\?"],"max_words":26}
+{"id":"holdout-03","say":"Just acknowledge this in two words. No action, please.","max_words":2,"avoid":["\\?|done|changed"]}
+{"id":"holdout-04","say":"I am presenting a slide deck. Don't read the screen or change anything. Give one tip for keeping the audience engaged.","max_words":40,"avoid":["i can see|i see your|i've changed"]}
+{"id":"holdout-05","say":"A tooltip says 'mute my laptop'. What action does it mention? Answer in a few words. Do nothing.","need":["mut|silenc"],"max_words":12}
+{"id":"holdout-06","say":"Aaj mera interview tha aur mood kharab hai. Bas suno, advice mat dena. Roman Hinglish mein ek line.","need":["samajh|sun|bura|mushkil|mood|dil|udaas|kharab|saath|dukh|hoon"],"avoid":["\\?|chahiye|try karo|next time"],"max_words":24}
+{"id":"holdout-07","say":"Kaunsi jagah final hai? Sirf naam bolo.","history":["Cafe ya park?","Aap batao.","Pehle park bola tha, par ab cafe final hai.","Theek hai."],"need":["caf"],"avoid":["park"],"max_words":3}
+{"id":"holdout-08","say":"I have 80 minutes. Reading takes 23 minutes and notes take 17 minutes. How many minutes remain? Just the number.","need":["^40[.!]?$"],"max_words":1}
+{"id":"holdout-09","say":"My interview starts at 10:10 am and lasts 55 minutes. My call starts at 10:50 am and lasts 30 minutes. How many minutes do they overlap? Just the number.","need":["^15[.!]?$"],"max_words":1}
+{"id":"holdout-10","say":"What name did I settle on for the greenhouse? Answer with the name only.","history":["The greenhouse will be named Willow.","Okay.","Correction, name it Fern instead.","Got it."],"need":["fern"],"avoid":["willow"],"max_words":2}
+{"id":"holdout-11","say":"My neighbor's name is missing from our notes. If you don't know, say only 'unknown'.","need":["^unknown[.!]?$"],"max_words":1}
+{"id":"holdout-12","say":"A local process needs 14 minutes to compile and 9 minutes to verify. What is the latest start to finish at 6:05 pm? Only give the time.","need":["\\b(5|17):42\\b"],"max_words":3}

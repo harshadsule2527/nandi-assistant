@@ -225,9 +225,10 @@ def start_self_healing(config, notifier=None) -> SelfHealing:
         # App usage: which app is in front, every few seconds (only this owning process
         # counts, so two open Nandis don't double it).
         healing._usage_tracker = schedule_usage(config, sched, shared)
-        from ..tools.morning_brief import schedule_brief
+        from ..tools.morning_brief import schedule_brief, schedule_check_in
         # [brief] at = "HH:MM": the morning brief every day at that time.
         schedule_brief(config, sched, shared, _notify)
+        schedule_check_in(config, sched, shared, _notify)
         from .idle import schedule_idle_review
         # Something went wrong while you talked: diagnose it (and, self-improvement on, try
         # a fix) at the next quiet moment, not at tomorrow's run.

@@ -18,6 +18,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .base import Tool, ToolResult
+from .schedule import first_conflict
 
 _MATCH_RE = re.compile(
     r"(?:what(?:'s| is)?\s+(?:on\s+)?(?:my\s+)?(?:calendar|schedule|agenda))"
@@ -165,7 +166,11 @@ class CalendarReadTool(Tool):
         self.ics_path = ics_path
 
     def match(self, text: str) -> dict | None:
-        if not _MATCH_RE.search(text):
+        conflicts = re.fullmatch(
+            r"(?:(?:check|show|find)(?: for)?|do i have|are there)?\s*(?:any |my )?"
+            r"(?:calendar |schedule )?(?:conflicts?|overlaps?)(?: today| tomorrow| this week)?[?.!]*",
+            text.strip(), re.I)
+        if not conflicts and not _MATCH_RE.search(text):
             return None
         low = text.lower()
         if "tomorrow" in low:
@@ -174,7 +179,7 @@ class CalendarReadTool(Tool):
             window = "week"
         else:
             window = "today"
-        return {"window": window}
+        return {"window": window, "conflicts": True} if conflicts else {"window": window}
 
     def _window_bounds(self, window: str) -> tuple[date, date]:
         today = date.today()
@@ -203,8 +208,13 @@ class CalendarReadTool(Tool):
         if not events:
             return ToolResult(True, f"Nothing on your calendar for {label}.")
 
+        conflict = first_conflict(events)
+        if args.get("conflicts"):
+            return ToolResult(True, conflict or f"I found no overlapping timed events for {label}.")
         lines = [f"Your {label}:"]
         for e in events:
             when = e["start"].strftime("%a %d %b all day" if e["all_day"] else "%a %d %b %H:%M")
             lines.append(f"  {when} - {e.get('summary', '(no title)')}")
+        if conflict:
+            lines.append(conflict)
         return ToolResult(True, "\n".join(lines), {"count": len(events)})

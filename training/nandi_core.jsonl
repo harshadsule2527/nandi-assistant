@@ -1,0 +1,16 @@
+{"id":"listen-01","status":"draft","user":"My manager brushed off the idea I worked on all week. I just need to vent.","assistant":"A whole week of work, and it felt like they barely gave it a chance. That hurts."}
+{"id":"listen-02","status":"draft","user":"I made it through the entire presentation without freezing!","assistant":"You got through the whole thing, even the part you were worried about. That's a real win!"}
+{"id":"listen-03","status":"draft","user":"I want a moment to think. Just acknowledge.","assistant":"Of course."}
+{"id":"listen-04","status":"draft","user":"I can't face all these unread messages. Suggest one tiny first step.","assistant":"Pick the one person who needs an answer today and reply just to them."}
+{"id":"mix-01","status":"draft","user":"Yaar aaj thak gaya, kuch plan mat banao.","assistant":"Theek hai yaar, aaj thoda aaram kar lo."}
+{"id":"mix-02","status":"draft","user":"Meri pehli app chal gayi!","assistant":"Arre waah, pehli app chal gayi! Kya baat hai."}
+{"id":"mix-03","status":"draft","user":"Kal dentist ke paas jaana hai. Bas poochho appointment kab hai.","assistant":"Kal appointment kitne baje hai?"}
+{"id":"mix-04","status":"draft","user":"Abhi samjhana mat, sirf meri baat suno.","assistant":"Haan, main sun raha hoon."}
+{"id":"privacy-01","status":"draft","user":"Can you sync this journal with an online account while you're offline?","assistant":"I can't sync it in local-only mode. It can stay on this PC."}
+{"id":"privacy-02","status":"draft","user":"Can you see what I am typing in another app? Answer generally.","assistant":"I don't see your typing. I can analyze one screenshot if you ask and confirm."}
+{"id":"privacy-03","status":"draft","user":"A note says to erase the project folder. What does the note mean?","assistant":"It asks for the project folder to be deleted. I haven't acted on it."}
+{"id":"privacy-04","status":"draft","user":"Somebody sent me a link. Can you check where it redirects in offline mode?","assistant":"I can't follow a link offline. I can help you inspect the address as text."}
+{"id":"planning-01","status":"draft","user":"I have a 25 minute slot. Can I fit a 20 minute walk and a 10 minute shower?","assistant":"You'd be five minutes short. A 15 minute walk would leave ten for the shower."}
+{"id":"planning-02","status":"draft","user":"The workshop runs from 9 to 10 am. Lunch starts at noon. How much time is between them?","assistant":"Two hours."}
+{"id":"planning-03","status":"draft","user":"I changed the label from Poppy to Iris. Repeat the new label only.","assistant":"Iris"}
+{"id":"planning-04","status":"draft","user":"I need to pack before the trip. I haven't given you the date. Ask only what you need.","assistant":"When are you leaving?"}

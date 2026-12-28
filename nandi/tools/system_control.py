@@ -413,7 +413,7 @@ class SystemControlTool(Tool):
         if action == "set":
             return f"set the {kind} to {level}%"
         if action in ("up", "down"):
-            return f"turn the {kind} {action}"
+            return f"turn the {kind} {action} by {level or self.step} percentage points"
         return f"{action.replace('_', ' ')} ({kind})"
 
     # running -----------------------------------------------------------------------------

@@ -377,7 +377,7 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
                     if not classify or classify(text) not in {"browser_session", "desktop_click"}:
                         text = f"{prev_text} {text}".strip()
                         log.info("merged pause-split voice turn",
-                                 extra={"session": self._session, "merged": text})
+                                 extra={"session": self._session, "merged_chars": len(text)})
 
             mem_mark = self._memory_mark()
             said: list[str] = []

@@ -6,9 +6,11 @@ conversation context. A semantic (vector) long-term store is added later.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import time
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from .. models.base import Message
@@ -26,7 +28,41 @@ CREATE TABLE IF NOT EXISTS checkpoints (
     session TEXT PRIMARY KEY,
     note TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS reply_preferences (
+    session TEXT NOT NULL,
+    setting TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY(session, setting)
+);
+CREATE TABLE IF NOT EXISTS project_state (
+    session TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL,
+    active TEXT,
+    projects TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS daily_check_in (
+    session TEXT PRIMARY KEY,
+    last_day TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS routine_settings (
+    session TEXT PRIMARY KEY,
+    enabled INTEGER NOT NULL,
+    revision INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS routine_days (
+    session TEXT NOT NULL,
+    day TEXT NOT NULL,
+    activity TEXT NOT NULL CHECK(activity IN ('brief', 'focus', 'next', 'progress')),
+    slot INTEGER NOT NULL CHECK(slot BETWEEN 0 AND 11),
+    PRIMARY KEY(session, day, activity)
+);
 """
+
+ROUTINE_DAYS = 28
+
+
+def _first_day(today: date) -> str:
+    return (today - timedelta(days=ROUTINE_DAYS - 1)).isoformat()
 
 
 class MemoryStore:
@@ -41,6 +77,7 @@ class MemoryStore:
         self._conn.execute("PRAGMA busy_timeout=5000")
         with self._conn:
             self._conn.executescript(_SCHEMA)
+            self._conn.execute("DELETE FROM routine_days WHERE day < ?", (_first_day(date.today()),))
 
     def add(self, session: str, role: str, content: str) -> None:
         # A key or password you said is used for this turn, but not kept: what's stored (and
@@ -76,6 +113,103 @@ class MemoryStore:
             else:
                 self._conn.execute("INSERT OR REPLACE INTO checkpoints(session, note) VALUES (?, ?)",
                                    (session, redact(note)))
+
+    def reply_preferences(self, session: str) -> dict[str, str]:
+        with self._lock:
+            return dict(self._conn.execute(
+                "SELECT setting, value FROM reply_preferences WHERE session = ?", (session,)))
+
+    def set_reply_preference(self, session: str, setting: str, value: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO reply_preferences(session, setting, value) VALUES (?, ?, ?)",
+                (session, setting, value))
+
+    def reset_reply_preferences(self, session: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM reply_preferences WHERE session = ?", (session,))
+
+    def routine_settings(self, session: str) -> tuple[bool, int]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT enabled,revision FROM routine_settings WHERE session=?", (session,)).fetchone()
+        return (bool(row[0]), row[1]) if row else (False, 0)
+
+    def change_routines(self, session: str, revision: int, op: str) -> bool:
+        """Reject stale confirmations, including a pending enable after another client erased data."""
+        if op not in {"enable", "pause", "forget"}:
+            raise ValueError("Unknown routine setting")
+        with self._lock, self._conn:
+            enabled = int(op == "enable")
+            if revision == 0:
+                changed = self._conn.execute(
+                    "INSERT OR IGNORE INTO routine_settings(session,enabled,revision) VALUES (?,?,1)",
+                    (session, enabled))
+            else:
+                changed = self._conn.execute(
+                    "UPDATE routine_settings SET enabled=?,revision=revision+1 WHERE session=? AND revision=?",
+                    (enabled, session, revision))
+            if not changed.rowcount:
+                return False
+            if op == "forget":
+                self._conn.execute("DELETE FROM routine_days WHERE session=?", (session,))
+            return True
+
+    def observe_routine(self, session: str, activity: str, now: datetime) -> None:
+        """One coarse first-use slot per local day. No prompt, task, project or exact timestamp."""
+        enabled, revision = self.routine_settings(session)
+        if not enabled:
+            return
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM routine_days WHERE session=? AND day < ?",
+                               (session, _first_day(now.date())))
+            self._conn.execute(
+                "INSERT INTO routine_days(session,day,activity,slot) "
+                "SELECT session,?,?,? FROM routine_settings WHERE session=? AND enabled=1 AND revision=? "
+                "ON CONFLICT(session,day,activity) DO NOTHING",
+                (now.date().isoformat(), activity, now.hour // 2, session, revision))
+
+    def routine_counts(self, session: str, today: date, *, review=False) -> list[sqlite3.Row]:
+        """Paused observations can only be read during explicit review."""
+        with self._lock:
+            return self._conn.execute(
+                "SELECT activity,slot,COUNT(*) AS days FROM routine_days JOIN routine_settings USING(session) "
+                "WHERE session=? AND day BETWEEN ? AND ? AND (enabled=1 OR ?) "
+                "GROUP BY activity,slot ORDER BY activity,days DESC,slot",
+                (session, _first_day(today), today.isoformat(), int(review))).fetchall()
+
+    def claim_check_in(self, session: str, day: str) -> bool:
+        """Atomically claim a local ISO date, retaining no priority or notification text."""
+        with self._lock, self._conn:
+            change = self._conn.execute(
+                "INSERT INTO daily_check_in(session,last_day) VALUES (?,?) "
+                "ON CONFLICT(session) DO UPDATE SET last_day=excluded.last_day "
+                "WHERE daily_check_in.last_day < excluded.last_day", (session, day))
+            return change.rowcount == 1
+
+    def project_state(self, session: str) -> tuple[int, str | None, dict]:
+        """Return an independent snapshot. Project edits never read conversation history."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT revision, active, projects FROM project_state WHERE session = ?", (session,)
+            ).fetchone()
+        if row is None:
+            return 0, None, {}
+        return row["revision"], row["active"], json.loads(row["projects"])
+
+    def save_projects(self, session: str, revision: int, active: str | None, projects: dict) -> bool:
+        """Compare and swap across voice, chat and service processes, including first creation."""
+        data = json.dumps(projects, ensure_ascii=False)
+        with self._lock, self._conn:
+            if revision == 0:
+                changed = self._conn.execute(
+                    "INSERT OR IGNORE INTO project_state(session,revision,active,projects) VALUES (?,1,?,?)",
+                    (session, active, data))
+            else:
+                changed = self._conn.execute(
+                    "UPDATE project_state SET revision=revision+1, active=?, projects=? "
+                    "WHERE session=? AND revision=?", (active, data, session, revision))
+            return changed.rowcount == 1
 
     def last_id(self, session: str) -> int:
         """Latest message row id for ``session`` (0 when empty)."""

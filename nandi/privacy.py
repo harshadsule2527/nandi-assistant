@@ -102,6 +102,8 @@ def report(config) -> list[str]:
              f"Python network guard: {'loopback only' if active() else 'inactive'}"]
     lines.extend(f"{section}.{key} = {config.get(section, key)}" for section, key in _OFF)
     lines.append(f"Local app usage tracking: {config.get('usage', 'enabled', default=False)}")
+    lines.append("Screen reading: " + ("one confirmation per screenshot"
+                 if config.get("vision", "enabled", default=True) else "disabled"))
     lines.append("Local calendar: " + ("configured" if config.get("calendar", "ics_path") else "unset"))
     lines.append("Conversation history, memories, audit records and logs can remain on disk.")
     lines.append("Separate processes, native code and sync folders need their own isolation.")

@@ -18,6 +18,22 @@ owner's permission. The [LICENSE](LICENSE) file is the binding text.
 effective settings. [Local assistant review and roadmap](docs/LOCAL_ASSISTANT.md)
 explains which features are available and what still needs isolation.
 
+Run `python -m nandi phase1` for the [offline assistant benchmark](docs/PHASE1_BASELINE.md).
+It compares three installed models using synthetic conversations and action previews.
+It never executes a proposed tool call or trains any weights.
+
+[Phase 2](docs/PHASE2.md) adds per-capture screen consent, saved reply preferences,
+offline scheduling, [project memory](docs/PHASE2.md#project-memory) and confirmed
+fact corrections. Try “Start project Nandi”, then “Add project task compare microphone
+samples”. Confirm each change and ask “Resume my project” after a restart.
+Optional [local routine learning](docs/PHASE2.md#local-routine-learning) recognizes
+when you usually ask for a brief, check priorities or log project progress.
+Say "Enable routine learning" and confirm to opt in, then "Show my routines"
+to review the evidence. "Forget my routines" erases the observations after confirmation.
+
+Run `python -m nandi model check` to inspect the current interpreter. Use
+`python scripts/prepare_training.py` to check a separate local training environment.
+
 ## Features
 
 Built so far, including optional features disabled in local-only mode
@@ -846,9 +862,9 @@ headphones or muted speakers both report 0, which proves nothing).
 
 ## Tools (Phase 1)
 
-Nandi first tries to match a request to a tool by its wording; otherwise the model handles the
-turn and may call tools itself. These only read, or write only to Nandi's own data, so they
-need no confirmation:
+Nandi first tries to match a request by its wording. Otherwise the model may propose
+a tool call. In local-only mode, model proposals to change reminders or saved facts
+require confirmation. Direct commands continue to use the normal permission rules.
 
 | Tool          | Say                                            | Notes                                   |
 |---------------|------------------------------------------------|-----------------------------------------|
@@ -877,7 +893,8 @@ matched from your words.
 | App launch     | "open notepad" / "launch calculator"             | Only names in `[apps.allow]`              |
 | Command runner | "run command git status" / "execute ipconfig"    | Only prefixes in `[commands] allow`; **always confirmed** |
 | File ops       | "create folder drafts", "copy a.txt to archive", "move / rename a.txt to b.txt", "delete old.txt" | Only inside `[filesystem] allow_write`; move & delete **confirmed** |
-| System controls (Windows) | "volume 40" / "set the volume to forty percent" / "volume up" / "turn it down by 20" / "louder" / "thoda volume kam karo" / "mute" / "what's the volume"; "pause" / "play" / "next song" / "skip" / "previous track" / "what's playing"; "brightness 70" / "dim the screen"; "lock my PC" | None needed (each is undone by saying the opposite); add `lock_pc` to `require_for` to confirm locking |
+| System controls (Windows) | "volume 40" / "set the volume to forty percent" / "volume up" / "turn it down by 20" / "louder" / "thoda volume kam karo" / "mute" / "what's the volume"; "pause" / "play" / "next song" / "skip" / "previous track" / "what's playing"; "brightness 70" / "dim the screen"; "lock my PC" | Model-proposed changes ask first in local-only mode. Add `lock_pc` to `require_for` to confirm direct lock commands too. |
+| Screen reading | "read my screen" / "screen pe kya hai" | Always requires a fresh confirmation. |
 | Desktop clicks (Windows) | "click save" / "click the Downloads link in Chrome" / "click sign in" / "tap the OK button" / "press the Save button in Notepad"; "what can I click" / "what buttons are there in Chrome" | Delete, Send, Buy, Install, OK, Yes, Allow ... **always confirmed**; add `click` to `require_for` to confirm every click; never in password managers, Windows' sign-in prompts or `[apps] deny` |
 
 **System controls** take the fast path, with no model call. A pattern has to match the whole
@@ -1009,18 +1026,18 @@ Ask about whatever is on your screen: "what's on my screen", "what am I looking 
 screen", "look at my screen and tell me what this error means", "how do I fix the error on my
 screen", "screen pe kya hai". Requests that point at something without naming the screen
 ("what does this error message say", "read the text in this window") go to the model, which
-can look (`look_at_screen`).
+can request a look (`look_at_screen`). Nandi asks for a fresh yes each time, even
+when you ask directly. Say "yes" or "haan" to allow one screenshot or "no" to cancel.
 
-Nandi takes a screenshot of the monitor you're working on (the one with the active window),
+After confirmation, Nandi takes a screenshot of the monitor with the active window,
 keeps it in memory only, and a **local** vision model on Ollama (`[vision] model`,
 `qwen3-vl:4b-instruct`) answers in a sentence or two. The picture is never saved, logged or
-sent anywhere; the audit log records only your question, and Ollama `:cloud` models are
-refused for it. Its answer is the reply as it stands: the turn ends there, so nothing read off
-your screen is passed to another tool (a web search) in the same turn. Ask for that next if
-you want it.
+sent to a cloud model. The action audit stores status without the question or vision answer.
+The original request can remain in chat history. The vision answer is delivered directly
+and excluded from that history so the model cannot use it as instructions on a later turn.
 
-The 6 GB GPU can't hold the vision model next to the everyday 7B, so they swap. Nandi says
-"Let me have a look, one moment" first. Measured on this laptop (RTX 3060 6 GB): about **10–14
+The 6 GB GPU can't hold the vision model next to the everyday 7B, so they swap.
+Measured on this laptop (RTX 3060 6 GB): about **10-14
 s** for the first look (the swap included), **1–3 s** for follow-ups within a minute. The
 vision model unloads a minute after the last look (`[vision] keep_alive`), and the 7B is
 loaded and warmed again in the background. Two settings matter for speed: `num_gpu = 99` puts
@@ -1030,6 +1047,12 @@ GPU memory for other apps. Needs `uv pip install -e ".[vision]"` and
 `ollama pull qwen3-vl:4b-instruct` once.
 
 ## Morning brief
+
+Ask **"What needs my attention?"** or **"Aaj pehle kya karun?"** for a local
+priority based on the calendar, reminders and active project. **"What's unfinished?"**
+lists open tasks across your projects. The CLI equivalents are
+`python -m nandi brief --focus` and `python -m nandi brief --unfinished`. An optional daily check-in is off
+by default. See [Daily priorities](docs/PHASE2.md#daily-priorities).
 
 Say "good morning" (before noon), "brief me", "give me my morning brief" or "what does my
 day look like?" for one short summary of your day:
@@ -1048,7 +1071,8 @@ Each part is said only when it has something: today's events from your `.ics` ca
 when `[web] enabled = true`, the top `[brief] news_items` headlines (offline, the rest still
 comes). Choose the parts with `[brief] sections`. After noon "good morning" is just a greeting.
 The same in a terminal: `python -m nandi brief`. With `[brief] at = "08:30"` it arrives every
-day at that time as a notification, spoken when voice is running.
+day at that time as a notification, spoken when voice is running. Scheduled briefs
+omit project details and can include calendar and reminder text.
 
 ## App usage
 

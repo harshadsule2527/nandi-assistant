@@ -14,7 +14,9 @@ log = get_logger("nandi.tools.permissions")
 MCP_CALL = "mcp_call"  # action class of an MCP tool call that needs your yes
 CLICK_RISKY = "click_risky"  # a desktop click on Delete / Send / Buy / OK ... (desktop_click)
 # Action classes that ask whatever [confirmation] require_for says.
-ALWAYS_CONFIRM = frozenset({MCP_CALL, CLICK_RISKY, "desktop_write", "browser_profile"})
+ALWAYS_CONFIRM = frozenset({MCP_CALL, CLICK_RISKY, "desktop_write", "browser_profile",
+                            "screen_capture", "reply_preferences", "project_change", "correct_memory",
+                            "routine_change"})
 
 
 def split_command(command: str) -> list[str]:

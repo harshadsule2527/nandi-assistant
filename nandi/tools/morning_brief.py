@@ -4,6 +4,7 @@ One short spoken summary of your day, in this order (each part only when it has 
 to say, and only the parts in ``[brief] sections``):
 
 * the day and date ("Good morning. It's Tuesday, 15 December.");
+* ``focus``: a local priority and the next active task, only on a personal request;
 * ``calendar``: today's events from your .ics calendar ([calendar] ics_path);
 * ``reminders``: reminders still to come today, and how many have no time;
 * ``usage``: yesterday's time on the PC and the apps it went to (app usage tracking);
@@ -23,10 +24,14 @@ from typing import Callable
 
 from ..logging_setup import get_logger
 from .base import Tool, ToolResult, function_spec
+from .priorities import Agenda, match_priority, open_tasks, priority, unfinished
+from .reply_preferences import preferences
+from .routines import project_hint
+from .schedule import first_conflict, say_time
 
 log = get_logger("nandi.tools.brief")
 
-SECTIONS = ("calendar", "reminders", "usage", "news")
+SECTIONS = ("focus", "calendar", "reminders", "usage", "news")
 
 _BRIEF = re.compile(
     r"(?:(?:hey|hi|ok(?:ay)?)\s+nandi[,\s]+)?(?:(?:can|could)\s+you\s+)?(?:please\s+)?"
@@ -57,13 +62,6 @@ def _clean(text: str) -> str:
     return re.sub(r"\s+", " ", text.replace("’", "'")).strip().rstrip("?.!").strip()
 
 
-def say_time(when: dt.datetime) -> str:
-    """"6 pm", "6:30 pm", "10 am" (no leading zero, words the voice reads well)."""
-    hour = when.hour % 12 or 12
-    suffix = "am" if when.hour < 12 else "pm"
-    return f"{hour} {suffix}" if when.minute == 0 else f"{hour}:{when.minute:02d} {suffix}"
-
-
 def _join(items: list[str]) -> str:
     return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
 
@@ -78,6 +76,7 @@ class BriefSettings:
     sections: list[str] = field(default_factory=lambda: list(SECTIONS))
     news_items: int = 3
     at: str = ""          # "08:30" = every day at that time; "" = only when asked
+    check_in_at: str = ""
 
     @classmethod
     def from_config(cls, config) -> "BriefSettings":
@@ -86,7 +85,8 @@ class BriefSettings:
         raw_sections = b["sections"] if "sections" in b and b["sections"] is not None else d.sections
         sections = [str(x).lower() for x in raw_sections if str(x).lower() in SECTIONS]
         return cls(sections=sections, news_items=max(1, int(b.get("news_items", d.news_items))),
-                   at=str(b.get("at", "") or "").strip())
+                   at=str(b.get("at", "") or "").strip(),
+                   check_in_at=str(b.get("check_in_at", "") or "").strip())
 
 
 class MorningBriefTool(Tool):
@@ -96,7 +96,10 @@ class MorningBriefTool(Tool):
     answers_directly = True  # it's the whole reply: the model doesn't reword it
 
     def __init__(self, settings: BriefSettings | None = None, *, reminders=None, ics_path: str = "",
-                 web=None, usage=None, now: Callable[[], dt.datetime] = dt.datetime.now):
+                 web=None, usage=None, now: Callable[[], dt.datetime] = dt.datetime.now,
+                 memory=None, config=None):
+        self.memory = memory
+        self.config = config
         self.settings = settings or BriefSettings()
         self.reminders = reminders      # ReminderStore
         self.ics_path = ics_path
@@ -112,7 +115,7 @@ class MorningBriefTool(Tool):
             return {}
         if _GOOD_MORNING.fullmatch(t) and self.now().hour < 12:
             return {"greeted": True}
-        return None
+        return match_priority(t)
 
     def functions(self) -> list[dict]:
         return [function_spec(
@@ -128,15 +131,13 @@ class MorningBriefTool(Tool):
         return "give you your morning brief"
 
     # -- the parts ---------------------------------------------------------------------------
-    def _calendar(self, today: dt.date) -> str | None:
+    def _calendar(self, agenda: Agenda) -> str | None:
         if not self.ics_path:
             return None
-        from .calendar_read import events_between
-        try:
-            events = events_between(self.ics_path, today, today)
-        except OSError:
-            log.warning("morning brief: calendar file unreadable", extra={"path": self.ics_path})
-            return "I couldn't read your calendar today."
+        if agenda.calendar_error:
+            return agenda.calendar_error
+        today = agenda.now.date()
+        events = agenda.events
         if not events:
             return "Nothing on your calendar today."
         items = []
@@ -150,16 +151,23 @@ class MorningBriefTool(Tool):
                 items.append(title if all_day else f"{title} at {say_time(start)}")
         more = f", and {len(events) - 5} more" if len(events) > 5 else ""
         n = len(events)
-        return f"You have {n} thing{'s' if n != 1 else ''} on your calendar: {_join(items)}{more}."
+        summary = f"You have {n} thing{'s' if n != 1 else ''} on your calendar: {_join(items)}{more}."
+        conflict = first_conflict(events, after=agenda.now)
+        return summary + (" " + conflict if conflict else "")
 
-    def _reminders(self, now: dt.datetime) -> str | None:
+    def _reminders(self, agenda: Agenda) -> str | None:
         if self.reminders is None:
             return None
+        if agenda.reminder_error:
+            return agenda.reminder_error
+        now = agenda.now
         end = dt.datetime.combine(now.date(), dt.time.max).timestamp()
-        rows = self.reminders.pending()
-        today = [r for r in rows if r["due_ts"] and r["due_ts"] <= end]
-        untimed = sum(1 for r in rows if not r["due_ts"])
+        rows = agenda.reminders
+        today = [r for r in rows if r["due_ts"] is not None and now.timestamp() <= r["due_ts"] <= end]
+        untimed = sum(1 for r in rows if r["due_ts"] is None)
         parts = []
+        if overdue := agenda.overdue():
+            parts.append(f"Overdue reminders: {_join([r['text'] for r in overdue[:5]])}.")
         if today:
             items = [f"{r['text']} at {say_time(dt.datetime.fromtimestamp(r['due_ts']))}" for r in today[:5]]
             more = f", and {len(today) - 5} more" if len(today) > 5 else ""
@@ -202,7 +210,10 @@ class MorningBriefTool(Tool):
         notes = []
         if "calendar" in self.settings.sections and self.ics_path:
             try:
-                for event in events_between(self.ics_path, today, last):
+                events = events_between(self.ics_path, today, last)
+                if conflict := first_conflict([e for e in events if e["start"].date() <= today], after=now):
+                    notes.append(conflict)
+                for event in events:
                     if event["all_day"]:
                         continue
                     title = event.get("summary") or "Calendar event"
@@ -252,9 +263,34 @@ class MorningBriefTool(Tool):
         now = self.now()
         if args.get("next"):
             return self._next(now)
+        # Only a direct user request or the CLI supplies a trusted session.
+        # Model calls and scheduled notifications never receive project details.
+        session = args.get("session")
+        personal = self.memory is not None and session is not None
+        profile = preferences(self.config, self.memory.reply_preferences(session)) if personal else {}
+        language = profile.get("language", "auto")
+        mixed = language == "hinglish" or (language == "auto" and args.get("mixed", False))
+        if args.get("unfinished"):
+            if not personal:
+                return ToolResult(False, "Project memory isn't available.")
+            return ToolResult(True, unfinished(self.memory, session, mixed))
+        agenda = Agenda.read(now, self.settings.sections, self.ics_path, self.reminders)
+
+        def focus():
+            if not personal or profile["suggestions"] == "requested" and not args.get("focus"):
+                return ""
+            task = next(open_tasks(self.memory, session, active_only=True), None)
+            hint = ""
+            if task and profile["suggestions"] != "requested":
+                hint = project_hint(self.memory, session, now, mixed)
+            return priority(agenda, task, mixed, brief=not args.get("focus"), routine_hint=hint)
+
+        if args.get("focus"):
+            return ToolResult(True, focus() if personal else priority(agenda, None, mixed))
         parts = [_greeting(now)]
-        makers = {"calendar": lambda: self._calendar(now.date()),
-                  "reminders": lambda: self._reminders(now),
+        makers = {"focus": focus,
+                  "calendar": lambda: self._calendar(agenda),
+                  "reminders": lambda: self._reminders(agenda),
                   "usage": lambda: self._usage(now.date()),
                   "news": self._news}
         included = []
@@ -270,13 +306,15 @@ class MorningBriefTool(Tool):
         return ToolResult(True, " ".join(parts), {"sections": included})
 
 
-def build_brief(config) -> MorningBriefTool:
+def build_brief(config, *, personal=False) -> MorningBriefTool:
     """The brief with its own handles on the stores (the CLI and the daily job)."""
     import sys
 
     from .reminders import ReminderStore
     from .web import WebSettings, WebTool
-    store = ReminderStore(config.resolve_path(config.get("memory", "db_path", default="data/nandi.db")))
+    from ..memory import MemoryStore
+    path = config.resolve_path(config.get("memory", "db_path", default="data/nandi.db"))
+    store = ReminderStore(path)
     usage = None
     if sys.platform == "win32":
         from ..usage.tracker import UsageSettings, UsageStore
@@ -285,12 +323,12 @@ def build_brief(config) -> MorningBriefTool:
     raw_ics = str(config.get("calendar", "ics_path", default="") or "").strip()
     ics_path = str(config.resolve_path(raw_ics)) if raw_ics else ""
     return MorningBriefTool(BriefSettings.from_config(config), reminders=store,
-                            ics_path=ics_path,
+                            ics_path=ics_path, config=config, memory=MemoryStore(path) if personal else None,
                             web=WebTool(WebSettings.from_config(config)), usage=usage)
 
 
 def close_brief(tool: MorningBriefTool) -> None:
-    for store in (tool.reminders, tool.usage):
+    for store in (tool.reminders, tool.usage, tool.memory):
         if store is not None:
             store.close()
 
@@ -319,11 +357,57 @@ def schedule_brief(config, sched, guard, notify) -> bool:
     return True
 
 
-def run_brief_cli(config) -> int:
+def schedule_check_in(config, sched, guard, notify, *, now=dt.datetime.now) -> bool:
+    """One optional, generic prompt at a chosen local time. Never read news or app usage."""
+    settings = BriefSettings.from_config(config)
+    at = settings.check_in_at
+    if not at or notify is None or "focus" not in settings.sections:
+        return False
+    if not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", at):
+        log.error('bad [brief] check_in_at: use "HH:MM"')
+        return False
+    hour, minute = map(int, at.split(":"))
+
+    def job():
+        from contextlib import closing
+        from ..memory import MemoryStore
+        from .reminders import ReminderStore
+
+        stamp = now()
+        if (stamp.hour, stamp.minute) != (hour, minute):
+            return  # A late job after sleep shouldn't interrupt the user.
+        session = config.get("app", "default_session", default="default")
+        path = config.resolve_path(config.get("memory", "db_path", default="data/nandi.db"))
+        with closing(MemoryStore(path)) as memory:
+            profile = preferences(config, memory.reply_preferences(session))
+            if profile["suggestions"] == "requested":
+                return
+            raw = str(config.get("calendar", "ics_path", default="") or "").strip()
+            calendar = str(config.resolve_path(raw)) if raw else ""
+            with closing(ReminderStore(path)) as reminders:
+                agenda = Agenda.read(stamp, settings.sections, calendar, reminders)
+            if agenda.ongoing() or (calendar and "calendar" in settings.sections and agenda.calendar_error):
+                return
+            task = next(open_tasks(memory, session, active_only=True), None)
+            if not priority(agenda, task, brief=True):
+                return
+            if not memory.claim_check_in(session, stamp.date().isoformat()):
+                return
+        prompt = ('Poochho, "Aaj pehle kya karun?"' if profile["language"] == "hinglish" else
+                  'Ask me, "What needs my attention?"')
+        notify("Nandi check-in", prompt, spoken=prompt)
+
+    sched.cron("daily-check-in", f"{minute} {hour} * * *", guard(job))
+    return True
+
+
+def run_brief_cli(config, *, session=None, focus=False, unfinished=False) -> int:
     """``python -m nandi brief``."""
-    tool = build_brief(config)
+    tool = build_brief(config, personal=True)
     try:
-        print(tool.run({}).message)
+        session = session or config.get("app", "default_session", default="default")
+        result = tool.run({"session": session, "focus": focus, "unfinished": unfinished})
+        print(result.message)
+        return 0 if result.ok else 1
     finally:
         close_brief(tool)
-    return 0

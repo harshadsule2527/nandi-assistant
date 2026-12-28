@@ -12,6 +12,13 @@ default_session = "default"
 # System persona Nandi uses for every conversation.
 persona = "You are Nandi, a concise, helpful, voice-first personal assistant. Keep replies short and natural unless asked for detail."
 
+# Defaults for conversational replies. Confirmed session choices override these.
+[personality]
+tone = "warm"              # warm | direct | playful
+length = "short"           # short | balanced | detailed
+language = "auto"          # auto | english | hinglish
+suggestions = "contextual" # contextual | requested
+
 [models]
 # Which backend the orchestrator uses by default: "ollama" | "mock"
 # "mock" runs fully offline with canned replies (useful before Ollama is installed).
@@ -96,8 +103,10 @@ ignore = []                              # apps never counted, by name or progra
 # Morning brief ("good morning", "brief me", "what does my day look like?", python -m nandi brief):
 # today's calendar, reminders still to come, yesterday's time on the PC and, when [web] is
 # enabled, the top headlines. "Good morning" gives it only before noon.
-sections = ["calendar", "reminders", "usage", "news"]   # drop any you don't want
+# "focus" adds a private priority to requested briefs, never scheduled notifications.
+sections = ["focus", "calendar", "reminders", "usage", "news"]   # drop any you don't want
 news_items = 3
+check_in_at = ""                         # optional daily prompt, e.g. "09:30", only if something needs attention
 at = ""                                  # "08:30" = every day at that time, as a notification
                                          # (spoken when voice is running); "" = only when you ask
 

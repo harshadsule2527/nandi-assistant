@@ -43,7 +43,7 @@ def build_coding_agent(config, perms: Permissions, sink=None, background: bool =
     )
 
 
-def build_registry(config, ltm=None) -> ToolRegistry:
+def build_registry(config, ltm=None, memory=None) -> ToolRegistry:
     from .app_launch import AppLaunchTool
     from .calendar_read import CalendarReadTool
     from .command_runner import CommandRunnerTool
@@ -77,6 +77,8 @@ def build_registry(config, ltm=None) -> ToolRegistry:
     ics_path = str(config.resolve_path(raw_ics)) if raw_ics else ""
 
     registry = ToolRegistry()
+    from .schedule import ScheduleTool
+    registry.register(ScheduleTool())
     registry.register(RemindersTool(store))
     if not local_only:
         registry.register(FileLookupTool(perms))
@@ -86,10 +88,14 @@ def build_registry(config, ltm=None) -> ToolRegistry:
     # functions are offered, so the model's tool list is unchanged).
     registry.register(ClockTool())
     from .morning_brief import BriefSettings, MorningBriefTool
+    if memory is not None:
+        from .routines import RoutinesTool
+        registry.register(RoutinesTool(config, memory))
     # "Good morning" / "what does my day look like": calendar, reminders, yesterday's PC
     # time and the news, from the tools around it.
     registry.register(MorningBriefTool(BriefSettings.from_config(config), reminders=store,
-                                       ics_path=ics_path, web=web_tool, usage=usage_store))
+                                       ics_path=ics_path, web=web_tool, usage=usage_store,
+                                       memory=memory, config=config))
     if not local_only:
         registry.register(web_tool)
         websites = OpenWebsiteTool(web)
@@ -152,6 +158,9 @@ def build_registry(config, ltm=None) -> ToolRegistry:
         registry.register(ForgetTool(ltm))          # before remember: "forget that ..."
         registry.register(RememberTool(ltm))
         registry.register(RecallTool(ltm, top_k=top_k, min_score=min_score))
+    # Direct corrections remain separate from the ordered, model-callable memory tools.
+    from .memory_tools import CorrectMemoryTool
+    registry.register(CorrectMemoryTool(ltm))
     if local_only:
         from .local_only import LocalOnlyTool
         registry.register(LocalOnlyTool(web_tool))

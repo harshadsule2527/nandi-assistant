@@ -23,9 +23,13 @@ python -m nandi start
 | “Good morning” | Before noon, a summary of enabled local sources. |
 | “Remember that I prefer short replies” | An explicit saved fact in long-term memory when enabled. |
 | “Save my place, compare the two microphone samples tomorrow” | With the supplied permissions Nandi reads it back before replacing your session's checkpoint. Say yes to save. This creates no reminder. |
-| “Where did we leave off?” or “Hum kahan ruke the?” | Reads that checkpoint across restarts without executing the note. “Clear my checkpoint” removes the bookmark after confirmation. Previous chat and audit records remain. |
+| "Where did we leave off?" or "Hum kahan ruke the?" | Reads that checkpoint across restarts without executing the note. If no checkpoint is set, reads the active project's summary. "Clear my checkpoint" removes the bookmark after confirmation. Previous chat and audit records remain. |
+| "Resume my project" | Reads the active goal, progress and first open task. [Project memory](PHASE2.md#project-memory) also supports switching projects and asking the local model to suggest a next step. |
 | “What do you know about my preferences?” | A search of saved facts. |
-| “Read the error on my screen” | A local screenshot is sent to the configured loopback vision model. Its answer can become part of the conversation. |
+| "Show my routines" | Reviews this session's [local routine learning](PHASE2.md#local-routine-learning). It starts off. Say "Enable routine learning" and confirm to start, "Pause routine learning" to suspend collection and hints, or "Forget my routines" to erase the observations and turn it off. |
+| "Read the error on my screen" | Say yes to authorize one screenshot of the active monitor. The local vision answer is left out of SQLite chat history and the action audit. |
+| "Set reply tone to direct" | Confirm to save this preference for the current session. See [Phase 2](PHASE2.md) for more choices. |
+| "Check for calendar conflicts today" | Returns the first overlap between timed events in the local calendar. |
 | “Go to sleep” | Closes the wake window. For persistent mic mute use `python -m nandi mic off`. |
 
 The calendar is unset on this installation. The reminder store works independently.
@@ -50,8 +54,8 @@ and data are untouched. **Disabling this policy can reactivate the previous sett
 |---|---|---|
 | Speech | Pipecat, local ASR, Hindi verification, interruption, speaker profile and local speech synthesis are present. With owner verification, a guest can say a bare wake phrase but an unverified combined request is dropped. | Measure false accepts, missed requests, echo and interrupt latency in the actual room. Enrollment is required for speaker checks. Voice matching alone cannot authenticate a sensitive action. |
 | Models | Everyday, Hinglish, vision and larger reasoning models use Ollama. The CLI checks loopback origins and model metadata before sending prompts, images or Ollama embeddings. Cached model assets are needed. | Test long exchanges and cold model changes on the 6 GB GPU. Record time to first speech and fallback frequency separately. A mock response means normal reasoning is unavailable. |
-| Memory | SQLite stores conversations. Explicit facts use local retrieval. Forgetting a fact does not remove the original chat, audit rows or snapshots. | Add a review screen with provenance, edit, expiry and export. Include a private session that avoids writing any turn content. |
-| Planning | The clock, reminders, scheduler, local calendar, daily brief and next-item query work without external tools. | Build a durable project/task list with dependencies, priorities and a confirmed next step for each active project. |
+| Memory | SQLite stores conversations. Explicit facts use local retrieval and support confirmed corrections. Forgetting a fact does not remove the original chat, audit rows or snapshots. | Add a review screen with provenance, expiry and export. Include a private session that avoids writing any turn content. |
+| Planning | The clock, reminders, scheduler, local calendar, daily brief, active project and ordered task list work without external tools. | Support explicit task priorities and dependencies. |
 | Computer control | Screen analysis, volume, brightness, media and lock remain. External launches, desktop interaction, commands, browser, coding, general file tools and MCP are withheld. The previous file permissions included synced folders. | Restore capabilities individually through constrained local APIs. Start with notes in a dedicated unsynced folder. Preview changes and support undo. |
 | Operations | Dashboard and service are local. Health checks, diagnostics and snapshots remain. Research, improvement jobs, automatic software/config switches and WSL training are restricted. | Test recovery from missing models, corrupted profiles and full disks. Audit every child process before enabling new automation. |
 

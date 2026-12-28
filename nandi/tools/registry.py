@@ -100,12 +100,34 @@ class ToolRegistry:
     def names(self) -> list[str]:
         return [t.name for t in self.tools]
 
+    def private_request(self, text: str) -> tuple[Tool, dict] | None:
+        """Claim saved text before embedded commands or reminder times are parsed."""
+        if not re.search(r"\b(?:projects?|routines?|usually|usual work time|aam taur)\b"
+                         r"|what should i work on next|correct\s+(?:my\s+)?(?:memory|saved\s+fact)",
+                         text, re.I):
+            return None
+        for tool in self._static:
+            if tool.name in {"projects", "correct_memory", "routines"}:
+                args = tool.match(_POLITE_LEAD.sub("", text, count=1))
+                if args is not None:
+                    return tool, args
+        return None
+
     def dispatch(self, text: str) -> tuple[Tool, dict] | None:
         # Spoken requests come wrapped in politeness ("can you please open
         # notepad for me?") and fillers ("uh, now open notepad"); try the bare
         # command too, so they take the fast path instead of depending on the
         # model to call the tool.
+        if private := self.private_request(text):
+            return private
         tools = self.tools
+        # Recognise preference settings before a bad value can be parsed as a command.
+        if "reply " in text.lower():
+            for tool in tools:
+                if tool.name == "reply_preferences":
+                    args = tool.match(text) or tool.match(strip_politeness(text))
+                    if args is not None:
+                        return tool, args
         # A bookmark can quote another command. Keep its text out of action parsers.
         if "save my place" in text.lower():
             for tool in tools:
@@ -124,6 +146,8 @@ class ToolRegistry:
             return None
         for candidate in _candidates(text):
             for tool in tools:
+                if tool.name in {"projects", "correct_memory"}:
+                    continue  # Never normalize or translate the user's saved text.
                 args = tool.match(candidate)
                 if args is not None:
                     return tool, args

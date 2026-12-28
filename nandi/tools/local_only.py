@@ -19,6 +19,7 @@ class LocalOnlyTool(Tool):
             return {"status": True}
         if self.web.match(text) or re.match(
                 r"^(?:open|launch|browse|google|click|visit|search (?:github|online|the web)|"
+                r"upload\b.*\b(?:cloud|drive|dropbox|onedrive|online)|"
                 r"run (?:command|ping|the command)|go to https?)\b", text.strip(), re.I):
             return {}
         return None

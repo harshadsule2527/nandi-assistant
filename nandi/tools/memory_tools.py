@@ -58,6 +58,9 @@ class RememberTool(Tool):
     def __init__(self, ltm):
         self.ltm = ltm
 
+    def describe(self, args: dict) -> str:
+        return f'remember "{args["fact"]}"'
+
     def match(self, text: str) -> dict | None:
         m = _REMEMBER_RE.match(text) or _REMEMBER_LEAD_RE.match(text) or _REMEMBER_TAIL_RE.match(text)
         if not m:
@@ -118,6 +121,54 @@ class RecallTool(Tool):
         return ToolResult(True, "\n".join(lines), {"count": len(hits)})
 
 
+class CorrectMemoryTool(Tool):
+    """Speak both versions before a correction. No model-callable function."""
+
+    name = "correct_memory"
+    description = "Correct one explicitly selected fact in long-term memory."
+    confirm_action = "correct_memory"
+    answers_directly = True
+
+    def __init__(self, ltm):
+        self.ltm = ltm
+
+    def match(self, text: str) -> dict | None:
+        t = " ".join(text.split()).rstrip(".!?")
+        prefix = r"correct (?:my )?(?:memory|saved fact) about"
+        m = re.fullmatch(prefix + r" (.+?) (?:to|with) (.+)", t, re.I)
+        if m:
+            return {"topic": m[1], "replacement": m[2]}
+        if re.match(prefix + r"\b", t, re.I):
+            return {}
+        return None
+
+    def validate(self, args: dict) -> ToolResult | None:
+        from ..redact import has_secret
+        if self.ltm is None:
+            return ToolResult(False, "Long-term memory is turned off.")
+        if not args:
+            return ToolResult(False, 'Say "correct memory about", the topic, then "to" and the new fact.')
+        if has_secret(args["topic"]) or has_secret(args["replacement"]):
+            return ToolResult(False, NO_SECRETS)
+        if len(args["replacement"]) > 400:
+            return ToolResult(False, "Please shorten the new fact to 400 characters or fewer.")
+        hits = self.ltm.search(args["topic"], k=1)
+        if not hits:
+            return ToolResult(False, "I couldn't find that memory. Nothing changed.")
+        hit = hits[0]
+        if args.setdefault("original", (hit.id, hit.text)) != (hit.id, hit.text):
+            return ToolResult(False, "The matching memory changed. Please ask again.")
+        return None
+
+    def describe(self, args: dict) -> str:
+        return f'replace the saved fact "{args["original"][1]}" with "{args["replacement"]}"'
+
+    def run(self, args: dict) -> ToolResult:
+        if not self.ltm.correct(*args["original"], args["replacement"]):
+            return ToolResult(False, "That memory changed or the new fact already exists. Nothing was replaced.")
+        return ToolResult(True, "Updated the saved fact. Your chat history is unchanged.")
+
+
 class ForgetTool(Tool):
     name = "forget"
     description = "Delete a fact from long-term memory."
@@ -156,6 +207,8 @@ class ForgetTool(Tool):
         hit = self._find(args["topic"])
         if hit is None:
             return ToolResult(False, f"I don't have anything saved about \"{args['topic']}\".")
+        if "found" in args and args["found"] != {"id": hit.id, "text": hit.text}:
+            return ToolResult(False, "The matching memory changed. Please ask again before I forget anything.")
         args["found"] = {"id": hit.id, "text": hit.text}
         return None
 

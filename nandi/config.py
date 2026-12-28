@@ -27,6 +27,12 @@ wake_word = "hey nandi"
 default_session = "default"
 persona = "You are Nandi, a concise, helpful, voice-first personal assistant. Keep replies short and natural unless asked for detail."
 
+[personality]
+tone = "warm"
+length = "short"
+language = "auto"
+suggestions = "contextual"
+
 [models]
 default = "ollama"
 fallback = "mock"
@@ -71,9 +77,10 @@ keep_days = 90
 ignore = []
 
 [brief]
-sections = ["calendar", "reminders", "usage", "news"]
+sections = ["focus", "calendar", "reminders", "usage", "news"]
 news_items = 3
 at = ""
+check_in_at = ""
 
 [agent]
 enabled = true

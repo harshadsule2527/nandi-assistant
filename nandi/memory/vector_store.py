@@ -163,6 +163,19 @@ class LongTermMemory:
             min_score = self.embedder.recall_floor
         return self._rank(self.embedder.embed_query(query), k, min_score)
 
+    def correct(self, memory_id: int, previous: str, replacement: str) -> bool:
+        """Update only the confirmed row and its vector, provided the original is still current."""
+        from ..redact import has_secret
+        if not replacement.strip() or has_secret(replacement):
+            return False
+        vec = _pack(self.embedder.embed(replacement))
+        with self._lock, self._conn:
+            return self._conn.execute(
+                "UPDATE ltm SET text=?, vec=?, embedder=?, ts=?, meta=? WHERE id=? AND text=? "
+                "AND NOT EXISTS (SELECT 1 FROM ltm WHERE id<>? AND text=? COLLATE NOCASE)",
+                (replacement, vec, self.embedder.name, time.time(), json.dumps({"source": "user"}),
+                 memory_id, previous, memory_id, replacement)).rowcount == 1
+
     def delete(self, memory_id: int) -> bool:
         with self._lock, self._conn:
             return self._conn.execute("DELETE FROM ltm WHERE id = ?", (memory_id,)).rowcount == 1

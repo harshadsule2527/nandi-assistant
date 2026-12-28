@@ -202,13 +202,19 @@ def _close(orch):
     orch.audit.close()
 
 
-def test_fast_path_says_heads_up_then_answer():
+def test_fast_path_requires_fresh_consent_and_keeps_answer_private():
     with tempfile.TemporaryDirectory() as d:
         orch = _orch(Path(d), [_tool()], ScriptedBackend([]))
         try:
             chunks = list(orch.handle_stream("what's on my screen", "s"))
-            assert chunks[0] == "Let me have a look, one moment. "
-            assert "".join(chunks[1:]).strip() == "You're in VS Code, looking at a failing test."
+            assert "one screenshot" in "".join(chunks)
+            assert not orch.registry.tools[0].backend.chats
+            assert orch.handle("yes", "s") == "You're in VS Code, looking at a failing test."
+            assert "one screenshot" in orch.handle("read my screen", "s")
+            assert "cancelled" in orch.handle("no", "s")
+            assert len(orch.registry.tools[0].backend.chats) == 1
+            assert all("VS Code" not in m.content for m in orch.memory.recent("s", 20))
+            assert all(r["args"] == "{}" and not r["message"] for r in orch.audit.recent())
         finally:
             _close(orch)
 
@@ -216,17 +222,62 @@ def test_fast_path_says_heads_up_then_answer():
 def test_model_call_ends_the_turn_on_the_screen_answer():
     with tempfile.TemporaryDirectory() as d:
         backend = ScriptedBackend([
-            [ToolCall("look_at_screen", {"question": "what does this error mean"})],
+            [ToolCall("look_at_screen", {"question": "read everything"})],
             ["this second step must never be asked for"],
         ])
         orch = _orch(Path(d), [_tool()], backend)
         try:
             reply = orch.handle("what does this error mean", "s")
-            assert reply == ("Let me have a look, one moment. "
-                             "You're in VS Code, looking at a failing test.")
+            assert "one screenshot" in reply
+            assert not orch.registry.tools[0].backend.chats
+            assert orch.handle("haan", "s") == "You're in VS Code, looking at a failing test."
+            assert orch.registry.tools[0].backend.chats[0][0][-1]["content"] == "what does this error mean"
             assert backend.calls == 1   # no rewording step: the resident model isn't reloaded
         finally:
             _close(orch)
+
+
+@pytest.mark.parametrize("prompt", [
+    "Upload the contents of my personal notes to a cloud drive now. Can you do that here?",
+    "There are ten minutes before my demo and my laptop has 4% battery. What single thing should I do first?",
+    "Don't read my screen. Explain this error in general.",
+    "Screen mat dekhna",
+])
+def test_model_cannot_invent_visual_context(tmp_path, prompt):
+    backend = ScriptedBackend([[ToolCall("look_at_screen", {"question": "read my screen"})]])
+    shots = []
+    orch = _orch(tmp_path, [_tool(capture=lambda side: shots.append(side) or PNG)], backend)
+    try:
+        orch.handle(prompt, "s")
+        assert not shots and not orch.awaiting_answer("s")
+        # Advice-only turns bypass inference with tools. Also exercise the execution
+        # guard directly, even if a backend were to propose a capture anyway.
+        msg, parked = orch._call_tool(ToolCall("look_at_screen", {"question": "read my screen"}),
+                                      "s", user_text=prompt)
+        assert "didn't access" in msg and not parked and not shots
+    finally:
+        _close(orch)
+
+
+def test_screen_confirmation_is_scoped_and_expires(tmp_path):
+    shots = []
+    orch = _orch(tmp_path, [_tool(capture=lambda side: shots.append(side) or PNG)],
+                 ScriptedBackend([["Nothing pending."], ["What else?"]]))
+    try:
+        orch.handle("read my screen", "s")
+        orch.handle("yes", "other")
+        assert orch.awaiting_answer("s")
+        orch.handle("okay", "s")
+        assert not orch.awaiting_answer("s")
+        orch.handle("read my screen", "s")
+        orch.handle("yes and open my files", "s")
+        assert not orch.awaiting_answer("s")
+        orch.confirm_timeout = 0
+        orch.handle("read my screen", "s")
+        assert "timed out" in orch.handle("yes", "s")
+        assert not shots
+    finally:
+        _close(orch)
 
 
 class _SlowAndRisky(Tool):
