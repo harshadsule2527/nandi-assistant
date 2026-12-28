@@ -31,6 +31,25 @@ when you usually ask for a brief, check priorities or log project progress.
 Say "Enable routine learning" and confirm to opt in, then "Show my routines"
 to review the evidence. "Forget my routines" erases the observations after confirmation.
 
+[Focus sessions](docs/PHASE2.md#focus-sessions) let you pause and resume work across
+restarts. Try "Start a focus session on editing the interview", "Pause my work,
+check the last paragraph", then "What was I working on?" Confirm changes with
+"yes" or "haan". Optional Windows idle detection is off by default.
+
+[Smart check-ins](docs/PHASE2.md#smart-check-ins) can offer a next step once a
+day. Say "Enable smart check-ins" in the default session and confirm. Try
+"Why did you check in?" or "Bad time for a check-in". You can ask "Show my
+reminder follow-ups" even with automatic prompts off.
+
+[Conversational follow-ups](docs/PHASE2.md#conversational-follow-ups) work in chat
+and voice. Try "Make that shorter", "Explain the second one", "Hinglish mein
+samjhao" or "What did I say earlier about the interview?" Say "Bas suno" when
+you want Nandi to listen without advice.
+
+[Voice response time](docs/PHASE2.md#voice-response-time) improves for local
+commands during startup and for multi-sentence follow-ups. Try asking for the
+time as soon as voice is ready, even while the model loads.
+
 Run `python -m nandi model check` to inspect the current interpreter. Use
 `python scripts/prepare_training.py` to check a separate local training environment.
 

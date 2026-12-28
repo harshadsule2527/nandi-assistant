@@ -229,6 +229,10 @@ def start_self_healing(config, notifier=None) -> SelfHealing:
         # [brief] at = "HH:MM": the morning brief every day at that time.
         schedule_brief(config, sched, shared, _notify)
         schedule_check_in(config, sched, shared, _notify)
+        from ..tools.smart_check_in import schedule_smart_check_in
+        schedule_smart_check_in(config, sched, shared, _notify, telemetry=store)
+        from ..tools.work_context import schedule_idle_pause
+        schedule_idle_pause(config, sched, shared)
         from .idle import schedule_idle_review
         # Something went wrong while you talked: diagnose it (and, self-improvement on, try
         # a fix) at the next quiet moment, not at tomorrow's run.

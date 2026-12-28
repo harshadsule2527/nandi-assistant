@@ -11,6 +11,7 @@ import re
 import threading
 
 from ..logging_setup import get_logger
+from ..orchestrator.orchestrator import VoiceTurn
 from .base import Listener, TextToSpeech, WakeWord
 from .speech_text import to_speech
 
@@ -72,7 +73,8 @@ class VoiceLoop:
         print("[nandi] ", end="", flush=True)
         buffer = ""
         try:
-            for chunk in self.orchestrator.handle_stream(text, self.session, extra_system=VOICE_STYLE):
+            for chunk in VoiceTurn().stream(lambda: self.orchestrator.handle_stream(
+                    text, self.session, extra_system=VOICE_STYLE)):
                 print(chunk, end="", flush=True)
                 buffer += chunk
                 buffer = self._speak_complete_sentences(buffer)
@@ -89,16 +91,13 @@ class VoiceLoop:
     def _warmup(self) -> None:
         """Preload models so the first interaction isn't slowed by cold loads."""
         print("[warming up models... this takes a moment on first run]")
+        if hasattr(self.orchestrator, "start_warmup"):
+            self.orchestrator.start_warmup(extra_system=VOICE_STYLE)
         try:
             if hasattr(self.listener, "warmup"):
                 self.listener.warmup()
         except Exception as exc:  # noqa: BLE001
             log.debug("listener warmup failed: %s", exc)
-        try:
-            if hasattr(self.orchestrator, "warmup"):
-                self.orchestrator.warmup()
-        except Exception as exc:  # noqa: BLE001
-            log.debug("model warmup failed: %s", exc)
 
     def run(self) -> None:
         print(f'Nandi voice loop ready. Wake: "{self.wake_label}". Say "stop" to end.\n')

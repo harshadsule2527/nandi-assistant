@@ -279,11 +279,21 @@ class MorningBriefTool(Tool):
         def focus():
             if not personal or profile["suggestions"] == "requested" and not args.get("focus"):
                 return ""
-            task = next(open_tasks(self.memory, session, active_only=True), None)
+            from .work_context import work_line
+            snap = self.memory.work_snapshot(session)
+            work = ""
+            if snap.state and snap.state.get("project", snap.active) == snap.active:
+                if args.get("focus"):
+                    work = work_line(snap, mixed)
+                elif snap.state["phase"] != "active":
+                    work = 'Aapka kaam pause hai.' if mixed else 'You have a paused focus session.'
+                elif "topic" in snap.state:
+                    work = 'Focus session chal raha hai.' if mixed else 'You have an active focus session.'
+            task = None if work else next(open_tasks(self.memory, session, active_only=True), None)
             hint = ""
             if task and profile["suggestions"] != "requested":
                 hint = project_hint(self.memory, session, now, mixed)
-            return priority(agenda, task, mixed, brief=not args.get("focus"), routine_hint=hint)
+            return priority(agenda, task, mixed, brief=not args.get("focus"), routine_hint=hint, work=work)
 
         if args.get("focus"):
             return ToolResult(True, focus() if personal else priority(agenda, None, mixed))

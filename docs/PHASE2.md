@@ -31,6 +31,136 @@ all-day, cancelled and zero-length entries do not count. A reminder has no durat
 and is not a meeting. The parser handles a limited set of same-day time questions
 and minute budgets. Other questions may reach the language model. Nothing is rescheduled.
 
+## Conversational follow-ups
+
+Restart Nandi and use the same chat or voice session. Recognized follow-ups
+have no access to actions. You can quote an old command without running it.
+
+| Say | What Nandi uses |
+|---|---|
+| Why? / Aur batao / Make that shorter | The latest exchange and up to four recent chat messages. |
+| Say that again / Phir se bolo | The last saved assistant answer, repeated directly. |
+| Explain the second one | The second item in a numbered or bulleted list. Nandi asks for clarification when the list is ambiguous. |
+| Doosra wala batao | Reads the second item. After “List my project tasks”, it reads the current task number and status privately. |
+| Hinglish mein samjhao / Say that in English | A one-turn rewrite of the last answer. Your saved language preference stays the same. |
+| What did I say earlier about the interview? | The most recent matching user message in the last 60 saved messages of this session. |
+| Maine interview ke baare mein kya kaha tha? | The same phrase search in Roman Hinglish. |
+| What were we talking about? | Your last saved chat input, skipping simple confirmation words. |
+| I need to vent / Bas suno | A short acknowledgement. A connected follow-up such as “And they laughed” can continue listening mode. |
+| What should I do now? / Ab kya karun? | Switches to practical advice. Nandi does not perform the suggested action. |
+
+Chat search matches whole words or a phrase, ignoring capitalization and extra spaces.
+It works after restarting if the messages are still in local history. It quotes
+up to 400 characters. “What did I tell you about…” continues to use saved facts.
+“What was I working on?” reads your private focus session. These are separate sources.
+
+Project list references are valid in the current process while the last list is
+current. Changing a project invalidates the list. Ask for it again after a restart.
+Private project details stay out of the text model on this path. Explicit project
+planning still has its own separate controls. “Do that again” without a named
+action asks for a full request. A pending confirmation still has first priority.
+
+Direct quotes and task lookups add no copies to chat history. Generated follow-ups
+and supportive conversations use normal local chat history, including its existing
+secret redaction. Nandi creates no mood profile. It takes cues from what you say.
+Short phrases and numbered lists are easier to resolve than ambiguous pronouns or
+multiple lists in the same response. Local model wording can still vary.
+
+## Voice response time
+
+Voice, local chat and the service load the model in the background. With the
+default Ollama setup, the initial availability probe can take up to three
+seconds. If the server needs starting, its launch and the wait for it to answer
+run alongside the rest of startup. Voice still needs its audio engines, wake
+gate and configured speaker verification before it can take requests.
+
+Once voice is ready, try "What time is it?" or "Repeat that" while the model
+loads. These requests can run immediately. A question requiring the model waits
+for warmup. After 1.5 seconds of waiting, Nandi gives one spoken loading update.
+You can interrupt a waiting question on a pipeline with barge-in enabled.
+The loading update stays out of saved chat history.
+
+English follow-ups such as "Tell me more" can reach speech one checked sentence
+at a time. Nandi drops a later sentence if it detects a false action claim or
+tool markup. Translations, listening mode and mixed-language rewrites wait for
+the complete answer so the checks can consider the whole response.
+
+With the default 7B model already loaded and Qwen3 4B cold, spoken Hinglish
+uses the warm 7B model to avoid a swap. Wording and language quality may vary.
+To retain the same model selection as typed chat, set
+`prefer_resident_voice = false` in the existing `[models.ollama]` section of
+`config/nandi.local.toml`. Explicit model overrides still take priority.
+
+For startup, look for `model warmup ended` in local logs. This measures the
+entire attempt, including any wait for the server and the memory embedder.
+For Pipecat model and tool replies, look for `voice latency`.
+The two durations start when the final transcript reaches the assistant and end
+at the first text chunk and the first playback signal. They exclude speech
+recognition. Timing entries contain no transcript or audio. A loading cue, if
+spoken, counts as the first output.
+
+An isolated 7B test on this laptop used synthetic history, a temporary local
+Ollama server, an 8192-token context and the spoken reply prompt. The clock
+answered in 0.32 seconds during a 77-second warmup. A three-sentence follow-up
+delivered the first sentence in 0.27–0.29 seconds and finished in 0.61–0.62
+seconds across three warm runs. A different, uncached follow-up took 11.4
+seconds after warmup. These measurements cover text generation and exclude
+audio input and playback.
+
+## Focus sessions
+
+Nandi can hold your place through an interruption or restart. Each chat or voice
+session can have one saved activity. It can follow a project task or a topic you
+name yourself. Starting, pausing, resuming and clearing it require a separate
+**yes** or **haan**. A second activity cannot silently replace the first.
+
+| Say | What happens |
+|---|---|
+| Start a focus session | Links to the first open task in the active project. “Focus session shuru karo” also works. |
+| Start a focus session on editing the interview | Saves a standalone topic without changing a project. |
+| I got interrupted | Pauses the current activity. If you haven't started a session, Nandi offers to hold your place on the active project's first open task. |
+| Pause my work and remember to check the last paragraph | Pauses and saves a short return note. You can also say “Pause my work, check the last paragraph”. |
+| I'm back | Offers a generic prompt if you have saved work. It leaves the topic and note private. |
+| What was I working on? | Reads the activity and return note. “Main kya kar raha tha?” also works. |
+| Resume my work | Marks the session active again. “Kaam resume karo” also works. |
+| End focus session | Erases the saved activity and note. Project tasks and bookmarks stay as they were. “Forget my work context” does the same. |
+
+When you ask for a recap, Nandi checks enabled local calendar and reminder sources.
+It flags a meeting in progress, a commitment within 15 minutes, a pending overdue
+reminder or a conflict before suggesting a return to work. “Only give advice when
+I ask” suppresses these extra prompts. “What needs my attention?” considers the
+saved activity after urgent items. A greeting never resumes work on its own.
+
+For a linked task Nandi stores the project key and task position. Edits appear on
+the next recap. Switching projects pauses linked work. Switch back before resuming
+it. Completing the linked task or deleting its project clears the saved activity
+and return note at the same time. A standalone topic stays independent of projects.
+Resuming records your decision to continue. It doesn't launch apps or open files.
+
+The local SQLite database holds the focus state and any topic or return note you
+provide, up to 400 characters each. A new return note replaces the previous one.
+Routine learning can remain off. Focus commands and replies bypass model inference
+and conversation history, and their action audit entries omit arguments and reply
+text. The model and scheduled brief cannot request these details. Clearing work
+leaves a revision number to reject stale confirmations. Existing backups are unchanged.
+
+### Optional idle pause on Windows
+
+Idle detection starts off. To opt in, set a whole number of minutes from 1 to
+1440 in `config/nandi.local.toml` and restart Nandi. This example uses ten minutes.
+
+```toml
+[focus]
+idle_pause_minutes = 10
+```
+
+For work started or resumed with this setting, the local scheduler checks the
+default session once a minute. It saves the start time while active. Once both
+the session and Windows input inactivity reach the threshold, it pauses silently.
+No key contents, app names, window titles, audio or screenshots are needed for this
+check. Reading or watching a presentation can look like inactivity. Say “Resume
+my work” to continue. Set the value to `0` and restart to turn off future checks.
+
 ## Local routine learning
 
 Routine learning starts **off** for every session. Restart Nandi after the update.
@@ -150,6 +280,80 @@ The existing `[brief] at` setting schedules a separate full summary. That
 notification can include calendar and reminder text. It always omits project
 details. Leave both time settings empty for on-demand use only.
 
+## Smart check-ins
+
+Smart check-ins start **off**. After restarting Nandi, use the default session
+in voice or local chat. Say **"Enable smart check-ins"** and confirm with
+**"yes"** or **"haan"**. Each settings change asks for confirmation. You can
+review recent reminders without enabling background prompts.
+
+| Say | What happens |
+|---|---|
+| Enable smart check-ins / Smart check in shuru karo | Allows a daily prompt and local timing feedback. |
+| Show my smart check-ins | Reviews the hours, today's status and any times muted by feedback. |
+| Why did you check in? | Gives the reason for today's smart prompt. The situation may have changed since then. |
+| Show my reminder follow-ups / Reminder follow ups dikhao | Reads up to three recent one-time reminders with no recorded completion, newest first. |
+| Skip smart check-ins today | Silences smart prompts through midnight. Other scheduled notifications still run. |
+| Bad time for a check-in | Records the time window of today's smart prompt, even if you respond later that day. |
+| Disable smart check-ins / Smart check in band karo | Turns them off and clears their saved reason, mute and timing feedback. |
+
+### What prompts a check-in
+
+Every five minutes the running background scheduler checks whether smart prompts
+are enabled. By default it considers local times from 9 am until 7 pm. It looks
+for one reason in this order.
+
+1. A commitment in 5 to 15 minutes, an overdue pending reminder or a calendar conflict.
+2. A one-time reminder that went off 30 minutes to 24 hours ago with no recorded completion.
+3. Paused work on the current project or a paused standalone focus session.
+4. An open task on the active project.
+
+For example, Nandi might say *“I saved your place. Ask me, ‘What was I working
+on?’”* The prompt can be spoken or appear as a local notification. It omits
+names, titles, reminder text and work notes. Ask the suggested question for
+the current details. The check itself never resumes work, creates reminders
+or marks them done. Snoozed reminders awaiting their next alert, recurring
+reminders and completed reminders stay out of the follow-up list. To clear
+a finished item, use its actual number, for example "Mark reminder 7 done".
+
+### When Nandi stays quiet
+
+Smart prompts wait during an active focus session, a known timed meeting,
+the last five minutes before a commitment, or a recent interaction with Nandi
+visible in the last five minutes of local activity records. Without those
+records Nandi cannot detect recent conversation. Without a connected calendar
+it cannot detect meetings. If an enabled calendar file cannot be read, Nandi
+skips the check. "Only give advice when I ask" also suppresses smart prompts.
+
+The optional fixed daily check-in runs first if configured. Smart prompts
+can follow only after its scheduled minute and only if it didn't claim today's
+one check-in. The separate full morning brief and normal reminder alerts keep
+their own schedules. To adjust hours, add these settings under the existing
+`[brief]` section in `config/nandi.local.toml` and restart Nandi. Use whole
+hours with the start earlier than the end. Keep `"focus"` in the sections.
+
+```toml
+[brief]
+smart_start_hour = 9
+smart_end_hour = 19
+```
+
+### How feedback works
+
+Flagging a bad time on two different days in the same two-hour window within
+28 days mutes that window. For example, two inconvenient prompts at 10:15 am
+and 11:30 am on different days mute 10 am to noon. The window becomes eligible
+again when fewer than two votes remain in the last 28 days. Silence alone
+teaches Nandi nothing.
+
+The local SQLite settings row holds the opt-in, revision, last smart prompt
+date, reason code and two-hour slot, any skipped date and explicit feedback
+dates and slots. Old feedback stops counting after 28 days and is pruned on
+the next prompt or feedback update. Disabling leaves a revision and the
+shared daily limit date. Existing backups are unchanged. These commands
+bypass the model and chat history. The action audit omits arguments and
+replies. Existing voice recording and diagnostic settings still apply.
+
 ## Project memory
 
 In the same chat or voice session, say each command and wait for Nandi's reply.
@@ -175,8 +379,9 @@ doesn't need confirmation.
 | Delete project Nandi | Removes its goal, progress and all tasks after confirmation. This does not touch any files on the PC. |
 
 “Where did we leave off?” gives priority to an explicit “Save my place” bookmark.
-If there isn't one, it reads the active project. “What's next?” still checks timed
-commitments. Project tasks do not create reminders. Nothing runs automatically.
+Otherwise it reads a standalone focus session or a focus session linked to the
+active project, then falls back to that project's summary. "What's next?" still
+checks timed commitments. Project tasks do not create reminders.
 
 Project state is stored in the local SQLite database under the session name and
 survives restarts and `/clear`. A session name is not authentication. An update

@@ -49,6 +49,8 @@ class FailoverBackend(ModelBackend):
         self._up = primary.available() if up is None else bool(up)
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self._initialized = threading.Event()
+        self._initialized.set()
         self._thread: threading.Thread | None = None
 
     # -- which one answers ---------------------------------------------------------
@@ -117,11 +119,18 @@ class FailoverBackend(ModelBackend):
         return ok
 
     # -- the background check -------------------------------------------------------
-    def start(self) -> "FailoverBackend":
+    def wait_for_startup(self, timeout: float | None = None) -> bool:
+        """Wait only for the initial local server launch, never for later recoveries."""
+        return self._initialized.wait(timeout)
+
+    def start(self, startup: Callable[[threading.Event], bool] | None = None) -> "FailoverBackend":
         with self._lock:
             if self._thread is None:
                 self._stop.clear()
-                self._thread = threading.Thread(target=self._loop, name="nandi-backend-check", daemon=True)
+                if startup is not None:
+                    self._initialized.clear()
+                self._thread = threading.Thread(target=self._loop, args=(startup,),
+                                                name="nandi-backend-check", daemon=True)
                 self._thread.start()
         return self
 
@@ -133,7 +142,15 @@ class FailoverBackend(ModelBackend):
         if t is not None and t.is_alive():
             t.join(timeout=2)
 
-    def _loop(self) -> None:
+    def _loop(self, startup) -> None:
+        if startup is not None:
+            try:
+                # The initial warmup waits here. A recovery hook would load the model twice.
+                self._up = bool(startup(self._stop))
+            except Exception:  # noqa: BLE001 - keep probing after an unsuccessful startup
+                log.exception("Local model server startup failed")
+            finally:
+                self._initialized.set()
         while not self._stop.wait(self.probe_secs):
             self.check()
 

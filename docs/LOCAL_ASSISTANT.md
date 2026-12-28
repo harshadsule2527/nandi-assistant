@@ -23,7 +23,10 @@ python -m nandi start
 | “Good morning” | Before noon, a summary of enabled local sources. |
 | “Remember that I prefer short replies” | An explicit saved fact in long-term memory when enabled. |
 | “Save my place, compare the two microphone samples tomorrow” | With the supplied permissions Nandi reads it back before replacing your session's checkpoint. Say yes to save. This creates no reminder. |
-| "Where did we leave off?" or "Hum kahan ruke the?" | Reads that checkpoint across restarts without executing the note. If no checkpoint is set, reads the active project's summary. "Clear my checkpoint" removes the bookmark after confirmation. Previous chat and audit records remain. |
+| "Where did we leave off?" or "Hum kahan ruke the?" | Reads your checkpoint first, then a relevant focus session or the active project. "Clear my checkpoint" removes the bookmark after confirmation. Previous chat and audit records remain. |
+| "I got interrupted" | Offers to pause your [focus session](PHASE2.md#focus-sessions) or save the active project's first open task. Ask "What was I working on?" when you return. |
+| "Enable smart check-ins" | Offers one [local prompt](PHASE2.md#smart-check-ins) per day when you have a reason to check your schedule, reminders or work. Requires confirmation. "Disable smart check-ins" clears timing feedback. |
+| "Show my reminder follow-ups" | Reviews recent one-time reminders without a recorded completion. Reading them leaves them unchanged. |
 | "Resume my project" | Reads the active goal, progress and first open task. [Project memory](PHASE2.md#project-memory) also supports switching projects and asking the local model to suggest a next step. |
 | “What do you know about my preferences?” | A search of saved facts. |
 | "Show my routines" | Reviews this session's [local routine learning](PHASE2.md#local-routine-learning). It starts off. Say "Enable routine learning" and confirm to start, "Pause routine learning" to suspend collection and hints, or "Forget my routines" to erase the observations and turn it off. |

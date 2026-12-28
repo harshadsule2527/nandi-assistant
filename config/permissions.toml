@@ -80,7 +80,7 @@ no_confirm = ["get_current_time", "convert_time", "get_time_ago"]
 [confirmation]
 # Action classes that ALWAYS require an explicit "yes" before executing.
 # Add "launch_app", "copy", "mkdir", "lock_pc" or "click" here if you want those confirmed too.
-# Screenshots and changes to reply preferences, projects or routine learning always ask.
+# Screenshots and changes to preferences, projects, focus sessions, check-ins or routine learning always ask.
 # In local-only mode, model proposals to change system controls, reminders or saved
 # facts also ask first.
 # A click on anything labelled Delete, Send, Buy, Install, OK, Yes, Allow ... always asks,

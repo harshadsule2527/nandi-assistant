@@ -31,6 +31,7 @@ fallback = "mock"
 
 [models.ollama]
 hinglish_chat = true                     # use installed local qwen3:4b-instruct for mixed chat with the default 7B
+prefer_resident_voice = true             # keep the warm 7B for spoken Hinglish when 4B is cold
 host = "http://localhost:11434"
 model = "qwen2.5:7b-instruct"            # resident local model: best tool-calling score (python -m nandi eval);
                                          # "qwen2.5:3b" is ~0.7 s faster per turn but less accurate
@@ -107,8 +108,15 @@ ignore = []                              # apps never counted, by name or progra
 sections = ["focus", "calendar", "reminders", "usage", "news"]   # drop any you don't want
 news_items = 3
 check_in_at = ""                         # optional daily prompt, e.g. "09:30", only if something needs attention
+smart_start_hour = 9                     # local hours for "enable smart check-ins" (off until confirmed)
+smart_end_hour = 19                      # end excluded, 24 means midnight
 at = ""                                  # "08:30" = every day at that time, as a notification
                                          # (spoken when voice is running); "" = only when you ask
+
+[focus]
+# Optional, Windows only. Pause the default session after this many idle minutes.
+# 0 disables idle checks. No keyboard content or screen images are collected.
+idle_pause_minutes = 0
 
 [agent]
 # Model-driven tool calling: for anything the fixed phrases don't catch, the

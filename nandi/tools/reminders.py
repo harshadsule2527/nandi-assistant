@@ -387,6 +387,14 @@ class ReminderStore:
             return self._conn.execute(
                 f"SELECT {self._COLUMNS} FROM reminders WHERE done = 0 ORDER BY id DESC").fetchall()
 
+    def awaiting_review(self, now_ts: float) -> list[sqlite3.Row]:
+        """Recent one-offs with no recorded completion. Snoozing clears the fired flag."""
+        with self._lock:
+            return self._conn.execute(
+                f"SELECT {self._COLUMNS} FROM reminders WHERE done=0 AND fired=1 "
+                "AND (rrule IS NULL OR rrule='') AND last_fired_ts BETWEEN ? AND ? "
+                "ORDER BY last_fired_ts DESC, id DESC LIMIT 3", (now_ts - 86400, now_ts - 1800)).fetchall()
+
     def due_now(self, now_ts: float) -> list[sqlite3.Row]:
         """Reminders whose time has arrived and that haven't fired yet."""
         with self._lock:

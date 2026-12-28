@@ -280,10 +280,16 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
             # started playing on the speakers, roll back the unspoken turn and answer once.
             self._unspoken: tuple[str, int | None, float, bool, VoiceTurn] | None = None
             self._speech_started = False
+            self._reply_timing: tuple[float, float] | None = None
 
         async def process_frame(self, frame: "Frame", direction: "FrameDirection"):
             await super().process_frame(frame, direction)
             if isinstance(frame, (BotStartedSpeakingFrame, BotSpeakingFrame)):
+                if self._reply_timing is not None:
+                    began, first_text = self._reply_timing
+                    self._reply_timing = None
+                    log.info("voice latency: first text %.0f ms, speech start %.0f ms",
+                             (first_text - began) * 1000, (time.monotonic() - began) * 1000)
                 self._speech_started = True
                 self._unspoken = None
             if isinstance(frame, LLMContextFrame):
@@ -318,6 +324,7 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
             if count <= self._answered:
                 return  # no new user speech (e.g. an empty or filtered turn)
             self._answered = count
+            began = time.monotonic()
             raw = _last_user_text(context)
             text = strip_wake_phrase(raw, wake_phrases or [])
             if not raw:
@@ -335,6 +342,7 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
                     print("[ignored: only a filler word]\n", flush=True)
                     return
 
+            self._reply_timing = None
             await self.push_frame(LLMFullResponseStartFrame())
             said_alone = normalize_phrase(text)
             if hinglish.is_hinglish(text):
@@ -383,6 +391,8 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
             said: list[str] = []
 
             async def speak(chunk: str) -> None:
+                if not said and not self._speech_started:
+                    self._reply_timing = (began, time.monotonic())
                 said.append(chunk)
                 await self.push_frame(LLMTextFrame(chunk))
 
@@ -394,6 +404,7 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
                     speak, stop=stop)
             except asyncio.CancelledError:
                 # Barge-in: Pipecat cancels this task when you start talking over Nandi.
+                self._reply_timing = None
                 # relay_stream has set ``stop``: the model stops, and an action it chose
                 # but hasn't run yet is skipped.
                 if not self._speech_started:
@@ -680,12 +691,8 @@ async def _run(config, announcer: VoiceAnnouncer | None = None, keep_turns: bool
     orchestrator = nandi_app.build_orchestrator(config)
     control = None
     try:
-        # Warm the model so the FIRST reply isn't a cold-load (first turn was ~13s).
-        print("[warming up model... a moment on first start]")
-        try:
-            orchestrator.warmup(extra_system=VOICE_STYLE)
-        except Exception as exc:  # noqa: BLE001
-            log.debug("model warmup failed: %s", exc)
+        print("[loading the local model in the background]")
+        orchestrator.start_warmup(extra_system=VOICE_STYLE)
 
         # Live levels and the mic mute, served to the dashboard (nandi/voice/control.py).
         from .voice.control import MuteStore, VoiceMeter, mute_file, start_control

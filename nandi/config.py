@@ -39,6 +39,7 @@ fallback = "mock"
 
 [models.ollama]
 hinglish_chat = true
+prefer_resident_voice = true
 host = "http://localhost:11434"
 model = "qwen2.5:7b-instruct"
 temperature = 0.7
@@ -81,6 +82,11 @@ sections = ["focus", "calendar", "reminders", "usage", "news"]
 news_items = 3
 at = ""
 check_in_at = ""
+smart_start_hour = 9
+smart_end_hour = 19
+
+[focus]
+idle_pause_minutes = 0
 
 [agent]
 enabled = true

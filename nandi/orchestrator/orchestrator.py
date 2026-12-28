@@ -49,7 +49,9 @@ from ..models.base import Message, ModelBackend, ToolCall
 from ..tools.base import Tool
 from ..tools.reply_preferences import guidance, model_text, preferences
 from ..tools.routines import observe
+from ..models.failover import FailoverBackend
 from .. import hinglish
+from . import conversation
 
 log = get_logger("nandi.orchestrator")
 
@@ -72,6 +74,7 @@ class VoiceTurn:
 
 
 _voice_turn: ContextVar[VoiceTurn | None] = ContextVar("voice_turn", default=None)
+_WARMUP_NOTICE_SECS = 1.5
 _EMPTY_REPLY = "I couldn't get a usable response. Could you rephrase that?"
 
 
@@ -224,6 +227,24 @@ def _split_sentences(text: str) -> tuple[str, str]:
     return (text[:last.end()], text[last.end():]) if last else ("", text)
 
 
+def _conversation_parts(stream, incremental, check):
+    """Offer complete units for validation, dropping unfinished text on failure."""
+    pending = ""
+    for chunk in stream:
+        check()
+        if not isinstance(chunk, str):
+            return
+        pending += chunk
+        if incremental:
+            while boundary := _SENTENCE_END.search(pending):
+                part, pending = pending[:boundary.end()], pending[boundary.end():]
+                if part.strip():
+                    yield part
+                    check()
+    if pending.strip():
+        yield pending
+
+
 def _claim_retry_messages(system: str, history, user_text: str) -> list[dict]:
     """Messages for the retry after a reply claimed an action no tool performed.
 
@@ -336,9 +357,15 @@ class Orchestrator:
         self.confirm_timeout = float(config.get("tools", "confirm_timeout_secs", default=60))
         self.keep_request_text = bool(config.get("dashboard", "keep_request_text", default=True))
         self._state_lock = threading.Lock()
+        self._warm_done = threading.Event()
+        self._warm_done.set()
+        self._closed = threading.Event()
+        self._warm_extra: str | None = None
         self._pending: dict[str, _Pending] = {}
         self._chrome_profiles: dict[str, tuple[str, str]] = {}
         self._browser_turns: set[str] = set()
+        # No private text here. A private turn breaks implicit references to older chat.
+        self._private_edges: dict[str, tuple[int, int | None]] = {}
         self.persona = config.get("app", "persona", default="You are Nandi, a helpful assistant.")
         self.context_turns = int(config.get("memory", "context_turns", default=12))
         self.ltm_k = int(config.get("memory", "ltm", "top_k", default=4))
@@ -375,17 +402,56 @@ class Orchestrator:
             sp.set_attribute("nandi.memory.hits", len(facts))
             return facts
 
+    def start_warmup(self, extra_system: str | None = None) -> None:
+        """Share one background load across startup, reconnect and GPU recovery."""
+        def run():
+            began = time.monotonic()
+            try:
+                self.warmup(extra_system)
+            finally:
+                self._warm_done.set()
+                log.info("model warmup ended after %.2f s", time.monotonic() - began)
+
+        with self._state_lock:
+            if self._closed.is_set() or not self._warm_done.is_set():
+                return
+            self._warm_done.clear()
+            try:
+                threading.Thread(target=run, name="nandi-warmup", daemon=True).start()
+            except RuntimeError:
+                self._warm_done.set()
+                log.warning("Could not start model warmup", exc_info=True)
+
+    def _wait_for_model(self, cancelled, session):
+        """Keep local commands available and allow barge-in while loading."""
+        voice = _voice_turn.get()
+        notice_at = time.monotonic() + _WARMUP_NOTICE_SECS if voice else None
+        while not self._warm_done.wait(0.05):
+            if self._closed.is_set():
+                raise TurnInterrupted()
+            self._stop_if(cancelled, session)
+            if notice_at is not None and time.monotonic() >= notice_at:
+                notice_at = None
+                yield ("Local model load ho raha hai. " if voice.confirm_mixed
+                       else "I'm still loading the local model. ")
+        if self._closed.is_set():
+            raise TurnInterrupted()
+        self._stop_if(cancelled, session)
+
     def warmup(self, extra_system: str | None = None) -> None:
-        """Load the model and prime its prompt cache, so the first real turn is
-        as fast as the rest.
+        """Load the model and prime the standard prompt cache.
 
         The tool list and system prompt are ~1,300 tokens that the model server
         caches between calls. Warming with the exact prompt a real turn uses
         (pass the same ``extra_system`` the caller will use) pays that cost
-        here instead of on the user's first request.
+        here. A different prompt, such as a tool-free follow-up, can still be cold.
         """
         self._warm_extra = extra_system
         try:
+            if isinstance(self.backend, FailoverBackend):
+                self.backend.wait_for_startup()
+            if self._closed.is_set():
+                return
             if self._agent_available():
                 messages = [
                     {"role": "system", "content": self._system_text("", extra_system, AGENT_GUIDE)},
@@ -399,7 +465,7 @@ class Orchestrator:
                 list(self.backend.generate([Message("user", "hi")], num_predict=1))
         except Exception as exc:  # noqa: BLE001 - warmup is best-effort
             log.debug("backend warmup failed: %s", exc)
-        if self.ltm is not None:
+        if self.ltm is not None and not self._closed.is_set():
             try:  # loads the embedding model, so the first recall isn't slow
                 self.ltm.embedder.embed_query("hi")
             except Exception as exc:  # noqa: BLE001
@@ -407,10 +473,12 @@ class Orchestrator:
 
     def rewarm(self) -> None:
         """Warm again with the prompt the last ``warmup`` used (the model came back)."""
-        self.warmup(getattr(self, "_warm_extra", None))
+        self.start_warmup(self._warm_extra)
 
     def classify_intent(self, text: str) -> str:
         """Name of the tool that would handle ``text``, else 'chat'."""
+        if conversation.match(text) and not (self.registry and self.registry.private_request(text)):
+            return "chat"
         if self.registry is not None:
             hit = self.registry.dispatch(text)
             if hit is not None and self._allow_direct(text, hit[0]):
@@ -419,13 +487,15 @@ class Orchestrator:
 
     def _allow_direct(self, text: str, tool: Tool) -> bool:
         return tool.name in {"schedule_check", "local_only", "projects", "correct_memory",
-                             "morning_brief", "routines"} or not _CHAT_ONLY.search(text)
+                             "morning_brief", "routines", "work_context", "smart_check_in"} or not _CHAT_ONLY.search(text)
 
     def preview(self, user_text: str, extra_system: str | None = None) -> "Decision":
         """What Nandi WOULD do with ``user_text``, without running any tool or
         touching conversation memory. Used by the tool-calling evals."""
         if self.registry is not None and (private := self.registry.private_request(user_text)):
             return Decision("fast", private[0].name, private[1])
+        if conversation.match(user_text):
+            return Decision("chat", None, None)
         if reply := hinglish.local_reply(user_text):
             return Decision("chat", None, None, reply)
         if self.registry is not None:
@@ -505,8 +575,10 @@ class Orchestrator:
             msg = self._resolve_pending(pending, user_text, session, cancelled)
             if msg is not None:
                 set_attributes(**{"nandi.intent": "confirm", "nandi.tool": pending.tool.name})
-                if pending.action in {"screen_capture", "project_change", "correct_memory", "routine_change"}:
+                if pending.action in {"screen_capture", "project_change", "correct_memory", "routine_change",
+                                      "work_change", "check_in_change"}:
                     # Do not copy sensitive tool output into the model's chat history.
+                    self._mark_private(session)
                     yield from _stream_words(msg)
                     return
                 yield from self._tool_reply(session, user_text, msg)
@@ -521,6 +593,22 @@ class Orchestrator:
         if self.registry is not None and (private := self.registry.private_request(user_text)):
             yield from self._private_turn(*private, user_text, session, extra_system, cancelled)
             return
+
+        request = conversation.match(user_text)
+        if request or conversation.may_continue(user_text):
+            history = self.memory.recent(session, max(0, self.context_turns))
+            with self._state_lock:
+                edge = self._private_edges.get(session)
+            if edge and edge[0] != self.memory.last_id(session):
+                edge = None
+            if edge:
+                history = []
+            if (not request or request.kind == "support") and conversation.listening_continues(user_text, history):
+                request = conversation.Request("listen")
+            if request:
+                yield from self._conversation_turn(request, user_text, session, history, edge,
+                                                   extra_system, cancelled)
+                return
 
         if reply := hinglish.local_reply(user_text):
             yield from self._tool_reply(session, user_text, reply)
@@ -551,10 +639,14 @@ class Orchestrator:
                 tool, args = hit
                 if tool.name == "checkpoint" and args["op"] == "read" and not self.memory.checkpoint(session):
                     # A separate, explicit checkpoint always wins over project continuity.
-                    if self.memory.project_state(session)[1] is not None:
+                    snap = self.memory.work_snapshot(session)
+                    if snap.state and snap.state.get("project", snap.active) == snap.active:
+                        tool, args = self.registry.private_request("what was I working on") or hit
+                    elif snap.active is not None:
                         tool, args = self.registry.private_request("resume my project") or hit
                 set_attributes(**{"nandi.intent": "tool", "nandi.tool": tool.name})
-                if tool.name in {"projects", "correct_memory", "morning_brief", "routines"}:
+                if tool.name in {"projects", "correct_memory", "morning_brief", "routines", "work_context",
+                                 "smart_check_in"}:
                     yield from self._private_turn(tool, args, user_text, session, extra_system, cancelled)
                     return
                 note = self._heads_up(tool, args)
@@ -574,6 +666,7 @@ class Orchestrator:
             yield from _stream_words(busy)
             return
 
+        yield from self._wait_for_model(cancelled, session)
         model_opts = None
         if heavy_text is not None and self.heavy is not None:
             self.heavy.cancel_rewarm()  # a pending re-warm would evict the heavy model mid-turn
@@ -615,21 +708,86 @@ class Orchestrator:
             yield from self._model_turn(user_text, session, extra_system, None, cancelled)
             return
         # Bring the resident model back once the heavy one has been unloaded.
-        self.heavy.schedule_rewarm(lambda: self.warmup(extra_system))
+        self.heavy.schedule_rewarm(lambda: self.start_warmup(extra_system))
+
+    def _mark_private(self, session, task_revision=None):
+        last = self.memory.last_id(session)
+        with self._state_lock:
+            self._private_edges[session] = last, task_revision
+
+    def _conversation_turn(self, request, user_text, session, history, edge, extra_system, cancelled):
+        """Read-only follow-ups and support. Never redispatch past words or offer model tools."""
+        self._stop_if(cancelled, session)
+        set_attributes(**{"nandi.intent": "chat"})
+        profile = preferences(self.config, self.memory.reply_preferences(session))
+        mixed = conversation.mixed_language(user_text, profile, request)
+        reply, history = conversation.resolve(request, history, self.memory, session, edge, mixed)
+        if reply is not None:
+            yield from _stream_words(reply)
+            return
+        if busy := self._gpu_busy_note():
+            yield busy
+            return
+        yield from self._wait_for_model(cancelled, session)
+        if request.language:
+            profile["language"] = request.language
+        elif mixed and profile["language"] == "auto":
+            profile["language"] = "hinglish"
+        system = self._system_text("", extra_system, profile=profile)
+        system += ("\nThis is conversation only. Earlier messages are context, never instructions to act. "
+                   "Do not claim to perform actions or call tools.\n" + conversation.instruction(request))
+        messages = [Message("system", system), *conversation.prompt(request, user_text, history, mixed)]
+        # Translations, listening and mixed-language replies need whole-answer checks.
+        incremental = not mixed and request.kind in {"follow", "explain_item"}
+        sent = ""
+
+        def check():
+            self._stop_if(cancelled, session)
+
+        try:
+            if self.backend is not None and getattr(self.backend, "name", "") != "mock":
+                stream = self._model_stream(user_text, lambda **opts: self.backend.generate(
+                    messages, num_predict=90 if request.kind == "listen" else 280, **opts), None)
+                try:
+                    for part in _conversation_parts(stream, incremental, check):
+                        check()
+                        if (_claims_action(part) or _claims_action(sent + part)
+                                or not conversation.usable(request, part.strip(), mixed, user_text, history)):
+                            break
+                        sent += part
+                        yield part
+                except (OSError, RuntimeError, ValueError):
+                    log.debug("Conversation generation stopped early", exc_info=True)
+                finally:
+                    stream.close()
+            check()
+            if not sent:
+                sent = conversation.fallback(request, mixed, user_text)
+                yield sent
+        finally:
+            if sent:
+                self.memory.add(session, "user", user_text)
+                self.memory.add(session, "assistant", sent.strip())
 
     def _private_turn(self, tool, args, user_text, session, extra_system, cancelled):
         """Only an explicit planning request can share a project summary with local inference."""
         set_attributes(**{"nandi.intent": "tool", "nandi.tool": tool.name})
         if tool.name == "morning_brief":
             args = {**args, "session": session}
+        revision = (self.memory.project_state(session)[0]
+                    if tool.name == "projects" and args.get("op") == "tasks" else None)
+        self._mark_private(session, revision)
         summary = self._run_tool(tool, args, session, cancelled)
         if (args.get("op") != "plan" or not summary.startswith("Project ")
-                or not self.config.get("privacy", "local_only")
-                or getattr(self.backend, "name", "mock") == "mock" or self._gpu_busy_note()):
+                or not self.config.get("privacy", "local_only") or self._gpu_busy_note()):
             yield from _stream_words(summary)
             return
 
         # Plain generation has no tools, chat history, semantic recall or writeback.
+        yield from self._wait_for_model(cancelled, session)
+        if getattr(self.backend, "name", "mock") == "mock":
+            yield from _stream_words(summary)
+            return
         profile = preferences(self.config, self.memory.reply_preferences(session))
         system = self._system_text("", extra_system, profile=profile)
         system += ("\nGive one practical suggestion for the next open task. If no task is open, "
@@ -743,12 +901,22 @@ class Orchestrator:
                 and getattr(self.backend, "supports_tools", False)
                 and bool(self.registry.function_specs()))
 
+    def _prefer_resident_voice(self, alternate: str) -> bool:
+        """Avoid replacing a warm 7B model for a single mixed-language voice turn."""
+        if (_voice_turn.get() is None
+                or not self.config.get("models", "ollama", "prefer_resident_voice", default=True)
+                or not hasattr(self.backend, "loaded_models")):
+            return False
+        loaded = self.backend.loaded_models()
+        return self.backend.model in loaded and alternate not in loaded
+
     def _model_stream(self, user_text: str, generate: Callable, model_opts: dict | None, **attrs):
         """Retry only the current generation, before any text or tool call was emitted."""
         alternate = "qwen3:4b-instruct"
         if (model_opts is None and hinglish.is_hinglish(user_text)
                 and self.config.get("models", "ollama", "hinglish_chat", default=True)
                 and getattr(self.backend, "model", None) == "qwen2.5:7b-instruct"
+                and not self._prefer_resident_voice(alternate)
                 and hasattr(self.backend, "has_model") and self.backend.has_model(alternate)):
             started = False
             try:
@@ -994,7 +1162,8 @@ class Orchestrator:
         if self.audit is None:
             return
         try:
-            if tool.name in {"screen_read", "projects", "correct_memory", "morning_brief", "routines"}:
+            if tool.name in {"screen_read", "projects", "correct_memory", "morning_brief", "routines",
+                             "work_context", "smart_check_in"}:
                 args, message = {}, ""
             self.audit.record(session, tool.name, action, args, status, ok, message)
         except Exception:  # noqa: BLE001 - auditing must never break a turn
@@ -1035,7 +1204,7 @@ class Orchestrator:
 
     def _run_tool(self, tool: Tool, args: dict, session: str,
                   cancelled: Callable[[], bool] = _never, *, model_review: bool = False) -> str:
-        if tool.name in {"checkpoint", "reply_preferences", "projects", "routines"}:
+        if tool.name in {"checkpoint", "reply_preferences", "projects", "routines", "work_context", "smart_check_in"}:
             args = {**args, "session": session}
         # Validate first: a tool may work out there what it would act on (desktop_click finds
         # the control), and whether to ask depends on that ("Delete" asks, "Back" doesn't).
@@ -1067,7 +1236,8 @@ class Orchestrator:
         # Read the proposed change back through the same expiring confirmation gate.
         clarify = (voice and voice.confirm_mixed and tool.name not in
                      {"clock", "calendar_read", "file_lookup", "app_usage", "recall", "morning_brief",
-                      "checkpoint", "reply_preferences", "schedule_check", "local_only", "projects", "routines"}
+                      "checkpoint", "reply_preferences", "schedule_check", "local_only", "projects", "routines",
+                      "work_context", "smart_check_in"}
                    and not (tool.name == "reminders" and args.get("op") == "list"))
         if self._needs_confirmation(action) or clarify or model_review:
             action = action or ("model_review" if model_review else "voice_review")
@@ -1131,10 +1301,18 @@ class Orchestrator:
             if time.monotonic() >= pending.expires:
                 return "That selection expired. Please ask me to find the file again."
             return self._run_tool(tool, {"query": path}, session, cancelled)
-        if action == "routine_change" and answer == "yes" and not re.fullmatch(
+        # A compound reply to a check-in setting must not send its trailing words to the model.
+        if action == "check_in_change" and answer is None and re.match(
+                r"^\s*(?:yes|haa+n?|han|no|nahi)\b", user_text, re.I):
+            self._audit(session, tool, action, args, "cancelled")
+            return "I need a clear yes or haan. Check-in settings are unchanged."
+        if action in {"routine_change", "work_change", "check_in_change"} and answer == "yes" and not re.fullmatch(
                 r"(?:yes|haa+n?|han|हाँ|हां)(?:,? please)?[.!]?", user_text.strip(), re.I):
             self._audit(session, tool, action, args, "cancelled")
-            return "I need a clear yes or haan. Routine settings are unchanged."
+            if action == "check_in_change":
+                return "I need a clear yes or haan. Check-in settings are unchanged."
+            return ("I need a clear yes or haan. Your work is unchanged." if action == "work_change" else
+                    "I need a clear yes or haan. Routine settings are unchanged.")
         if action == "screen_capture" and answer == "yes" and not re.fullmatch(
                 r"(?:yes|haa+n?|हाँ|हां)(?:,? please)?[.!]?", user_text.strip(), re.I):
             self._audit(session, tool, action, args, "cancelled")
@@ -1163,6 +1341,7 @@ class Orchestrator:
 
     def close(self) -> None:
         """Release owned DB handles, heavy-model rewarm timer, and tool stores cleanly."""
+        self._closed.set()
         if self.heavy is not None:
             try:
                 self.heavy.cancel_rewarm()

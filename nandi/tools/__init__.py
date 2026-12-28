@@ -93,9 +93,15 @@ def build_registry(config, ltm=None, memory=None) -> ToolRegistry:
         registry.register(RoutinesTool(config, memory))
     # "Good morning" / "what does my day look like": calendar, reminders, yesterday's PC
     # time and the news, from the tools around it.
-    registry.register(MorningBriefTool(BriefSettings.from_config(config), reminders=store,
-                                       ics_path=ics_path, web=web_tool, usage=usage_store,
-                                       memory=memory, config=config))
+    brief = MorningBriefTool(BriefSettings.from_config(config), reminders=store,
+                             ics_path=ics_path, web=web_tool, usage=usage_store,
+                             memory=memory, config=config)
+    registry.register(brief)
+    if memory is not None:
+        from .work_context import WorkContextTool
+        from .smart_check_in import SmartCheckInTool
+        registry.register(WorkContextTool(config, memory, brief))
+        registry.register(SmartCheckInTool(config, memory, brief))
     if not local_only:
         registry.register(web_tool)
         websites = OpenWebsiteTool(web)

@@ -103,11 +103,13 @@ class ToolRegistry:
     def private_request(self, text: str) -> tuple[Tool, dict] | None:
         """Claim saved text before embedded commands or reminder times are parsed."""
         if not re.search(r"\b(?:projects?|routines?|usually|usual work time|aam taur)\b"
+                         r"|\b(?:check[ -]?ins?|follow[ -]?ups?)\b"
+                         r"|\b(?:focus\s+session|work|working|interrupted|back|kaam|main\s+kya|main\s+wapas)\b"
                          r"|what should i work on next|correct\s+(?:my\s+)?(?:memory|saved\s+fact)",
                          text, re.I):
             return None
         for tool in self._static:
-            if tool.name in {"projects", "correct_memory", "routines"}:
+            if tool.name in {"projects", "correct_memory", "routines", "work_context", "smart_check_in"}:
                 args = tool.match(_POLITE_LEAD.sub("", text, count=1))
                 if args is not None:
                     return tool, args
@@ -146,7 +148,7 @@ class ToolRegistry:
             return None
         for candidate in _candidates(text):
             for tool in tools:
-                if tool.name in {"projects", "correct_memory"}:
+                if tool.name in {"projects", "correct_memory", "work_context", "smart_check_in"}:
                     continue  # Never normalize or translate the user's saved text.
                 args = tool.match(candidate)
                 if args is not None:

@@ -33,7 +33,7 @@ def _make(name: str, config) -> ModelBackend:
 
 def start_local_ollama(config, backend, wait_secs: float | None = None,
                        poll_secs: float = 1.0, starter=None, clock=time.monotonic,
-                       sleep=time.sleep) -> bool:
+                       sleep=time.sleep, stop=None) -> bool:
     """Make sure a local Ollama is answering: if it isn't, run ``ollama serve`` and wait for it
     (just after boot it can take ~30 s to find the GPU). True once it answers. Does nothing for a
     remote host, or with ``[models.ollama] start_if_down = false``."""
@@ -42,7 +42,7 @@ def start_local_ollama(config, backend, wait_secs: float | None = None,
     o = config.get("models", "ollama", default={})
     host = getattr(backend, "host", "")
     from ..health.watchdog import OllamaComponent, is_local_url
-    if not o.get("start_if_down", True) or not is_local_url(host):
+    if not o.get("start_if_down", True) or not is_local_url(host) or (stop and stop.is_set()):
         return False
     wait = float(o.get("start_wait_secs", 60) if wait_secs is None else wait_secs)
     if starter is None:
@@ -56,7 +56,10 @@ def start_local_ollama(config, backend, wait_secs: float | None = None,
     log.warning("Ollama wasn't running: started it, waiting up to %.0f s for it to answer", wait)
     began = clock()
     while clock() - began < wait:
-        sleep(poll_secs)
+        if stop is None:
+            sleep(poll_secs)
+        elif stop.wait(poll_secs):
+            return False
         if backend.available():
             log.warning("Ollama is up (%.0f s)", clock() - began)
             return True
@@ -78,12 +81,19 @@ def build_live_backend(config) -> ModelBackend:
         log.error("[models.ollama] model %s is an Ollama cloud model and is refused (Nandi is local-first); "
                   "using fallback %r instead", primary.model, fallback_name)
         return _make(fallback_name, config)
-    up = start_local_ollama(config, primary)
+    from ..health.watchdog import is_local_url
     from .failover import FailoverBackend
     o = config.get("models", "ollama", default={})
+    up = primary.available()
+
+    def launch(stop):
+        return start_local_ollama(config, primary, stop=stop)
+
+    startup = launch if not up and o.get("start_if_down", True) and is_local_url(primary.host) else None
+
     backend = FailoverBackend(primary, _make(fallback_name, config),
-                              probe_secs=float(o.get("retry_secs", 10)), up=up).start()
-    log.info("Using model backend: %s", backend.name)
+                              probe_secs=float(o.get("retry_secs", 10)), up=up).start(startup)
+    log.info("Using model backend: %s", "starting local Ollama" if startup else backend.name)
     return backend
 
 

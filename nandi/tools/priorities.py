@@ -102,7 +102,7 @@ def unfinished(memory, session, mixed):
 
 
 def priority(agenda: Agenda, task: tuple[str, str] | None, mixed=False, *, brief=False,
-             routine_hint: str = "") -> str:
+             routine_hint: str = "", work: str = "") -> str:
     """One recommendation. Never infer free time, deadlines or completion from task text."""
     now = agenda.now
     ongoing = agenda.ongoing()
@@ -111,8 +111,8 @@ def priority(agenda: Agenda, task: tuple[str, str] | None, mixed=False, *, brief
     conflict = first_conflict(agenda.events, after=now)
     soon = bool(timed and timed[0][0] <= now + timedelta(minutes=15))
     untimed = next((r["text"] for r in agenda.reminders if r["due_ts"] is None), None)
-    task_line = ""
-    if task:
+    task_line = work
+    if task and not work:
         name, text = task
         task_line = (f"{name} ka agla task hai {text.rstrip('.')}." if mixed else
                      f"Next on {name}, {text.rstrip('.')}.")
@@ -163,7 +163,7 @@ def priority(agenda: Agenda, task: tuple[str, str] | None, mixed=False, *, brief
             notes.append(f"Also at {say_time(timed[1][0])}, {timed[1][1]}.")
         if overdue and (soon or ongoing):
             notes.append(f"Also overdue, {overdue[0]['text']}.")
-    if task_line and lead != task_line:
+    if task_line and lead != task_line and not work:
         notes.append(task_line)
     if not brief:
         if agenda.calendar_error:

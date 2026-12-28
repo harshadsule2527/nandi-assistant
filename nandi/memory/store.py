@@ -10,6 +10,7 @@ import json
 import sqlite3
 import threading
 import time
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -44,6 +45,16 @@ CREATE TABLE IF NOT EXISTS daily_check_in (
     session TEXT PRIMARY KEY,
     last_day TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS smart_check_in (
+    session TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL,
+    state TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS work_context (
+    session TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL,
+    state TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS routine_settings (
     session TEXT PRIMARY KEY,
     enabled INTEGER NOT NULL,
@@ -59,6 +70,26 @@ CREATE TABLE IF NOT EXISTS routine_days (
 """
 
 ROUTINE_DAYS = 28
+
+
+@dataclass(frozen=True)
+class WorkSnapshot:
+    revision: int
+    state: dict
+    project_revision: int
+    active: str | None
+    projects: dict
+
+    @property
+    def version(self):
+        return self.revision, self.project_revision
+
+    def subject(self, state: dict) -> str:
+        if "project" not in state:
+            return state.get("topic", "")
+        project = self.projects[state["project"]]
+        task = project["tasks"][state["index"]]
+        return f'{project["name"]}, {task["text"]}'
 
 
 def _first_day(today: date) -> str:
@@ -181,11 +212,41 @@ class MemoryStore:
     def claim_check_in(self, session: str, day: str) -> bool:
         """Atomically claim a local ISO date, retaining no priority or notification text."""
         with self._lock, self._conn:
-            change = self._conn.execute(
-                "INSERT INTO daily_check_in(session,last_day) VALUES (?,?) "
-                "ON CONFLICT(session) DO UPDATE SET last_day=excluded.last_day "
-                "WHERE daily_check_in.last_day < excluded.last_day", (session, day))
-            return change.rowcount == 1
+            return self._claim_day(session, day)
+
+    def _claim_day(self, session, day):
+        change = self._conn.execute(
+            "INSERT INTO daily_check_in(session,last_day) VALUES (?,?) "
+            "ON CONFLICT(session) DO UPDATE SET last_day=excluded.last_day "
+            "WHERE daily_check_in.last_day < excluded.last_day", (session, day))
+        return change.rowcount == 1
+
+    def smart_check_in(self, session: str) -> tuple[int, dict]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT revision,state FROM smart_check_in WHERE session=?", (session,)).fetchone()
+        return (row[0], json.loads(row[1])) if row else (0, {})
+
+    def save_smart_check_in(self, session, revision, state, *, work_version=None):
+        """A notification and its daily limit commit together, even across processes."""
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            row = self._conn.execute(
+                "SELECT revision FROM smart_check_in WHERE session=?", (session,)).fetchone()
+            if (row[0] if row else 0) != revision:
+                return False
+            if work_version is not None:
+                if self._work_version(session) != work_version:
+                    return False
+                if self._conn.execute(
+                        "SELECT 1 FROM reply_preferences WHERE session=? AND setting='suggestions' "
+                        "AND value='requested'", (session,)).fetchone():
+                    return False
+                if not self._claim_day(session, state["day"]):
+                    return False
+            self._conn.execute("INSERT OR REPLACE INTO smart_check_in(session,revision,state) VALUES (?,?,?)",
+                               (session, revision + 1, json.dumps(state)))
+            return True
 
     def project_state(self, session: str) -> tuple[int, str | None, dict]:
         """Return an independent snapshot. Project edits never read conversation history."""
@@ -196,6 +257,52 @@ class MemoryStore:
         if row is None:
             return 0, None, {}
         return row["revision"], row["active"], json.loads(row["projects"])
+
+    def work_snapshot(self, session: str) -> WorkSnapshot:
+        """Resolve task references and their revision in the same SQLite snapshot."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT w.revision,w.state,p.revision,p.active,p.projects FROM (SELECT ? AS session) s "
+                "LEFT JOIN work_context w USING(session) LEFT JOIN project_state p USING(session)",
+                (session,)).fetchone()
+        return WorkSnapshot(row[0] or 0, json.loads(row[1] or "{}"), row[2] or 0,
+                            row[3], json.loads(row[4] or "{}"))
+
+    def _work_version(self, session):
+        return tuple(self._conn.execute(
+            "SELECT COALESCE((SELECT revision FROM work_context WHERE session=?),0),"
+            "COALESCE((SELECT revision FROM project_state WHERE session=?),0)",
+            (session, session)).fetchone())
+
+    def save_work(self, session: str, version: tuple[int, int], state: dict) -> bool:
+        """Compare both versions under a write lock. Clearing retains only a revision and {}."""
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            if self._work_version(session) != version:
+                return False
+            self._conn.execute(
+                "INSERT OR REPLACE INTO work_context(session,revision,state) VALUES (?,?,?)",
+                (session, version[0] + 1, json.dumps(state, ensure_ascii=False)))
+            return True
+
+    def _sync_work(self, session, active, projects):
+        """Project edits and any resulting focus change commit together. Task indices are stable."""
+        row = self._conn.execute("SELECT state FROM work_context WHERE session=?", (session,)).fetchone()
+        state = json.loads(row[0]) if row else {}
+        key = state.get("project")
+        if key is None:
+            return
+        tasks = projects.get(key, {}).get("tasks", [])
+        index = state["index"]
+        if index >= len(tasks) or tasks[index]["done"]:
+            state = {}
+        elif key != active and state["phase"] == "active":
+            state["phase"] = "switched"
+            state.pop("since", None)
+        else:
+            return
+        self._conn.execute("UPDATE work_context SET revision=revision+1,state=? WHERE session=?",
+                           (json.dumps(state, ensure_ascii=False), session))
 
     def save_projects(self, session: str, revision: int, active: str | None, projects: dict) -> bool:
         """Compare and swap across voice, chat and service processes, including first creation."""
@@ -209,6 +316,8 @@ class MemoryStore:
                 changed = self._conn.execute(
                     "UPDATE project_state SET revision=revision+1, active=?, projects=? "
                     "WHERE session=? AND revision=?", (active, data, session, revision))
+            if changed.rowcount == 1:
+                self._sync_work(session, active, projects)
             return changed.rowcount == 1
 
     def last_id(self, session: str) -> int:
