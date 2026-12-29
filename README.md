@@ -31,6 +31,12 @@ when you usually ask for a brief, check priorities or log project progress.
 Say "Enable routine learning" and confirm to opt in, then "Show my routines"
 to review the evidence. "Forget my routines" erases the observations after confirmation.
 
+[Personal memory](docs/PHASE2.md#personal-memory) keeps people, commitments,
+preferences and goals in your local session. Try "Remember Riya as my sister",
+then "Add commitment for Riya to send the photos". Confirm each change with
+"yes" or "haan". Ask "What did I promise Riya?" or "Show my personal memory"
+to review what Nandi saved.
+
 [Focus sessions](docs/PHASE2.md#focus-sessions) let you pause and resume work across
 restarts. Try "Start a focus session on editing the interview", "Pause my work,
 check the last paragraph", then "What was I working on?" Confirm changes with
@@ -45,6 +51,11 @@ reminder follow-ups" even with automatic prompts off.
 and voice. Try "Make that shorter", "Explain the second one", "Hinglish mein
 samjhao" or "What did I say earlier about the interview?" Say "Bas suno" when
 you want Nandi to listen without advice.
+
+[Pauses and interruptions](docs/PHASE2.md#pauses-and-interruptions) let you finish
+a question in two turns. Try "Can you explain..." followed by "how rainbows form?"
+Ask for the time, then say "What were you saying?" to pick up the explanation.
+Try "Ab Hindi mein" or "Continue in English" for a one-turn language change.
 
 [Voice response time](docs/PHASE2.md#voice-response-time) improves for local
 commands during startup and for multi-sentence follow-ups. Try asking for the

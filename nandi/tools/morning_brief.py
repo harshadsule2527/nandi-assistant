@@ -290,6 +290,9 @@ class MorningBriefTool(Tool):
                 elif "topic" in snap.state:
                     work = 'Focus session chal raha hai.' if mixed else 'You have an active focus session.'
             task = None if work else next(open_tasks(self.memory, session, active_only=True), None)
+            if args.get("focus") and not task and not work:
+                from .personal_memory import personal_focus
+                work = personal_focus(self.memory, session, mixed)
             hint = ""
             if task and profile["suggestions"] != "requested":
                 hint = project_hint(self.memory, session, now, mixed)

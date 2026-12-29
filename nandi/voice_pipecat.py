@@ -27,6 +27,7 @@ from . import hinglish
 from .config import load_config
 from .logging_setup import get_logger
 from .orchestrator.orchestrator import VoiceTurn
+from .tools.personal_memory import personal_candidate
 from .voice.transcript_filter import is_filler
 
 log = get_logger("nandi.voice_pipecat")
@@ -276,9 +277,8 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
             self._session = session
             self._answered = 0  # user messages already answered (never answer one twice)
             self._asked = False  # Nandi's last reply asked something: filler may answer it
-            # Pause-split recovery: if a continuation arrives before the previous reply ever
-            # started playing on the speakers, roll back the unspoken turn and answer once.
-            self._unspoken: tuple[str, int | None, float, bool, VoiceTurn] | None = None
+            # Only a reminder without a time can accept a time fragment. Never replay its creation.
+            self._unspoken: tuple[float, bool, VoiceTurn] | None = None
             self._speech_started = False
             self._reply_timing: tuple[float, float] | None = None
 
@@ -297,24 +297,10 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
             else:
                 await self.push_frame(frame, direction)
 
-        def _memory_mark(self) -> int | None:
-            memory = getattr(self._orch, "memory", None)
-            if memory is not None and hasattr(memory, "last_id"):
-                try:
-                    return int(memory.last_id(self._session))
-                except Exception:  # noqa: BLE001
-                    return None
-            return None
-
-        def _rollback_memory(self, mark: int | None) -> None:
-            if mark is None:
-                return
-            memory = getattr(self._orch, "memory", None)
-            if memory is not None and hasattr(memory, "delete_after"):
-                try:
-                    memory.delete_after(self._session, mark)
-                except Exception:  # noqa: BLE001
-                    log.debug("could not roll back unspoken turn from memory", exc_info=True)
+        def reset_fragments(self):
+            self._unspoken = None
+            if hasattr(self._orch, "discard_opening"):
+                self._orch.discard_opening(self._session, voice=True)
 
         async def _answer(self, frame):
             context = getattr(frame, "context", None)
@@ -329,8 +315,11 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
             text = strip_wake_phrase(raw, wake_phrases or [])
             if not raw:
                 return
-            log.info("voice turn", extra={"session": self._session, "heard": raw})
-            print(f"you> {raw}", flush=True)
+            pending_personal = getattr(self._orch, "pending_personal_change", None)
+            private = personal_candidate(text) or (pending_personal and pending_personal(self._session))
+            heard = "[private]" if private else raw
+            log.info("voice turn", extra={"session": self._session, "heard": heard})
+            print(f"you> {heard}", flush=True)
             asked, self._asked = self._asked, False
             if text and is_filler(text) and not (asked or self._awaiting_answer()):
                 # "Yeah.", "Okay.", "Um": thinking aloud or agreeing, not a request. Still
@@ -338,7 +327,7 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
                 if text != raw.strip():
                     text = ""            # "Hey Nandi, um": only its name, so "Yes?"
                 else:
-                    log.info("ignored filler", extra={"session": self._session, "heard": raw})
+                    log.info("ignored filler", extra={"session": self._session, "heard": heard})
                     print("[ignored: only a filler word]\n", flush=True)
                     return
 
@@ -354,7 +343,7 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
                      else CALL_REPLY if said_alone in calls
                      else None)
             if quick is not None:
-                self._unspoken = None
+                self.reset_fragments()
                 if not text:
                     _report_wake(raw)
                 print(f"nandi> {quick}\n", flush=True)
@@ -365,29 +354,16 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
                     on_sleep()
                 return
 
-            # If the previous reply never started speaking (no BotStartedSpeakingFrame) and a
-            # continuation fragment arrived right after, combine them into one request and
-            # drop the unspoken first turn from memory so history keeps only what was spoken.
+            # A fresh wake starts a new request, even within the pause window.
+            if text != raw.strip():
+                self.reset_fragments()
             unspoken, self._unspoken = self._unspoken, None
             turn = VoiceTurn()
             self._speech_started = False
             if (unspoken is not None
-                    and text == raw.strip()
-                    and time.monotonic() - unspoken[2] <= _UNSPOKEN_MERGE_SECS
-                    and (unspoken[3] or _prev_role_before_last_user(context) == "assistant")):
-                prev_text, prev_mark, _ts, _interrupted, previous = unspoken
-                if previous.touched_tool:
-                    turn.continuation = previous.untimed
-                else:
-                    self._rollback_memory(prev_mark)
-                    # A new, complete control request can replace a misheard one.
-                    classify = getattr(self._orch, "classify_intent", None)
-                    if not classify or classify(text) not in {"browser_session", "desktop_click"}:
-                        text = f"{prev_text} {text}".strip()
-                        log.info("merged pause-split voice turn",
-                                 extra={"session": self._session, "merged_chars": len(text)})
-
-            mem_mark = self._memory_mark()
+                    and time.monotonic() - unspoken[0] <= _UNSPOKEN_MERGE_SECS
+                    and (unspoken[1] or _prev_role_before_last_user(context) == "assistant")):
+                turn.continuation = unspoken[2].untimed
             said: list[str] = []
 
             async def speak(chunk: str) -> None:
@@ -397,26 +373,32 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
                 await self.push_frame(LLMTextFrame(chunk))
 
             stop = threading.Event()
+
+            def answer():
+                complete = getattr(self._orch, "complete_opening", None)
+                joined = complete(text, self._session, voice=True) if complete else None
+                turn.joined = bool(joined)
+                return self._orch.handle_stream(joined or text, self._session, extra_system=VOICE_STYLE,
+                                                cancelled=stop.is_set)
+
             try:
-                await relay_stream(
-                    lambda: turn.stream(lambda: self._orch.handle_stream(
-                        text, self._session, extra_system=VOICE_STYLE, cancelled=stop.is_set)),
-                    speak, stop=stop)
+                await relay_stream(lambda: turn.stream(answer), speak, stop=stop)
             except asyncio.CancelledError:
                 # Barge-in: Pipecat cancels this task when you start talking over Nandi.
                 self._reply_timing = None
                 # relay_stream has set ``stop``: the model stops, and an action it chose
                 # but hasn't run yet is skipped.
                 if not self._speech_started:
-                    self._unspoken = (text, mem_mark, time.monotonic(), True, turn)
+                    self._unspoken = (time.monotonic(), True, turn)
                 log.info("voice turn interrupted", extra={"session": self._session})
-                print(f"nandi> {''.join(said).strip()} [interrupted]\n", flush=True)
+                shown = "[private]" if turn.private_reply else "".join(said).strip()
+                print(f"nandi> {shown} [interrupted]\n", flush=True)
                 raise
             reply = "".join(said).strip()
             if not self._speech_started:
-                self._unspoken = (text, mem_mark, time.monotonic(), False, turn)
+                self._unspoken = (time.monotonic(), False, turn)
             self._asked = "?" in reply
-            print(f"nandi> {reply}\n", flush=True)
+            print(f"nandi> {'[private]' if turn.private_reply else reply}\n", flush=True)
             await self.push_frame(LLMFullResponseEndFrame())
             self._answered = _trim_context(context)
 
@@ -785,6 +767,7 @@ async def _run(config, announcer: VoiceAnnouncer | None = None, keep_turns: bool
 
             @wake.event_handler("on_wake_phrase_timeout")
             async def _on_sleep(strategy):
+                nandi_llm.reset_fragments()
                 log.info("wake window closed")
                 cause = _cause_suffix("; last: ")
                 if strategy.listening_for_voice:

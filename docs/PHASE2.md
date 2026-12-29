@@ -66,6 +66,55 @@ secret redaction. Nandi creates no mood profile. It takes cues from what you say
 Short phrases and numbered lists are easier to resolve than ambiguous pronouns or
 multiple lists in the same response. Local model wording can still vary.
 
+## Pauses and interruptions
+
+Try this conversation after restarting Nandi. It works in the same local
+chat or voice session. You can finish a question even if Nandi has already
+said “Go on, I'm listening.”
+
+| Say | What happens |
+|---|---|
+| Can you explain… | Nandi acknowledges the pause without calling the model. |
+| how rainbows form? | Within 15 seconds, Nandi answers the two parts together. Only the complete question and answer enter chat history. |
+| Wait / Ruko | In voice, Nandi stops without starting another explanation. |
+| What time is it? | The clock answers without replacing the conversation topic. |
+| What were you saying? / Aap kya keh rahe the? | Nandi returns to the most recent discussion it can still identify. |
+| No, I meant moonbows | Nandi uses the correction to answer again. It leaves stored facts and tasks alone. |
+| Ab Hindi mein / इसे हिंदी में समझाओ | Nandi rewrites the previous answer in spoken Hindi using English letters for the local voice. |
+| Continue in English / Aur batao | Nandi continues in the requested language for this turn. Your saved language preference stays the same. |
+
+**Finishing a question.** Nandi recognizes specific unfinished phrases such as
+“I was wondering if”, “What's the difference between” and “Mujhe ye batao ki”.
+It holds one opening per session and input channel. A new wake phrase, sleep,
+a direct command, or “Never mind” ends that attempt. A joined question goes
+to conversation only. It cannot invoke tools. A separate complete command
+uses normal permissions and confirmations. If Nandi misses a pause, say the
+whole question again.
+
+**Returning to a discussion.** The running assistant keeps the message ID of
+the latest conversational answer for up to ten minutes. It retrieves just the
+matching question and answer from recent local history. The reference expires
+when that exchange leaves the configured context window, the chat is cleared,
+you say “Never mind”, you use a private project or focus command, or Nandi
+restarts. Resuming never reruns a tool. It continues from generated text,
+which can be ahead of what actually played through the speakers. Interrupting
+playback while Nandi talks still requires a voice setup that supports it.
+
+**Switching languages.** A Hindi rewrite uses the local voice's approximate
+Roman pronunciation for Devanagari. English and Hinglish still use the
+existing language preferences outside that turn. Nandi checks numbers and
+times in rewrites and filters obvious cases of English sentences returned
+for Hindi. These checks cannot verify every translation. Names, meaning
+and pronunciation can vary with the installed model. When switching back to
+English directly after a Hindi or Hinglish rewrite, Nandi can repeat the
+original English answer from recent history to avoid translating it twice.
+
+**Listening.** After “Just listen” or “Bas suno”, short connected statements
+such as “And they laughed” and “I couldn't speak” can keep Nandi in listening
+mode for up to four follow-ups. It checks recent messages for that request.
+“What should I do now?” explicitly invites advice. A new subject or a private
+command can end the listening context.
+
 ## Voice response time
 
 Voice, local chat and the service load the model in the background. With the
@@ -87,7 +136,10 @@ the complete answer so the checks can consider the whole response.
 
 With the default 7B model already loaded and Qwen3 4B cold, spoken Hinglish
 uses the warm 7B model to avoid a swap. Wording and language quality may vary.
-To retain the same model selection as typed chat, set
+An explicit request for Hindi uses the installed local Qwen3 4B with the
+default 7B and `hinglish_chat = true`. Voice announces a cold switch, which
+can take a minute or more. Ordinary Hinglish retains the warm-model rule.
+To retain the same mixed-language model selection as typed chat, set
 `prefer_resident_voice = false` in the existing `[models.ollama]` section of
 `config/nandi.local.toml`. Explicit model overrides still take priority.
 
@@ -353,6 +405,53 @@ the next prompt or feedback update. Disabling leaves a revision and the
 shared daily limit date. Existing backups are unchanged. These commands
 bypass the model and chat history. The action audit omits arguments and
 replies. Existing voice recording and diagnostic settings still apply.
+
+## Personal memory
+
+Restart Nandi after updating. In the same chat or voice session, try the
+commands below. Nandi reads back each proposed change. Say **yes** or **haan**
+in a separate turn to approve it, or **no** to cancel. If another client edits
+the same session before you confirm, Nandi asks you to review it again.
+
+| Say or type | What happens |
+|---|---|
+| Remember Riya as my sister | Saves a name and relationship. Use distinct full names for two people with the same first name. |
+| Add commitment for Riya to send the photos | Links the promise to the exact saved name. Capitalization does not matter. |
+| Who is Riya to me? / What did I promise Riya? | Reads the relationship and open promises for Riya. |
+| Add commitment return the library books | Saves a commitment without linking it to anyone. |
+| Add personal goal learn guitar | Adds an open goal. |
+| Save personal preference quiet mornings | Records a preference for review. Reply settings stay separate. |
+| Show my personal memory / Meri personal memory dikhao | Lists five records at a time. Add "page 2" to the English command for more. |
+| Show my people / Show my personal preferences | Lists one category. |
+| Show my open commitments / Show my personal goals | Lists commitments or goals. Omit "open" to include completed items. |
+| Edit personal memory 2 to print the photos | Updates the note or relationship, keeping any links. |
+| Rename personal memory 1 to Riya Shah | Updates a person's name and keeps their commitments linked. |
+| Complete commitment 2 / Reopen commitment 2 | Updates the status. "Complete personal goal 4" works for a goal. |
+| Forget personal memory 2 | Removes a single record. |
+| Forget person Riya | Also removes that person's linked commitments, including completed ones. Nandi gives the count before confirmation. |
+| Clear my personal memory | Erases all four categories for the current session. |
+
+Use the numbers Nandi reads back. They stay stable and can have gaps after
+changes. Names can contain up to 64 characters and notes up to 300. Avoid
+saving secrets. Nandi checks for common password and code patterns.
+
+When you ask **"What needs my attention?"** or run `python -m nandi brief --focus`,
+urgent agenda items, current work and active project tasks take priority.
+If none apply, Nandi suggests the oldest open commitment, then the oldest
+open goal. Ordinary briefs and automatic check-ins omit these personal records.
+A promise never schedules a reminder, opens an app or contacts anyone.
+
+These commands work without an LLM or the semantic memory index. Nandi stores
+the records in the local SQLite database by session. It never imports chat
+history or infers relationships. General facts saved with "Remember that..."
+stay separate. Use the explicit commands above when you want a personal record.
+Personal memory commands bypass chat history, model prompts and raw dashboard
+request text. The tool audit keeps the outcome with blank arguments and message.
+
+Anyone with access to the same session can ask to read its records. Voice
+answers may be heard by people nearby. Clearing removes the records from
+Nandi's active data and retains a revision counter. It does not scrub backups,
+separately enabled audio recordings, general facts or earlier chats.
 
 ## Project memory
 

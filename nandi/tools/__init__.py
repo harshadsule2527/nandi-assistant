@@ -100,6 +100,8 @@ def build_registry(config, ltm=None, memory=None) -> ToolRegistry:
     if memory is not None:
         from .work_context import WorkContextTool
         from .smart_check_in import SmartCheckInTool
+        from .personal_memory import PersonalMemoryTool
+        registry.register(PersonalMemoryTool(memory))
         registry.register(WorkContextTool(config, memory, brief))
         registry.register(SmartCheckInTool(config, memory, brief))
     if not local_only:

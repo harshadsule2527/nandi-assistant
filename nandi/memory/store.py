@@ -35,6 +35,11 @@ CREATE TABLE IF NOT EXISTS reply_preferences (
     value TEXT NOT NULL,
     PRIMARY KEY(session, setting)
 );
+CREATE TABLE IF NOT EXISTS personal_memory (
+    session TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL,
+    entries TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS project_state (
     session TEXT PRIMARY KEY,
     revision INTEGER NOT NULL,
@@ -119,6 +124,28 @@ class MemoryStore:
                 "INSERT INTO messages (session, role, content, ts) VALUES (?, ?, ?, ?)",
                 (session, role, redact(content), time.time()),
             )
+
+    def add_exchange(self, session: str, question: str, reply: str) -> int:
+        """Save a contiguous redacted pair and return its assistant message id."""
+        from ..redact import redact
+        with self._lock, self._conn:
+            for role, text in (("user", question), ("assistant", reply)):
+                row = self._conn.execute(
+                    "INSERT INTO messages (session,role,content,ts) VALUES (?,?,?,?)",
+                    (session, role, redact(text), time.time()))
+            return row.lastrowid
+
+    def exchange_at(self, session: str, reply_id: int, limit: int) -> list[Message]:
+        """A cleared, replaced or out-of-window exchange can never be resumed."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id,role,content FROM messages WHERE session=? ORDER BY id DESC LIMIT ?",
+                (session, max(0, limit))).fetchall()
+        for reply, question in zip(rows, rows[1:]):
+            if (reply["id"] == reply_id and reply["role"] == "assistant"
+                    and question["id"] == reply_id - 1 and question["role"] == "user"):
+                return [Message(m["role"], m["content"]) for m in (question, reply)]
+        return []
 
     def recent(self, session: str, limit: int) -> list[Message]:
         """Return the most recent ``limit`` messages for a session, oldest first."""
@@ -247,6 +274,28 @@ class MemoryStore:
             self._conn.execute("INSERT OR REPLACE INTO smart_check_in(session,revision,state) VALUES (?,?,?)",
                                (session, revision + 1, json.dumps(state)))
             return True
+
+    def personal_state(self, session: str) -> tuple[int, dict]:
+        """Read one session's structured records independently of chat and semantic recall."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT revision, entries FROM personal_memory WHERE session=?", (session,)
+            ).fetchone()
+        return (row[0], json.loads(row[1])) if row else (0, {})
+
+    def save_personal(self, session: str, revision: int, entries: dict) -> bool:
+        """Commit only the reviewed snapshot. Keep the revision even after clearing."""
+        data = json.dumps(entries, ensure_ascii=False)
+        with self._lock, self._conn:
+            if revision == 0:
+                changed = self._conn.execute(
+                    "INSERT OR IGNORE INTO personal_memory(session,revision,entries) VALUES (?,1,?)",
+                    (session, data))
+            else:
+                changed = self._conn.execute(
+                    "UPDATE personal_memory SET revision=revision+1, entries=? WHERE session=? AND revision=?",
+                    (data, session, revision))
+            return changed.rowcount == 1
 
     def project_state(self, session: str) -> tuple[int, str | None, dict]:
         """Return an independent snapshot. Project edits never read conversation history."""
