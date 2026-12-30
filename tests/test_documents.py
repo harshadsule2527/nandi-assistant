@@ -656,3 +656,52 @@ def test_installed_windows_ocr_reads_synthetic_image_and_pdf():
                 pytest.skip(str(exc))
             raise
         assert "midnight" in " ".join(rows[1 if ext == "pdf" else 0]).lower()
+
+
+def test_two_document_comparison_uses_both_sources_and_only_those(local, folder):
+    o, backend = local
+    (folder / "june.md").write_text("East deliveries total 45.\nWest confidential draft")
+    (folder / "july.md").write_text("East deliveries total 60.\nWest summary")
+    for name in ("june.md", "july.md"):
+        approve(o, "index document " + name)
+    q = "Compare documents june.md and july.md about East"
+    preview = o.handle(q, "s")
+    assert "june.md, line 1" in preview and "july.md, line 1" in preview
+    assert "West" not in preview and "notes.md" not in preview
+    backend.generate.assert_not_called()
+    backend.generate.return_value = [json.dumps({"answer": "East went from 45 to 60.",
+                                                "quote_a": "East deliveries total 45.",
+                                                "quote_b": "East deliveries total 60."})]
+    result = o.handle("yes", "s")
+    assert "East went from 45 to 60" in result and "june.md, line 1" in result and "july.md, line 1" in result
+    assert "Basil" not in str(backend.generate.call_args) and "West" not in str(backend.generate.call_args)
+    assert not o.memory.recent("s", 50)
+    backend.generate.return_value = [json.dumps({"answer": "East went from 45 to 600.",
+                                                "quote_a": "East deliveries total 45.",
+                                                "quote_b": "East deliveries total 60."})]
+    result = approve(o, q)
+    assert "600" not in result and "Matching passages" in result
+    assert "East deliveries total 45." in result and "East deliveries total 60." in result
+    backend.generate.return_value = [json.dumps({"answer": "Made up", "quote_a": "East deliveries total 60.",
+                                                "quote_b": "East deliveries total 45."})]
+    result = approve(o, q)
+    assert "Made up" not in result and "Matching passages" in result
+    assert "No matching" in o.handle("Compare documents june.md and july.md about kiwi", "s")
+    assert "different approved" in o.handle("Compare documents june.md and june.md", "s")
+    assert "different approved" in o.handle("Compare documents june.md and missing.md", "s")
+
+
+def test_document_comparison_rechecks_both_files_and_supports_no_model(local, folder):
+    o, backend = local
+    (folder / "garden.md").write_text("Basil needs some shade.")
+    approve(o, "index document garden.md")
+    q = "Compare documents notes dot md and garden dot md"
+    assert "Say yes" in o.handle(q, "s")
+    (folder / "garden.md").write_text("Replaced")
+    assert "changed" in o.handle("yes", "s")
+    backend.generate.assert_not_called()
+    approve(o, "reindex document garden.md")
+    backend.model = "no:cloud"
+    reply = o.handle(q, "s")
+    assert "notes.md" in reply and "garden.md" in reply and not o.awaiting_answer("s")
+    backend.generate.assert_not_called()

@@ -46,6 +46,12 @@ _FILLER_LEAD = re.compile(
 _FILLER_WORDS = re.compile(r"\b(?:uh+|um+)\b[\s,]*", re.IGNORECASE)
 
 
+def private_command(text: str) -> str:
+    """Strip only leading politeness and fillers. Preserve names and quoted content."""
+    bare = _POLITE_LEAD.sub("", text, count=1)
+    return _POLITE_LEAD.sub("", _FILLER_LEAD.sub("", bare, count=1), count=1)
+
+
 def strip_fillers(text: str) -> str:
     """"uh do one thing now open uh youtube" -> "open youtube"."""
     bare = _FILLER_LEAD.sub("", text, count=1)
@@ -119,8 +125,7 @@ class ToolRegistry:
         for tool in self._static:
             if ((tool.name == "personal_memory" and personal) or (tool.name == "task_plan" and plan)
                     or (tool.name == "documents" and documents)):
-                # Remove only leading fillers. A filler inside a name or note belongs to the user.
-                args = tool.match(_POLITE_LEAD.sub("", _FILLER_LEAD.sub("", bare, count=1), count=1))
+                args = tool.match(private_command(text))
             elif tool.name in {"projects", "correct_memory", "routines", "work_context", "smart_check_in"}:
                 args = tool.match(bare)
             else:

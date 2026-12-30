@@ -50,8 +50,10 @@ from ..memory import MemoryStore
 from ..observability import emit_event, mark_error, set_attributes, span, traced_iter
 from ..models.base import Message, ModelBackend, ToolCall
 from ..tools.base import Tool
+from ..tools import document_context, document_vision
 from ..tools.documents import document_candidate, model_request, supported_answer
 from ..tools.personal_memory import personal_candidate, timing_conflict
+from ..tools.registry import private_command
 from ..tools.task_plan import NO_DRAFT, PLAN_PROMPT, PLAN_SCHEMA, parse_draft, plan_candidate
 from ..tools.reply_preferences import guidance, model_text, preferences
 from ..tools.routines import observe
@@ -68,7 +70,7 @@ _PRIVATE_SESSION_TOOLS = frozenset({"projects", "routines", "work_context", "sma
 _PRIVATE_TOOLS = _PRIVATE_SESSION_TOOLS | {"correct_memory", "morning_brief"}
 _SESSION_TOOLS = _PRIVATE_SESSION_TOOLS | {"checkpoint", "reply_preferences"}
 _PERSONAL_ACTIONS = {"personal_change", "personal_advice", "plan_change", "plan_advice",
-                     "document_change", "document_answer"}
+                     "document_change", "document_answer", "document_vision"}
 _ADVICE_UNAVAILABLE = ("Personal advice needs local-only mode and a verified local Ollama model. "
                        "You can still review your records with 'show my personal memory'.")
 _COACH_UNAVAILABLE = ('Step coaching needs local-only mode and a verified local Ollama model. '
@@ -393,6 +395,7 @@ class Orchestrator:
         # Only short fixed phrases and redacted message IDs, never a second transcript.
         self._openings: dict[tuple[str, bool], tuple[str, float, int]] = {}
         self._topics: dict[str, tuple[int, float]] = {}
+        self._visual_topics = {}
         self.persona = config.get("app", "persona", default="You are Nandi, a helpful assistant.")
         self.context_turns = int(config.get("memory", "context_turns", default=12))
         self.ltm_k = int(config.get("memory", "ltm", "top_k", default=4))
@@ -616,6 +619,7 @@ class Orchestrator:
         # 0) A parked confirmation gets first claim on this turn.
         with self._state_lock:
             pending = self._pending.pop(session, None)
+            visual = self._visual_topics.pop(session, None)
             browser_followup = session in self._browser_turns
             if browser_followup and _yes_no(user_text) != "yes":
                 self._browser_turns.discard(session)
@@ -640,6 +644,12 @@ class Orchestrator:
                     yield from _stream_words(msg)
                     return
                 yield from self._tool_reply(session, user_text, msg)
+                return
+
+        if visual and pending is None:
+            tool, ref = visual
+            if follow := document_vision.follow_up(private_command(user_text), ref):
+                yield from self._private_turn(tool, follow, user_text, session, extra_system, cancelled)
                 return
 
         if pending is None and browser_followup and _yes_no(user_text) == "yes":
@@ -897,7 +907,7 @@ class Orchestrator:
         revision = (self.memory.project_state(session)[0]
                     if tool.name == "projects" and args.get("op") == "tasks" else None)
         self._mark_private(session, revision)
-        if tool.name == "documents" and args["op"] in {"ask", "plan_help"}:
+        if tool.name == "documents" and args["op"] in {"ask", "plan_help", "compare"}:
             args["excerpts_only"] = not self._advice_backend() or bool(self._gpu_busy_note())
         if tool.name == "task_plan" and args["op"] == "create" and "steps" not in args:
             args = {**args, "session": session}
@@ -1519,7 +1529,8 @@ class Orchestrator:
                 self._pending[session] = _Pending(tool, args, action,
                                                   time.monotonic() + self.confirm_timeout)
             self._audit(session, tool, action, args, "awaiting_confirmation")
-            return f"Should I {tool.describe(args)}? Say yes or no."
+            review = document_context.review(args) if action == "document_vision" else ""
+            return f"{review}Should I {tool.describe(args)}? Say yes or no."
         return self._execute(tool, args, action, session, cancelled)
 
     def _execute(self, tool: Tool, args: dict, action: str | None, session: str,
@@ -1576,7 +1587,7 @@ class Orchestrator:
                 return "That selection expired. Please ask me to find the file again."
             return self._run_tool(tool, {"query": path}, session, cancelled)
         # Keep compound answers to sensitive changes out of ordinary chat.
-        if action in {"document_change", "document_answer"} and answer != "no" and not re.fullmatch(
+        if action in {"document_change", "document_answer", "document_vision"} and answer != "no" and not re.fullmatch(
                 r"(?:yes|haa+n?|han|हाँ|हां)(?:,? please)?[.!]?", user_text.strip(), re.I):
             self._audit(session, tool, action, args, "cancelled")
             return "I need a separate yes or haan. I cancelled that document request."
@@ -1625,6 +1636,25 @@ class Orchestrator:
             return invalid.message
         # An interrupted "yes" is not a yes (it may have been the TV): the action is dropped.
         self._stop_if(cancelled, session, tool, action, args)
+        if action == "document_vision":
+            if _voice_turn.get() and not tool.vision.busy:
+                yield "I'll check the saved image locally. "
+                self._stop_if(cancelled, session, tool, action, args)
+            result = document_vision.analyze(tool, args, cancelled)
+            self._stop_if(cancelled, session, tool, action, args)
+            if result.ok and (_claims_action(result.message) or _ADVICE_ACTION.search(result.message)):
+                self._audit(session, tool, action, args, "invalid", False)
+                return "I couldn't give a reliable interpretation. No action was taken."
+            if result.ok:
+                with self._state_lock:
+                    now = time.monotonic()
+                    self._visual_topics = {key: pair for key, pair in self._visual_topics.items()
+                                           if pair[1]["until"] > now}
+                    if len(self._visual_topics) >= 32:
+                        self._visual_topics.pop(next(iter(self._visual_topics)))
+                    self._visual_topics[session] = (tool, document_vision.reference(args))
+            self._audit(session, tool, action, args, "ran", result.ok)
+            return result.message
         if action == "document_answer":
             return (yield from self._document_answer(pending, session, cancelled))
         if action in {"personal_advice", "plan_advice"}:
@@ -1638,6 +1668,8 @@ class Orchestrator:
     def close(self) -> None:
         """Release owned DB handles, heavy-model rewarm timer, and tool stores cleanly."""
         self._closed.set()
+        with self._state_lock:
+            self._visual_topics.clear()
         if self.heavy is not None:
             try:
                 self.heavy.cancel_rewarm()

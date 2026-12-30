@@ -50,6 +50,15 @@ on weekends?" or "Find documents for my plan". Answers cite the source.
 On Windows, [offline OCR](docs/PHASE2.md#offline-ocr) also reads printed text
 in scanned PDFs, saved screenshots and photos. Try "Index document ticket.png",
 confirm, then say "Read document ticket.png" to check the recognized text.
+To ask about a [saved chart, diagram or screenshot](docs/PHASE2.md#visual-questions-about-saved-files),
+put it in the same folder and say "Analyze chart sales.png which bar is highest?"
+or "Explain diagram workflow.pdf page 2". Confirm each question separately.
+This uses local vision once without indexing the file or capturing your screen.
+On the next turn, try "What about the other bar?" or "On the same chart,
+did I reach the target using personal memory 1?" Review the selected context
+and confirm again. [Compare two files](docs/PHASE2.md#follow-ups-and-comparisons)
+with "Compare charts June.png and July.png" or, for two approved text files,
+"Compare documents June.md and July.md about deliveries".
 
 [Focus sessions](docs/PHASE2.md#focus-sessions) let you pause and resume work across
 restarts. Try "Start a focus session on editing the interview", "Pause my work,

@@ -43,9 +43,9 @@ log = get_logger("nandi.tools.screen_read")
 
 DEFAULT_QUESTION = "What's on my screen?"
 # Said when you ask again while a look is still running, instead of starting a second one.
-STILL_LOOKING = "I'm still looking at your screen. I'll tell you in a moment."
+STILL_LOOKING = "I'm already analyzing an image. I'll tell you in a moment."
 # Said to anything that needs the everyday model while a look holds the GPU.
-GPU_BUSY = "I'm still reading your screen. Ask me that again in a few seconds."
+GPU_BUSY = "I'm still analyzing an image. Ask me that again in a few seconds."
 INSTALL_HINT = 'Screen reading needs: uv pip install -e ".[vision]"'
 
 SYSTEM_PROMPT = (
@@ -350,27 +350,47 @@ class ScreenReadTool(Tool):
             log.warning("screenshot failed: %s", exc)
             return ToolResult(False, f"I couldn't take a screenshot: {exc}")
 
-        self.slot.cancel_rewarm()  # a pending re-warm would evict the vision model mid-look
-        if not self._loaded():
-            self._free_gpu()
-        messages = [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": question,
-             "images": [base64.b64encode(png).decode("ascii")]},
-        ]
         try:
-            answer = "".join(self.backend.chat(messages, model=self.settings.model,
-                                               keep_alive=self.settings.keep_alive,
-                                               num_ctx=self.settings.num_ctx,
-                                               num_predict=self.settings.num_predict,
-                                               temperature=self.settings.temperature)).strip()
+            answer = self._infer(png, question, SYSTEM_PROMPT)
         except (RuntimeError, OSError, ValueError, http.client.HTTPException) as exc:
             log.warning("vision model failed: %s", exc)
             return ToolResult(False, f"I couldn't read your screen: {exc}")
-        finally:
-            del png, messages  # the screenshot goes as soon as the model has seen it
-            if self.rewarm_hook is not None:
-                self.slot.schedule_rewarm(self.rewarm_hook)
         if not answer:
             return ToolResult(False, "I looked, but couldn't make anything out.")
         return ToolResult(True, answer, {"question": question})
+
+    def analyze_saved(self, png, question, system, schema, verify, cancelled):
+        """Share the GPU slot with screen reading without invoking screen capture."""
+        if not self._looking.acquire(blocking=False):
+            return None
+        try:
+            return self._infer(png, question, system, schema=schema, verify=verify, cancelled=cancelled)
+        finally:
+            self._looking.release()
+
+    def _infer(self, png, question, system, *, schema=None, verify=None, cancelled=None):
+        self.slot.cancel_rewarm()
+        try:
+            if not self._loaded():
+                self._free_gpu()
+            if verify:
+                verify()  # unloading another model can take several seconds
+            messages = [
+                {"role": "system", "content": system},
+                {"role": "user", "content": question,
+                 "images": [base64.b64encode(png).decode("ascii")]},
+            ]
+            chunks = []
+            for chunk in self.backend.chat(messages, model=self.settings.model,
+                                           keep_alive=self.settings.keep_alive,
+                                           num_ctx=self.settings.num_ctx,
+                                           num_predict=self.settings.num_predict,
+                                           temperature=self.settings.temperature,
+                                           **({"format": schema} if schema else {})):
+                if cancelled and cancelled():
+                    return ""
+                chunks.append(chunk)
+            return "".join(chunks).strip()
+        finally:
+            if self.rewarm_hook is not None:
+                self.slot.schedule_rewarm(self.rewarm_hook)

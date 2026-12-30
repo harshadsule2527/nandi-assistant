@@ -26,7 +26,8 @@ _ADVICE_LEAD = re.compile(r"^(?:(?:use|using|based on|give me advice using) (?:m
 _ID = r"#?(?:\d{1,12}|" + "|".join(_NUMBERS) + r")\b"
 _CATEGORY = r"(?:personal )?(?:goals|preferences|people|commitments)\b"
 _JOIN = r"(?:, (?:and )?| and )"
-_SCOPE = re.compile(rf"(?:memor(?:y|ies)|records?) (?P<ids>{_ID}(?:{_JOIN}{_ID})*)"
+RECORD_IDS = rf"{_ID}(?:{_JOIN}{_ID})*"
+_SCOPE = re.compile(rf"(?:memor(?:y|ies)|records?) (?P<ids>{RECORD_IDS})"
                     rf"|(?P<categories>{_CATEGORY}(?:{_JOIN}{_CATEGORY})*)", re.I)
 _QUESTION = re.compile(r"(?:[,:] +| to | (?=(?:what|how|when|where|why|which|should|can|could|help|"
                        r"give|suggest|plan)\b))(.+)", re.I)
@@ -46,6 +47,10 @@ def _number(value):
     return str(_NUMBERS.get(value.lower(), value))
 
 
+def record_ids(text):
+    return [_number(v.lstrip("#")) for v in re.findall(_ID, text, re.I)]
+
+
 def _advice_request(text):
     """Only an explicit, bounded selection. Keep incomplete requests out of normal chat."""
     lead = _ADVICE_LEAD.match(text)
@@ -57,7 +62,7 @@ def _advice_request(text):
         return {"op": "advice_help"}
     args = {"op": "advice", "question": question[1]}
     if match["ids"]:
-        args["ids"] = [_number(v.lstrip("#")) for v in re.findall(_ID, match["ids"], re.I)]
+        args["ids"] = record_ids(match["ids"])
     else:
         args["kinds"] = [_KINDS[v.lower().split()[-1]] for v in re.findall(_CATEGORY, match["categories"], re.I)]
     return args
@@ -73,7 +78,7 @@ def timing_conflict(records, answer):
     return False
 
 
-def _advice_records(entries, args):
+def advice_records(entries, args):
     """Build the review and model input from the same fields, without following unselected links."""
     if len(args["question"]) > 500 or has_secret(args["question"]):
         raise ValueError("Use a question of up to 500 characters without passwords, keys or codes.")
@@ -310,7 +315,7 @@ class PersonalMemoryTool(Tool):
                 return ToolResult(False, _CHANGED)
             try:
                 if args["op"] == "advice":
-                    records = _advice_records(entries, args)
+                    records = advice_records(entries, args)
                     args["review"] = (f'ask the local model to answer "{args["question"].rstrip("?.!")}" '
                                       'once using only these personal records — ' + ". ".join(records))
                 else:
@@ -334,7 +339,7 @@ class PersonalMemoryTool(Tool):
         if revision != args.get("revision"):
             return ToolResult(False, _CHANGED)
         if args["op"] == "advice":
-            return ToolResult(True, "", {"records": _advice_records(entries, args)})
+            return ToolResult(True, "", {"records": advice_records(entries, args)})
         self._change(entries, args, revision)
         if not self.memory.save_personal(session, revision, entries):
             return ToolResult(False, _CHANGED)

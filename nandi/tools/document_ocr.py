@@ -17,7 +17,8 @@ class OcrError(Exception):
 
 
 # Only this fixed command is executed. A byte count, one-based PDF page numbers,
-# then the approved bytes travel over stdin. Zero pages denotes a standalone image.
+# then the approved bytes travel over stdin. Zero denotes an image, 255 a single
+# PDF page to render for vision without running OCR.
 _WINDOWS_OCR = r"""
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
@@ -38,14 +39,22 @@ function Get-WinResult($Async, [Type]$Type) {
     $task = $operation.MakeGenericMethod($Type).Invoke($null, @($Async))
     return $task.GetAwaiter().GetResult()
 }
-$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
-if (!$engine) {
-    $language = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages | Select-Object -First 1
-    if (!$language) { exit 3 }
-    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($language)
+$pipe = [Console]::OpenStandardInput()
+$count = $pipe.ReadByte()
+$renderOnly = $count -eq 255
+if ($renderOnly) {
+    $count = 1
+    $limit = 2600
+} else {
+    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+    if (!$engine) {
+        $language = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages | Select-Object -First 1
+        if (!$language) { exit 3 }
+        $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($language)
+    }
+    if (!$engine) { exit 3 }
+    $limit = [Math]::Min(2600, [int][Windows.Media.Ocr.OcrEngine]::MaxImageDimension)
 }
-if (!$engine) { exit 3 }
-$limit = [Math]::Min(2600, [int][Windows.Media.Ocr.OcrEngine]::MaxImageDimension)
 function Read-PrintedLines($Stream) {
     $Stream.Seek(0)
     $decoder = Get-WinResult ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($Stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
@@ -67,8 +76,6 @@ function Read-PrintedLines($Stream) {
         foreach ($line in $result.Lines) { $line.Text }
     } finally { $bitmap.Dispose() }
 }
-$pipe = [Console]::OpenStandardInput()
-$count = $pipe.ReadByte()
 $pages = @(for ($i = 0; $i -lt $count; $i++) { $pipe.ReadByte() })
 $memory = [System.IO.MemoryStream]::new()
 $pipe.CopyTo($memory)
@@ -89,6 +96,12 @@ if ($count -eq 0) {
             $options.DestinationHeight = [Math]::Max(1, [int]($page.Size.Height * $factor))
             $render = $page.RenderToStreamAsync($stream, $options)
             $null = $action.Invoke($null, @($render)).GetAwaiter().GetResult()
+            if ($renderOnly) {
+                $stream.Seek(0)
+                $png = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream)
+                $png.CopyTo([Console]::OpenStandardOutput())
+                exit 0
+            }
             $results[[string]$number] = @(Read-PrintedLines $stream)
         } finally { $stream.Dispose(); $page.Dispose() }
     }
@@ -101,19 +114,36 @@ if ($json.Length -gt 1000000) { exit 4 }
 """
 
 
-def recognize(data: bytes, pages: tuple[int, ...] = ()) -> dict[int, list[str]]:
-    """Return OCR lines by one-based PDF page, or by key 0 for a single image."""
+def _windows_reader(data, header, timeout):
     if sys.platform != "win32":
-        raise OcrError("Local OCR requires Windows and an installed OCR language.")
-    if len(pages) > MAX_OCR_PAGES or any(not 1 <= p <= 100 for p in pages):
-        raise OcrError(f"Choose a PDF with up to {MAX_OCR_PAGES} scanned pages.")
+        raise OcrError("Local OCR and PDF rendering require Windows.")
     shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     try:
-        proc = subprocess.run(
+        return subprocess.run(
             [str(shell), "-NoProfile", "-NonInteractive", "-Command", _WINDOWS_OCR],
-            input=bytes([len(pages), *pages]) + data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            timeout=12 + 3 * len(pages), creationflags=subprocess.CREATE_NO_WINDOW,
+            input=header + data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=timeout, creationflags=subprocess.CREATE_NO_WINDOW,
         )
+    except (OSError, subprocess.SubprocessError):
+        raise OcrError("Local OCR failed to start or timed out.") from None
+
+
+def render_page(data: bytes, page: int) -> bytes:
+    """Return a single PDF page as a PNG. No other page is passed to vision."""
+    if not 1 <= page <= 100:
+        raise OcrError("Choose a PDF page from 1 to 100.")
+    proc = _windows_reader(data, bytes([255, page]), 15)
+    if proc.returncode or not proc.stdout.startswith(IMAGE_TYPES[".png"]):
+        raise OcrError("I couldn't render that PDF page. Check the page number and file.")
+    return proc.stdout
+
+
+def recognize(data: bytes, pages: tuple[int, ...] = ()) -> dict[int, list[str]]:
+    """Return OCR lines by one-based PDF page, or by key 0 for a single image."""
+    if len(pages) > MAX_OCR_PAGES or any(not 1 <= p <= 100 for p in pages):
+        raise OcrError(f"Choose a PDF with up to {MAX_OCR_PAGES} scanned pages.")
+    proc = _windows_reader(data, bytes([len(pages), *pages]), 12 + 3 * len(pages))
+    try:
         if proc.returncode == 3:
             raise OcrError("No Windows OCR language is installed.")
         if proc.returncode == 4:
@@ -127,5 +157,5 @@ def recognize(data: bytes, pages: tuple[int, ...] = ()) -> dict[int, list[str]]:
                for lines in rows.values()):
             raise ValueError
         return {int(i): lines for i, lines in rows.items()}
-    except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
+    except (ValueError, RecursionError):
         raise OcrError("Local OCR failed. Check the image or Windows OCR language and try again.") from None

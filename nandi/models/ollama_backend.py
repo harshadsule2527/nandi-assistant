@@ -230,8 +230,10 @@ class OllamaBackend(ModelBackend):
         except RuntimeError as exc:
             if started or "num_gpu" not in payload["options"] or not _OUT_OF_MEMORY.search(str(exc)):
                 raise
+            # A failed multimodal request can echo its question or image in the error body.
+            detail = "memory limit" if any(m.get("images") for m in payload["messages"]) else str(exc)[:160]
             log.warning("all of %s didn't fit on the GPU (%s): letting Ollama decide how much "
-                        "goes on it %s", payload["model"], str(exc)[:160],
+                        "goes on it %s", payload["model"], detail,
                         "for the rest of this session" if self.sticky_gpu_fallback else "this time")
             if self.sticky_gpu_fallback:
                 self.num_gpu = 0

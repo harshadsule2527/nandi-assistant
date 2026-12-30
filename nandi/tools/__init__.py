@@ -97,6 +97,8 @@ def build_registry(config, ltm=None, memory=None) -> ToolRegistry:
                              ics_path=ics_path, web=web_tool, usage=usage_store,
                              memory=memory, config=config)
     registry.register(brief)
+    from .screen_read import ScreenReadTool, VisionSettings
+    vision = ScreenReadTool.from_config(config) if VisionSettings.from_config(config).enabled else None
     if memory is not None:
         from .work_context import WorkContextTool
         from .smart_check_in import SmartCheckInTool
@@ -104,7 +106,7 @@ def build_registry(config, ltm=None, memory=None) -> ToolRegistry:
         from .task_plan import TaskPlanTool
         from .documents import DocumentsTool
         work = WorkContextTool(config, memory, brief)
-        registry.register(DocumentsTool(config, memory, getattr(ltm, "embedder", None)))
+        registry.register(DocumentsTool(config, memory, getattr(ltm, "embedder", None), vision))
         registry.register(TaskPlanTool(memory, work))
         registry.register(PersonalMemoryTool(memory))
         registry.register(work)
@@ -116,12 +118,11 @@ def build_registry(config, ltm=None, memory=None) -> ToolRegistry:
             from .browser_session import BrowserSessionTool
             registry.register(BrowserSessionTool(websites, perms))
         registry.register(websites)
-    from .screen_read import ScreenReadTool, VisionSettings
-    if VisionSettings.from_config(config).enabled:
+    if vision is not None:
         # "What's on my screen?" (local vision model). Its place in the model's tool list
         # matters to qwen2.5:7b (eval, 3 runs per case, 2026-12-15): here, "can you read the
         # text in this window" called it 3/3; next to the system controls, 0/3.
-        registry.register(ScreenReadTool.from_config(config))
+        registry.register(vision)
     if sys.platform == "win32":  # which app is in front: Windows APIs
         from .app_usage import AppUsageTool
         # Registered even when tracking is off, so "what apps did I use?" gets "it's off",

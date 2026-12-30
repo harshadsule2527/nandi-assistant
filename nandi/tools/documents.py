@@ -7,6 +7,7 @@ import threading
 from pathlib import Path
 
 from ..redact import has_secret
+from . import document_compare, document_context, document_vision
 from .base import Tool, ToolResult
 from .document_ocr import IMAGE_TYPES
 from .document_search import DocumentSearch
@@ -33,14 +34,14 @@ _INPUT = {
     "ask": r"ask (?:my |the )?documents|(?:using|according to|based on) my documents"
            r"|what do my documents say about",
 }
-_ANSWERS = {"ask", "plan_help"}
+_ANSWERS = {"ask", "plan_help", "compare"}
 _OCR_TYPES = {".pdf", *IMAGE_TYPES}
 _ANSWER_SCHEMA = {"type": "object", "properties": {"answer": {"type": "string"}, "quote": {"type": "string"}},
                   "required": ["answer", "quote"], "additionalProperties": False}
 
 
 def document_candidate(text):
-    return bool(re.search(r"\bdocuments?\b", text, re.I))
+    return bool(re.search(r"\bdocuments?\b", text, re.I)) or document_vision.candidate(text)
 
 
 def _cite(hit):
@@ -53,6 +54,8 @@ def _excerpts(args):
 
 
 def model_request(args):
+    if args["op"] == "compare":
+        return document_compare.model_request(args)
     instruction = ("Give one concrete action for the unfinished step in one short sentence. "
                    "Include the relevant time, deadline or requirement from the excerpt in the action. "
                    "Do not invent details or just repeat the task."
@@ -69,6 +72,8 @@ def model_request(args):
 def supported_answer(args, output):
     """Only attach a citation to a literal match. This cannot prove semantic correctness."""
     parsed = json.loads(output)
+    if args.get("op") == "compare":
+        return document_compare.supported_answer(args, parsed, _cite)
     if not isinstance(parsed, dict) or set(parsed) != {"answer", "quote"}:
         return None
     answer, quote = parsed["answer"], parsed["quote"]
@@ -95,8 +100,10 @@ class DocumentsTool(Tool):
     description = "Find and cite approved local documents in this session."
     answers_directly = True
 
-    def __init__(self, config, memory, embedder=None):
+    def __init__(self, config, memory, embedder=None, vision=None):
         self.memory = memory
+        self.config = config
+        self.vision = vision
         self.root = config.resolve_path("data/documents")
         self.search = DocumentSearch(config, embedder)
         self._scan_lock = threading.Lock()
@@ -139,6 +146,10 @@ class DocumentsTool(Tool):
 
     def match(self, text):
         t = text.strip().rstrip(".!?").strip()
+        if visual := document_vision.match(t):
+            return visual
+        if comparison := document_compare.match(t):
+            return comparison
         for op, pattern in _COMMANDS.items():
             if re.fullmatch(pattern, t, re.I):
                 return {"op": op}
@@ -162,6 +173,8 @@ class DocumentsTool(Tool):
         return None
 
     def confirm_action_for(self, args):
+        if args["op"] == "vision":
+            return "document_vision"
         if args["op"] in _ANSWERS and not args.get("excerpts_only"):
             return "document_answer"
         if args["op"] in {"index", "remove", "clear"}:
@@ -188,11 +201,14 @@ class DocumentsTool(Tool):
         value = args.get("value", "")
         if op in _INPUT and (not value or len(value) > 500 or has_secret(value)):
             raise DocumentError("Leave out secrets and use up to 500 characters. " + _HELP)
-        if op in {"list", "folder"}:
+        if op in {"list", "folder", "clear_visual"}:
             return
         if op in {"index", "remove", "read"}:
             value = next((n for n in docs if os.path.normcase(n) == os.path.normcase(value)), value)
             args["value"] = value
+        if op == "vision":
+            document_vision.prepare(self, args, docs)
+            return
         if op == "index":
             if value not in docs and len(docs) >= 12:
                 raise DocumentError("Twelve documents are already approved. Forget one before adding another.")
@@ -205,6 +221,9 @@ class DocumentsTool(Tool):
         if not docs:
             self.search.clear()
             raise DocumentError("No documents approved in this session. " + _HELP)
+        if op == "compare":
+            document_compare.prepare(self, args, docs)
+            return
         if op == "clear":
             args["count"] = len(docs)
             return
@@ -303,6 +322,9 @@ class DocumentsTool(Tool):
 
     def describe(self, args):
         op = args["op"]
+        if op == "vision":
+            return (f'show "{document_vision.source(args)}" from data/documents once to the local vision '
+                    f'model, including all visible details, to answer "{args["question"]}"')
         if op == "index":
             ext = Path(args["value"]).suffix.lower()
             method = (" with offline OCR for pages without selectable text" if ext == ".pdf"
@@ -323,6 +345,8 @@ class DocumentsTool(Tool):
             return ToolResult(False, _CHANGED)
         if op == "list":
             return ToolResult(True, "Approved documents. " + ", ".join(docs) if docs else _HELP)
+        if op == "clear_visual":
+            return ToolResult(True, "Visual follow-up cleared. Files and library approvals are unchanged.")
         if op == "folder":
             return ToolResult(True, f"Local document folder. {self.root}. " + _HELP)
         if op in {"read", "search", "keyword", "plan_search", *_ANSWERS}:

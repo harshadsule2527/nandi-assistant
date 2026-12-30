@@ -752,6 +752,82 @@ approval set and are discarded on revocation in that process or when it exits.
 The chat model sees only the passages you confirm. This feature never captures
 the screen or uses a camera.
 
+### Visual questions about saved files
+
+Put a PNG, JPEG, BMP or PDF directly in the folder shown by **"Show document
+folder"**. You can ask about shapes, arrows, charts or error dialogs even if
+there is no searchable text. There is no need to index the file first.
+
+| What to say | What Nandi examines |
+| --- | --- |
+| Analyze chart sales.png which region had the most deliveries? | The labels and bars in the saved chart |
+| Explain diagram workflow.pdf page 2 what happens after upload? | The selected page and its arrows |
+| Explain screenshot export.jpg why did it fail? | The saved error dialog and possible causes |
+| Describe image sketch dot png | The main takeaway from a saved image |
+
+Review the filename, page and question. Say **"yes"** or **"haan"** on its
+own to allow one analysis. Say **"no"** to cancel. Each question needs a new
+confirmation, including for indexed files. If an indexed copy has changed,
+reindex it or revoke the old approval before asking about the replacement.
+
+Nandi sends the reviewed question, any context you select and a single
+rendered image to the local vision model.
+The whole image or page is visible to the model. Crop out sensitive details
+before requesting analysis. Nandi does not capture the live screen, add the
+file to the library, or give the model tools to act on anything in the image.
+It keeps the question and answer out of conversation history. In voice mode
+the answer is spoken aloud. Check interpretations against the original,
+especially small labels, figures and arrows.
+
+This requires local-only mode, the `vision` extra and the installed Ollama
+model configured under `[vision]`. The initial model load can take a minute
+or more. Files must fit the 8 MiB limit. Use a single still image up to
+32 megapixels or specify one PDF page from 1 to 100. PDF rendering requires
+Windows. Nandi strips image metadata and scales large images down to at most
+1,920 pixels on the longer side. For exact printed text, use the OCR commands
+above and check the line references.
+
+### Follow-ups and comparisons
+
+Start with **"Analyze chart July.png how many deliveries did West have?"**.
+After Nandi answers, try **"What about East?"** or **"On the same chart,
+which region had more deliveries?"**. Review the file and question before
+saying **"yes"** or **"haan"** again. You can ask another follow-up after
+each successful answer.
+
+The reference works only on the next turn in that session, for up to five
+minutes. Nandi keeps file references and fingerprints in RAM. For questions
+without project or personal context it also keeps the last question and shows
+it before reuse. It reopens the file after confirmation. It does not carry
+over the image, previous answer or selected private records. Saying
+**"Forget the last image"**, changing the subject, cancelling or restarting
+ends the follow-up. Your original files and library approvals stay intact.
+
+| What to say | What Nandi uses |
+| --- | --- |
+| Compare charts June.png and July.png how did East change? | Two saved images, labeled A on the left and B on the right |
+| Compare images old.pdf page 2 and new.pdf page 3 | One selected page from each PDF |
+| On the same image, what should I check using my current project? | Active project name, goal if different, and first open task |
+| Analyze chart July.png did we meet the goal using my current project and personal memory 1? | Selected project fields and the one numbered record |
+| Compare documents June.md and July.md about deliveries | Matching passages from two approved library files |
+
+Use **"Show my personal memory"** to find record numbers. Choose up to five
+with a phrase such as **"using personal memories 1 and 2"**. The confirmation
+shows exactly which fields will go to the local model for that answer. Voice
+mode reads the preview aloud. Selected records and project state are checked
+again before the result is returned. Nandi does not update them during analysis.
+
+Visual comparisons use the same one-time approval as individual images. Small
+details can become less legible in the combined view. Inspect one page
+separately for fine print. Visual answers are model interpretations.
+
+For text comparisons, index both files first. Nandi selects up to two passages
+per file. Without a topic, it prefers passages absent from the other file.
+This is a sample, so it can miss changes elsewhere. Confirm the excerpts for
+a local model comparison. Nandi checks for a supporting quote from each file
+and checks numbers against those quotes. If it cannot verify the response or
+the model is unavailable, it shows the original passages instead.
+
 ## Correcting a saved fact
 
 Say “Correct memory about my favourite fruit to my favourite fruit is mango”.
