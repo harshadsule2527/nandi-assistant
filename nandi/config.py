@@ -106,6 +106,9 @@ embed_model = "nomic-embed-text"
 top_k = 4
 min_score = 0
 
+[documents]
+semantic_search = true
+
 [logging]
 level = "INFO"
 console_level = "WARNING"

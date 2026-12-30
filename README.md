@@ -42,6 +42,15 @@ and preferences, how should I plan tomorrow?" or "Use personal memories 1 and 2
 to suggest a message I could write." Review the selection and say "yes" or "haan"
 to let the local model use those records for one answer. Say "no" to cancel.
 
+The [local document library](docs/PHASE2.md#local-document-library) searches
+approved files by keyword and, with the cached English model, by meaning.
+Say "Show document folder", put a copy of your file there, then say
+"Index document policies.pdf" and confirm. Try "Ask my documents can we work
+on weekends?" or "Find documents for my plan". Answers cite the source.
+On Windows, [offline OCR](docs/PHASE2.md#offline-ocr) also reads printed text
+in scanned PDFs, saved screenshots and photos. Try "Index document ticket.png",
+confirm, then say "Read document ticket.png" to check the recognized text.
+
 [Focus sessions](docs/PHASE2.md#focus-sessions) let you pause and resume work across
 restarts. Try "Start a focus session on editing the interview", "Pause my work,
 check the last paragraph", then "What was I working on?" Confirm changes with

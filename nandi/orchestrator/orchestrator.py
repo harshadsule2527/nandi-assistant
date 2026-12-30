@@ -50,7 +50,9 @@ from ..memory import MemoryStore
 from ..observability import emit_event, mark_error, set_attributes, span, traced_iter
 from ..models.base import Message, ModelBackend, ToolCall
 from ..tools.base import Tool
+from ..tools.documents import document_candidate, model_request, supported_answer
 from ..tools.personal_memory import personal_candidate, timing_conflict
+from ..tools.task_plan import NO_DRAFT, PLAN_PROMPT, PLAN_SCHEMA, parse_draft, plan_candidate
 from ..tools.reply_preferences import guidance, model_text, preferences
 from ..tools.routines import observe
 from ..models.failover import FailoverBackend
@@ -61,12 +63,16 @@ log = get_logger("nandi.orchestrator")
 
 # Direct session tools receive a trusted session from the caller. A model-driven
 # brief must never inherit it, so the brief gets its session only in _private_turn.
-_PRIVATE_SESSION_TOOLS = frozenset({"projects", "routines", "work_context", "smart_check_in", "personal_memory"})
+_PRIVATE_SESSION_TOOLS = frozenset({"projects", "routines", "work_context", "smart_check_in", "personal_memory",
+                                    "task_plan", "documents"})
 _PRIVATE_TOOLS = _PRIVATE_SESSION_TOOLS | {"correct_memory", "morning_brief"}
 _SESSION_TOOLS = _PRIVATE_SESSION_TOOLS | {"checkpoint", "reply_preferences"}
-_PERSONAL_ACTIONS = {"personal_change", "personal_advice"}
+_PERSONAL_ACTIONS = {"personal_change", "personal_advice", "plan_change", "plan_advice",
+                     "document_change", "document_answer"}
 _ADVICE_UNAVAILABLE = ("Personal advice needs local-only mode and a verified local Ollama model. "
                        "You can still review your records with 'show my personal memory'.")
+_COACH_UNAVAILABLE = ('Step coaching needs local-only mode and a verified local Ollama model. '
+                      'Say "show my plan" to review your steps.')
 _ADVICE_ACTION = re.compile(
     r"\bi(?:'ve| have| just| already)?\s+(?:sent|called|emailed|texted|booked|updated|changed|completed)\b"
     r"|<tool_call>|<function=|^\s*\{.*\x22(?:arguments|tool_calls)\x22", re.I | re.S)
@@ -598,7 +604,8 @@ class Orchestrator:
         interrupting still ran a moment later.
         """
         attrs = {"nandi.session": session, "nandi.input_chars": len(user_text)}
-        if self.keep_request_text and not personal_candidate(user_text) and not self.pending_personal_change(session):
+        if (self.keep_request_text and not personal_candidate(user_text) and not plan_candidate(user_text)
+                and not document_candidate(user_text) and not self.pending_personal_change(session)):
             # What was asked, so a trace can show it (redacted when stored; first 200 characters).
             attrs["nandi.request"] = user_text[:200]
         return traced_iter("nandi.turn",
@@ -627,7 +634,7 @@ class Orchestrator:
             if msg is not None:
                 set_attributes(**{"nandi.intent": "confirm", "nandi.tool": pending.tool.name})
                 if pending.action in {"screen_capture", "project_change", "correct_memory", "routine_change",
-                                      "work_change", "check_in_change", "personal_change", "personal_advice"}:
+                                      "work_change", "check_in_change", *_PERSONAL_ACTIONS}:
                     # Do not copy sensitive tool output into the model's chat history.
                     self._mark_private(session)
                     yield from _stream_words(msg)
@@ -882,7 +889,7 @@ class Orchestrator:
     def _private_turn(self, tool, args, user_text, session, extra_system, cancelled):
         """Personal advice stops at review here. Generation requires a separate confirmation."""
         if voice := _voice_turn.get():
-            voice.private_reply = tool.name in {"personal_memory", "smart_check_in"} or (
+            voice.private_reply = tool.name in {"personal_memory", "smart_check_in", "task_plan", "documents"} or (
                 tool.name == "morning_brief" and bool(args.get("focus")))
         set_attributes(**{"nandi.intent": "tool", "nandi.tool": tool.name})
         if tool.name == "morning_brief":
@@ -890,9 +897,24 @@ class Orchestrator:
         revision = (self.memory.project_state(session)[0]
                     if tool.name == "projects" and args.get("op") == "tasks" else None)
         self._mark_private(session, revision)
-        if tool.name == "personal_memory" and args["op"] == "advice" and not self._advice_backend():
-            self._audit(session, tool, "personal_advice", args, "unavailable", False)
-            yield from _stream_words(_ADVICE_UNAVAILABLE)
+        if tool.name == "documents" and args["op"] in {"ask", "plan_help"}:
+            args["excerpts_only"] = not self._advice_backend() or bool(self._gpu_busy_note())
+        if tool.name == "task_plan" and args["op"] == "create" and "steps" not in args:
+            args = {**args, "session": session}
+            if problem := tool.validate(args):
+                self._audit(session, tool, "plan_change", args, "invalid", False)
+                yield from _stream_words(problem.message)
+                return
+            steps = yield from self._draft_plan(args["goal"], session, cancelled)
+            if not steps:
+                self._audit(session, tool, "plan_change", args, "unavailable", False)
+                yield from _stream_words(NO_DRAFT)
+                return
+            args["steps"] = steps
+        if ((tool.name, args.get("op")) in {("personal_memory", "advice"), ("task_plan", "coach")}
+                and not self._advice_backend()):
+            self._audit(session, tool, tool.confirm_action_for(args), args, "unavailable", False)
+            yield from _stream_words(_COACH_UNAVAILABLE if tool.name == "task_plan" else _ADVICE_UNAVAILABLE)
             return
         summary = self._run_tool(tool, args, session, cancelled)
         if (args.get("op") != "plan" or not summary.startswith("Project ")
@@ -928,6 +950,28 @@ class Orchestrator:
             answer = summary
         yield from _stream_words(answer)
 
+    def _draft_plan(self, goal, session, cancelled):
+        """Only the stated goal goes to local inference. Never interpret generated text as tools."""
+        if self._gpu_busy_note():
+            return None
+        yield from self._wait_for_model(cancelled, session)
+        backend = self._advice_backend()
+        if backend is None:
+            return None
+        messages = [Message("system", PLAN_PROMPT), Message("user", json.dumps({"goal": goal}, ensure_ascii=False))]
+        try:
+            chunks = []
+            for chunk in backend.generate(messages, num_predict=320, temperature=0.1, format=PLAN_SCHEMA):
+                self._stop_if(cancelled, session)
+                chunks.append(chunk)
+            self._stop_if(cancelled, session)
+            steps = parse_draft("".join(chunks))
+            if not any(_claims_action(s) or _ADVICE_ACTION.search(s) for s in steps):
+                return steps
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError, RecursionError):
+            # A model error body can contain a private goal.
+            return None
+
     def _advice_backend(self):
         """Never pass private records to failover, a heavy model, or a remote endpoint."""
         if self.config.get("privacy", "local_only") is not True or not privacy.active():
@@ -943,9 +987,43 @@ class Orchestrator:
             return backend
         return None
 
+    def _document_answer(self, pending, session, cancelled):
+        """One approved selection, no history, general recall, function calls or fallback model."""
+        tool, args, action = pending.tool, pending.args, pending.action
+        yield from self._wait_for_model(cancelled, session)
+        if invalid := tool.validate(args):
+            self._audit(session, tool, action, args, "invalid", False)
+            return invalid.message
+        backend = self._advice_backend()
+        answer = None
+        if backend and not self._gpu_busy_note():
+            system, prompt, schema = model_request(args)
+            self._stop_if(cancelled, session, tool, action, args)
+            try:
+                chunks = []
+                messages = [Message("system", system), Message("user", prompt)]
+                for chunk in backend.generate(messages, format=schema, temperature=0, num_predict=280):
+                    self._stop_if(cancelled, session, tool, action, args)
+                    chunks.append(chunk)
+                candidate = supported_answer(args, "".join(chunks))
+                if candidate and not _ADVICE_ACTION.search(candidate) and not _claims_action(candidate):
+                    answer = candidate
+            except (OSError, RuntimeError, ValueError, TypeError, AttributeError, RecursionError):
+                pass  # A parser or backend error can contain private text.
+        self._stop_if(cancelled, session, tool, action, args)
+        if invalid := tool.validate(args):
+            self._audit(session, tool, action, args, "invalid", False)
+            return invalid.message
+        result = tool.run(args)
+        self._audit(session, tool, action, args, "ran" if answer else "excerpts", result.ok)
+        if not result.ok:
+            return result.message
+        return answer or "I couldn't verify a generated answer. Matching passages. " + result.message
+
     def _personal_advice(self, pending, session, cancelled):
         """One reviewed question, no transcript, tools, automatic recall, fallback or writeback."""
         tool, args, action = pending.tool, pending.args, pending.action
+        unavailable = _COACH_UNAVAILABLE if action == "plan_advice" else _ADVICE_UNAVAILABLE
         if self._gpu_busy_note():
             self._audit(session, tool, action, args, "unavailable", False)
             return "The local model is busy. Please ask again later."
@@ -953,7 +1031,7 @@ class Orchestrator:
         backend = self._advice_backend()
         if backend is None:
             self._audit(session, tool, action, args, "unavailable", False)
-            return _ADVICE_UNAVAILABLE
+            return unavailable
         # Warmup can take seconds. Read again and require the exact revision that was reviewed.
         selection = tool.run(args)
         if not selection.ok:
@@ -983,13 +1061,17 @@ class Orchestrator:
         except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
             # Model errors may echo the request. Keep the error body out of traces and logs.
             self._audit(session, tool, action, args, "error", False)
-            return _ADVICE_UNAVAILABLE
+            return unavailable
         self._stop_if(cancelled, session, tool, action, args)
         if (not answer or _claims_action(answer) or _ADVICE_ACTION.search(answer) or has_secret(answer)
                 or answer.startswith("[mock]") or timing_conflict(selection.data["records"], answer)):
             self._audit(session, tool, action, args, "invalid", False)
             return "I couldn't give reliable advice from that selection. No action was taken."
-        if self.memory.personal_state(session)[0] != args["revision"]:
+        if action == "plan_advice":
+            if self.memory.work_snapshot(session).version != args["version"]:
+                self._audit(session, tool, action, args, "invalid", False)
+                return "The plan or focus changed while I was answering. Please ask again."
+        elif self.memory.personal_state(session)[0] != args["revision"]:
             self._audit(session, tool, action, args, "invalid", False)
             return "Personal memory changed while I was answering. Please review it and ask again."
         self._audit(session, tool, action, args, "ran", True)
@@ -1494,6 +1576,14 @@ class Orchestrator:
                 return "That selection expired. Please ask me to find the file again."
             return self._run_tool(tool, {"query": path}, session, cancelled)
         # Keep compound answers to sensitive changes out of ordinary chat.
+        if action in {"document_change", "document_answer"} and answer != "no" and not re.fullmatch(
+                r"(?:yes|haa+n?|han|हाँ|हां)(?:,? please)?[.!]?", user_text.strip(), re.I):
+            self._audit(session, tool, action, args, "cancelled")
+            return "I need a separate yes or haan. I cancelled that document request."
+        if action in {"plan_change", "plan_advice"} and answer != "no" and not re.fullmatch(
+                r"(?:yes|haa+n?|han|हाँ|हां)(?:,? please)?[.!]?", user_text.strip(), re.I):
+            self._audit(session, tool, action, args, "cancelled")
+            return "I need a separate yes or haan. I cancelled that plan request."
         if action == "personal_advice" and (answer == "yes" or re.match(
                 r"^\s*(?:yes|haa+n?|han|no|nahi|ok(?:ay)?|yeah)\b", user_text, re.I)):
             if answer != "no" and not re.fullmatch(r"(?:yes|haa+n?|han|हाँ|हां)[.!]?", user_text.strip(), re.I):
@@ -1535,7 +1625,9 @@ class Orchestrator:
             return invalid.message
         # An interrupted "yes" is not a yes (it may have been the TV): the action is dropped.
         self._stop_if(cancelled, session, tool, action, args)
-        if action == "personal_advice":
+        if action == "document_answer":
+            return (yield from self._document_answer(pending, session, cancelled))
+        if action in {"personal_advice", "plan_advice"}:
             return (yield from self._personal_advice(pending, session, cancelled))
         return self._execute(tool, args, action, session, cancelled)
 

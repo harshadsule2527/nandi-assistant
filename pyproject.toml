@@ -18,6 +18,7 @@ Homepage = "https://github.com/harshadsule2527/nandi-assistant"
 Issues = "https://github.com/harshadsule2527/nandi-assistant/issues"
 
 [project.optional-dependencies]
+documents = ["pypdf>=7.4,<8"]
 # Voice, current engine: Pipecat pipeline (Parakeet or Whisper STT, Silero VAD, Pocket /
 # Kokoro / Piper TTS, local audio),
 # plus WebRTC echo cancellation (from livekit, driven by sounddevice's sound card
@@ -152,7 +153,7 @@ dev = [
     "pytest",
 ]
 all = [
-    "nandi-assistant[pipecat,memory,reminders,control,system,vision,usage,privacy,ops,dashboard,mcp,research,web,improve,dev]",
+    "nandi-assistant[pipecat,memory,documents,reminders,control,system,vision,usage,privacy,ops,dashboard,mcp,research,web,improve,dev]",
 ]
 
 [project.scripts]

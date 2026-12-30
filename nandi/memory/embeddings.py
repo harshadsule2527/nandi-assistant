@@ -138,6 +138,10 @@ class FastEmbedEmbedder(Embedder):
     def embed(self, text: str) -> list[float]:
         return [float(x) for x in next(iter(self._load().passage_embed([text])))]
 
+    def embed_passages(self, texts: list[str]):
+        """Batch local passages without storing them in long-term memory."""
+        return self._load().passage_embed(texts, batch_size=16)
+
     def embed_query(self, text: str) -> list[float]:
         return [float(x) for x in next(iter(self._load().query_embed([text])))]
 

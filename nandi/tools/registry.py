@@ -12,6 +12,8 @@ import re
 
 from .base import Tool
 from .personal_memory import personal_candidate
+from .task_plan import plan_candidate
+from .documents import document_candidate
 from .. import hinglish
 
 _POLITE_LEAD = re.compile(
@@ -104,7 +106,10 @@ class ToolRegistry:
     def private_request(self, text: str) -> tuple[Tool, dict] | None:
         """Claim saved text before embedded commands or reminder times are parsed."""
         personal = personal_candidate(text)
-        if not personal and not re.search(r"\b(?:projects?|routines?|usually|usual work time|aam taur)\b"
+        plan = plan_candidate(text)
+        documents = document_candidate(text)
+        if not any((personal, plan, documents)) and not re.search(
+                         r"\b(?:projects?|routines?|usually|usual work time|aam taur)\b"
                          r"|\b(?:check[ -]?ins?|follow[ -]?ups?|proactive assistance)\b"
                          r"|\b(?:focus\s+session|work|working|interrupted|back|kaam|main\s+kya|main\s+wapas)\b"
                          r"|what should i work on next|correct\s+(?:my\s+)?(?:memory|saved\s+fact)",
@@ -112,7 +117,8 @@ class ToolRegistry:
             return None
         bare = _POLITE_LEAD.sub("", text, count=1)
         for tool in self._static:
-            if tool.name == "personal_memory" and personal:
+            if ((tool.name == "personal_memory" and personal) or (tool.name == "task_plan" and plan)
+                    or (tool.name == "documents" and documents)):
                 # Remove only leading fillers. A filler inside a name or note belongs to the user.
                 args = tool.match(_POLITE_LEAD.sub("", _FILLER_LEAD.sub("", bare, count=1), count=1))
             elif tool.name in {"projects", "correct_memory", "routines", "work_context", "smart_check_in"}:
@@ -156,7 +162,8 @@ class ToolRegistry:
             return None
         for candidate in _candidates(text):
             for tool in tools:
-                if tool.name in {"projects", "correct_memory", "work_context", "smart_check_in", "personal_memory"}:
+                if tool.name in {"projects", "correct_memory", "work_context", "smart_check_in", "personal_memory",
+                                 "task_plan", "documents"}:
                     continue  # Never normalize or translate the user's saved text.
                 args = tool.match(candidate)
                 if args is not None:

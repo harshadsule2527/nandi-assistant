@@ -215,7 +215,7 @@ def test_every_runtime_schedules_the_idle_review(tmp_path, fresh_shutdown):
     healing = start_self_healing(_config(tmp_path))
     try:
         jobs = healing.scheduler.job_names()
-        assert {"watchdog", "health", "idle-review", "improve-watch"} <= set(jobs)
+        assert {"watchdog", "health", "idle-review", "improve-watch", "plan-jobs"} <= set(jobs)
         assert healing.owner.held()
     finally:
         healing.stop()

@@ -57,7 +57,7 @@ def _unfold(text: str) -> list[str]:
     return out
 
 
-def _event_time(value: str, field: str) -> datetime | None:
+def _event_time(value: str, field: str, *, strict=False) -> datetime | None:
     """Keep the source zone until recurrence expansion, including across DST."""
     value = value.strip()
     stamp = _parse_dt(value.removesuffix("Z"))
@@ -70,6 +70,8 @@ def _event_time(value: str, field: str) -> datetime | None:
         try:
             return stamp.replace(tzinfo=ZoneInfo(zone[1]))
         except (ZoneInfoNotFoundError, ValueError):
+            if strict:
+                raise ValueError("Unknown calendar time zone") from None
             pass  # unrecognised calendar-specific zone, keep its wall time
     return stamp
 
@@ -78,7 +80,7 @@ def _local(stamp: datetime) -> datetime:
     return stamp.astimezone().replace(tzinfo=None) if stamp.tzinfo else stamp
 
 
-def _parse_ics(text: str) -> list[dict]:
+def _parse_ics(text: str, *, strict=False) -> list[dict]:
     events: list[dict] = []
     cur: dict | None = None
     for line in _unfold(text):
@@ -94,10 +96,12 @@ def _parse_ics(text: str) -> list[dict]:
             if key == "SUMMARY":
                 cur["summary"] = val.strip()
             elif key == "DTSTART":
-                cur["start"] = _event_time(val, field)
+                cur["start"] = _event_time(val, field, strict=strict)
                 cur["all_day"] = len(val.strip()) == 8      # a date with no time: all day
             elif key == "DTEND":
-                cur["end"] = _event_time(val, field)
+                cur["end"] = _event_time(val, field, strict=strict)
+            elif strict and key in {"DURATION", "RDATE", "RECURRENCE-ID"}:
+                raise ValueError("Unsupported calendar timing")
             elif key == "RRULE":
                 cur["rule"] = val.strip()
             elif key == "EXDATE":
@@ -110,7 +114,7 @@ def _parse_ics(text: str) -> list[dict]:
     return events
 
 
-def _occurrences(event: dict, lower: datetime, upper: datetime):
+def _occurrences(event: dict, lower: datetime, upper: datetime, *, strict=False):
     start = event["start"]
     rule = event.get("rule")
     if not rule:
@@ -118,36 +122,51 @@ def _occurrences(event: dict, lower: datetime, upper: datetime):
     try:
         from dateutil.rrule import rrulestr
     except ImportError:
+        if strict:
+            raise ValueError("Cannot check recurring events") from None
         return [start]  # minimal text-only install
     # Avoid pathological scans for invalid intervals and high-frequency feeds.
     if not re.search(r"(?:^|;)FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)(?:;|$)", rule, re.I):
+        if strict:
+            raise ValueError("Unsupported calendar recurrence")
         return [start]
     if re.search(r"(?:^|;)INTERVAL=(?:0+|-\d+)(?:;|$)", rule, re.I):
+        if strict:
+            raise ValueError("Invalid calendar interval")
         return [start]
     if start.tzinfo:
         lower, upper = lower.astimezone(start.tzinfo), upper.astimezone(start.tzinfo)
     try:
         return rrulestr(rule, dtstart=start).between(lower, upper, inc=True)
     except (ValueError, TypeError, OverflowError):
+        if strict:
+            raise ValueError("Invalid calendar recurrence") from None
         return [start]
 
 
-def events_between(ics_path: str, first: date, last: date) -> list[dict]:
+def events_between(ics_path: str, first: date, last: date, *, strict=False) -> list[dict]:
     """Events overlapping the requested local days, in time order (also used by the
     morning brief). Raises OSError if the file can't be read."""
-    text = Path(ics_path).read_text(encoding="utf-8", errors="ignore")
+    text = Path(ics_path).read_text(encoding="utf-8-sig", errors="strict" if strict else "ignore")
+    if strict and (not text.strip().startswith("BEGIN:VCALENDAR") or not text.strip().endswith("END:VCALENDAR")
+                   or text.count("BEGIN:VEVENT") != text.count("END:VEVENT")):
+        raise ValueError("Incomplete calendar export")
     lower = datetime.combine(first, datetime.min.time())
     upper = datetime.combine(last, datetime.min.time()) + timedelta(days=1)
     events = []
-    for event in _parse_ics(text):
+    for event in _parse_ics(text, strict=strict):
         start, end = event.get("start"), event.get("end")
+        if strict and not event.get("cancelled") and (not start or "end" in event and not end):
+            raise ValueError("Invalid calendar time")
         if not start or event.get("cancelled"):
             continue
         duration = timedelta(days=1) if event["all_day"] else timedelta()
         if end:
             duration = (end - start if bool(end.tzinfo) == bool(start.tzinfo)
                         else _local(end) - _local(start))
-        for stamp in _occurrences(event, lower - max(duration, timedelta()), upper):
+        if strict and duration < timedelta():
+            raise ValueError("Invalid calendar duration")
+        for stamp in _occurrences(event, lower - max(duration, timedelta()), upper, strict=strict):
             local, finish = _local(stamp), _local(stamp + duration)
             if local in event.get("excluded", ()) or local >= upper:
                 continue

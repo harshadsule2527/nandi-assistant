@@ -233,6 +233,8 @@ def start_self_healing(config, notifier=None) -> SelfHealing:
         schedule_smart_check_in(config, sched, shared, _notify, telemetry=store)
         from ..tools.work_context import schedule_idle_pause
         schedule_idle_pause(config, sched, shared)
+        from ..tools.plan_jobs import schedule_plan_jobs
+        schedule_plan_jobs(config, sched, shared, _notify)
         from .idle import schedule_idle_review
         # Something went wrong while you talked: diagnose it (and, self-improvement on, try
         # a fix) at the next quiet moment, not at tomorrow's run.

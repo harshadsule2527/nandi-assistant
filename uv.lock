@@ -2335,6 +2335,7 @@ all = [
     { name = "psutil" },
     { name = "pyaudio" },
     { name = "pycaw", marker = "sys_platform == 'win32'" },
+    { name = "pypdf" },
     { name = "pytest" },
     { name = "python-dateutil" },
     { name = "pywin32", marker = "sys_platform == 'win32'" },
@@ -2375,6 +2376,9 @@ dashboard = [
 ]
 dev = [
     { name = "pytest" },
+]
+documents = [
+    { name = "pypdf" },
 ]
 improve = [
     { name = "filelock" },
@@ -2477,7 +2481,7 @@ requires-dist = [
     { name = "livekit", marker = "extra == 'pipecat'", specifier = ">=1.0,<2" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.10,<2" },
     { name = "mss", marker = "extra == 'vision'", specifier = ">=10.1" },
-    { name = "nandi-assistant", extras = ["pipecat", "memory", "reminders", "control", "system", "vision", "usage", "privacy", "ops", "dashboard", "mcp", "research", "web", "improve", "dev"], marker = "extra == 'all'" },
+    { name = "nandi-assistant", extras = ["pipecat", "memory", "documents", "reminders", "control", "system", "vision", "usage", "privacy", "ops", "dashboard", "mcp", "research", "web", "improve", "dev"], marker = "extra == 'all'" },
     { name = "num2words", marker = "extra == 'improve'", specifier = ">=0.5" },
     { name = "nvidia-ml-py", marker = "extra == 'dashboard'", specifier = ">=12" },
     { name = "opentelemetry-api", marker = "extra == 'ops'", specifier = ">=1.33,<2" },
@@ -2494,6 +2498,7 @@ requires-dist = [
     { name = "psutil", marker = "extra == 'usage'", specifier = ">=5.9" },
     { name = "pyaudio", marker = "extra == 'pipecat'" },
     { name = "pycaw", marker = "sys_platform == 'win32' and extra == 'system'", specifier = ">=20240316" },
+    { name = "pypdf", marker = "extra == 'documents'", specifier = ">=7.4,<8" },
     { name = "pytest", marker = "extra == 'dev'" },
     { name = "python-dateutil", marker = "extra == 'reminders'", specifier = ">=2.8" },
     { name = "pywin32", marker = "sys_platform == 'win32' and extra == 'usage'", specifier = ">=306" },
@@ -2522,7 +2527,7 @@ requires-dist = [
     { name = "winrt-windows-foundation", marker = "sys_platform == 'win32' and extra == 'system'", specifier = ">=3.0" },
     { name = "winrt-windows-media-control", marker = "sys_platform == 'win32' and extra == 'system'", specifier = ">=3.0" },
 ]
-provides-extras = ["pipecat", "voice", "memory", "reminders", "control", "system", "vision", "usage", "privacy", "ops", "dashboard", "mcp", "research", "web", "improve", "dev", "all"]
+provides-extras = ["documents", "pipecat", "voice", "memory", "reminders", "control", "system", "vision", "usage", "privacy", "ops", "dashboard", "mcp", "research", "web", "improve", "dev", "all"]
 
 [[package]]
 name = "narwhals"
@@ -3763,6 +3768,15 @@ wheels = [
 [package.optional-dependencies]
 crypto = [
     { name = "cryptography" },
+]
+
+[[package]]
+name = "pypdf"
+version = "7.4.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/5e/89/98266e12558e369c07befa926722c66d96b5316754a96e257229ba05a860/pypdf-7.4.0.tar.gz", hash = "sha256:dc7965d25055a11ede1fc1ea5c2a737505c46eb747f702f45b2c696eeaa524ec", size = 7294846, upload-time = "2026-12-14T15:14:10.134Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/71/66/ee656e10e45e7b452921a1dacf4a76878c89885fea815f96b1b55e07ec1a/pypdf-7.4.0-py3-none-any.whl", hash = "sha256:3a424a03c8eb7fee05a7224b74db97f117b2fadb1627bfdee0cf5b27561492e9", size = 439721, upload-time = "2026-12-14T15:14:08.246Z" },
 ]
 
 [[package]]

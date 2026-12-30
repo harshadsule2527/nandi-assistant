@@ -40,6 +40,11 @@ CREATE TABLE IF NOT EXISTS personal_memory (
     revision INTEGER NOT NULL,
     entries TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS document_access (
+    session TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL,
+    entries TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS project_state (
     session TEXT PRIMARY KEY,
     revision INTEGER NOT NULL,
@@ -60,6 +65,13 @@ CREATE TABLE IF NOT EXISTS work_context (
     revision INTEGER NOT NULL,
     state TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS plan_jobs (
+    session TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL,
+    due REAL,
+    state TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_plan_jobs_due ON plan_jobs(due);
 CREATE TABLE IF NOT EXISTS routine_settings (
     session TEXT PRIMARY KEY,
     enabled INTEGER NOT NULL,
@@ -313,6 +325,25 @@ class MemoryStore:
                     (data, session, revision))
             return changed.rowcount == 1
 
+    def document_access(self, session: str) -> tuple[int, dict]:
+        """Only approved filenames, file metadata and digests. No passages or questions."""
+        with self._lock:
+            row = self._conn.execute("SELECT revision,entries FROM document_access WHERE session=?",
+                                     (session,)).fetchone()
+        return (row[0], json.loads(row[1])) if row else (0, {})
+
+    def save_document_access(self, session: str, revision: int, entries: dict) -> bool:
+        data = json.dumps(entries, ensure_ascii=False)
+        with self._lock, self._conn:
+            if not revision:
+                cursor = self._conn.execute(
+                    "INSERT OR IGNORE INTO document_access VALUES (?,1,?)", (session, data))
+            else:
+                cursor = self._conn.execute(
+                    "UPDATE document_access SET revision=revision+1,entries=? WHERE session=? AND revision=?",
+                    (data, session, revision))
+            return cursor.rowcount == 1
+
     def project_state(self, session: str) -> tuple[int, str | None, dict]:
         """Return an independent snapshot. Project edits never read conversation history."""
         with self._lock:
@@ -345,14 +376,71 @@ class MemoryStore:
             self._conn.execute("BEGIN IMMEDIATE")
             if self._work_version(session) != version:
                 return False
-            self._conn.execute(
-                "INSERT OR REPLACE INTO work_context(session,revision,state) VALUES (?,?,?)",
-                (session, version[0] + 1, json.dumps(state, ensure_ascii=False)))
+            self._write_work(session, version[0] + 1, state)
             return True
+
+    def _write_work(self, session, revision, state):
+        data = json.dumps(state, ensure_ascii=False)
+        self._conn.execute(
+            "INSERT OR REPLACE INTO work_context(session,revision,state) VALUES (?,?,?)",
+            (session, revision, data))
+        row = self._conn.execute("SELECT revision,state FROM work_context WHERE session=?", (session,)).fetchone()
+        if not row or tuple(row) != (revision, data):
+            raise sqlite3.IntegrityError("Focus verification failed")
+
+    def plan_job(self, session: str) -> tuple[int, dict]:
+        with self._lock:
+            row = self._conn.execute("SELECT revision,state FROM plan_jobs WHERE session=?", (session,)).fetchone()
+        return (row[0], json.loads(row[1])) if row else (0, {})
+
+    def _reminder_in_window(self, start, end):
+        # The scheduler only needs a yes/no answer, never reminder text.
+        return self._conn.execute(
+            "SELECT 1 FROM reminders WHERE done=0 AND fired=0 AND due_ts>=? AND due_ts<? LIMIT 1",
+            (start, end)).fetchone() is not None
+
+    def reminder_in_window(self, start, end):
+        with self._lock:
+            return self._reminder_in_window(start, end)
+
+    def save_plan_job(self, session, revision, job, version, *, focus=None, check_reminders=False) -> bool:
+        """Commit the verified effect and its receipt together or roll back both."""
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            row = self._conn.execute("SELECT revision FROM plan_jobs WHERE session=?", (session,)).fetchone()
+            if (row[0] if row else 0) != revision or self._work_version(session) != version:
+                return False
+            # A new reminder could have arrived during the calendar check. Re-evaluate
+            # on the next tick rather than starting on a stale availability result.
+            if check_reminders and self._reminder_in_window(job["start"], job["end"]):
+                return False
+            if focus is not None:
+                self._write_work(session, version[0] + 1, focus)
+            data = json.dumps(job)
+            self._conn.execute(
+                "INSERT OR REPLACE INTO plan_jobs(session,revision,due,state) VALUES (?,?,?,?)",
+                (session, revision + 1, job.get("due"), data))
+            saved = self._conn.execute(
+                "SELECT revision,due,state FROM plan_jobs WHERE session=?", (session,)).fetchone()
+            if not saved or tuple(saved) != (revision + 1, job.get("due"), data):
+                raise sqlite3.IntegrityError("Job verification failed")
+            return True
+
+    @staticmethod
+    def due_plan_jobs(path: Path, now: float) -> list[str]:
+        """Poll without opening the normal store or writing anything on idle ticks."""
+        from contextlib import closing
+        if not path.is_file():
+            return []
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='plan_jobs'").fetchone():
+                return []
+            return [r[0] for r in db.execute(
+                "SELECT session FROM plan_jobs WHERE due<=? ORDER BY due LIMIT 16", (now,))]
 
     def _sync_work(self, session, active, projects):
         """Project edits and any resulting focus change commit together. Task indices are stable."""
-        row = self._conn.execute("SELECT state FROM work_context WHERE session=?", (session,)).fetchone()
+        row = self._conn.execute("SELECT state, revision FROM work_context WHERE session=?", (session,)).fetchone()
         state = json.loads(row[0]) if row else {}
         key = state.get("project")
         if key is None:
@@ -366,13 +454,17 @@ class MemoryStore:
             state.pop("since", None)
         else:
             return
-        self._conn.execute("UPDATE work_context SET revision=revision+1,state=? WHERE session=?",
-                           (json.dumps(state, ensure_ascii=False), session))
+        self._write_work(session, row[1] + 1, state)
 
-    def save_projects(self, session: str, revision: int, active: str | None, projects: dict) -> bool:
+    def save_projects(self, session: str, revision: int, active: str | None, projects: dict,
+                      *, work_revision: int | None = None) -> bool:
         """Compare and swap across voice, chat and service processes, including first creation."""
         data = json.dumps(projects, ensure_ascii=False)
         with self._lock, self._conn:
+            if work_revision is not None:
+                self._conn.execute("BEGIN IMMEDIATE")
+                if self._work_version(session) != (work_revision, revision):
+                    return False
             if revision == 0:
                 changed = self._conn.execute(
                     "INSERT OR IGNORE INTO project_state(session,revision,active,projects) VALUES (?,1,?,?)",
@@ -383,6 +475,10 @@ class MemoryStore:
                     "WHERE session=? AND revision=?", (active, data, session, revision))
             if changed.rowcount == 1:
                 self._sync_work(session, active, projects)
+                row = self._conn.execute(
+                    "SELECT revision,active,projects FROM project_state WHERE session=?", (session,)).fetchone()
+                if not row or tuple(row) != (revision + 1, active, data):
+                    raise sqlite3.IntegrityError("Project verification failed")
             return changed.rowcount == 1
 
     def last_id(self, session: str) -> int:

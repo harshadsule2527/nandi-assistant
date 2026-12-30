@@ -12,6 +12,9 @@ import threading
 
 from ..logging_setup import get_logger
 from ..orchestrator.orchestrator import VoiceTurn
+from ..tools.documents import document_candidate
+from ..tools.personal_memory import personal_candidate
+from ..tools.task_plan import plan_candidate
 from .base import Listener, TextToSpeech, WakeWord
 from .speech_text import to_speech
 
@@ -64,7 +67,10 @@ class VoiceLoop:
         if not text:
             print("[heard nothing]")
             return True
-        print(f"[you] {text}")
+        pending = getattr(self.orchestrator, "pending_personal_change", None)
+        private = (personal_candidate(text) or plan_candidate(text) or document_candidate(text)
+                   or (pending and pending(self.session)))
+        print(f"[you] {'[private]' if private else text}")
 
         if text.lower().strip(" .!?") in _STOP_PHRASES:
             self.tts.speak("Goodbye.")
@@ -72,18 +78,25 @@ class VoiceLoop:
 
         print("[nandi] ", end="", flush=True)
         buffer = ""
+        turn = VoiceTurn()
         try:
-            for chunk in VoiceTurn().stream(lambda: self.orchestrator.handle_stream(
+            for chunk in turn.stream(lambda: self.orchestrator.handle_stream(
                     text, self.session, extra_system=VOICE_STYLE)):
-                print(chunk, end="", flush=True)
+                if not turn.private_reply:
+                    print(chunk, end="", flush=True)
                 buffer += chunk
                 buffer = self._speak_complete_sentences(buffer)
+            if turn.private_reply:
+                print("[private]", end="", flush=True)
             tail = buffer.strip()
             if tail:
                 self.tts.speak(to_speech(tail), stop=self._stop)
         except Exception as exc:  # noqa: BLE001
-            log.exception("orchestrator failed during voice turn")
-            print(f"\n[error] {exc}")
+            if private or turn.private_reply:
+                log.error("orchestrator failed during private voice turn")
+            else:
+                log.exception("orchestrator failed during voice turn")
+                print(f"\n[error] {exc}")
             self.tts.speak("Sorry, something went wrong.")
         print()
         return True

@@ -584,6 +584,174 @@ Project turns stay out of normal chat history. The action audit retains status
 without the task or response text. Console output and existing local backups may
 still contain information. Deleting a project does not delete earlier snapshots.
 
+## Guided multi-step plans
+
+Restart Nandi and say **“Help me prepare for tomorrow's interview.”** Review the
+five steps, then answer **“yes”** or **“haan”** separately to save them as the
+active project. Say **“no”** to cancel. The interview plan uses a built-in
+checklist and pins tomorrow to a date, so restarting the next day keeps the
+same target. Saving a plan pauses an active focus linked to another project.
+It leaves the old project intact.
+
+| Say | What Nandi does |
+|---|---|
+| Show my plan | Lists completed, next and later steps for the active plan. |
+| Start next step | Asks before starting or resuming focus on the first open step. Repeating this while focused repeats the guidance. |
+| Check my plan schedule | Checks the interview date, or today for other plans. Reads the enabled calendar and reminder sections of your brief. |
+| Find plan resources | Matches related project titles in this session. No files are searched. |
+| Help me with this plan step | Reviews the goal and current task before asking the local model for one example. |
+| Review my practice answer, I led a team of three | Includes the answer in a one-time feedback request after confirmation. Use this prefix each time. Unprefixed replies follow normal chat routing. |
+| Finish plan step | Asks before marking the first open step done and clearing focus linked to it. Check the result yourself before confirming. |
+| Edit project task two to rehearse a product demo | Changes the task after confirmation. Editing replaces the entire step, including any completion check or built-in coaching. |
+| Reopen project task one | Reopens the prerequisite after confirmation. Later completed work stays recorded. |
+
+For other goals, try **“Make a plan to build a balcony herb garden.”** Only the
+stated goal goes to the verified local Ollama model for a draft. Review the
+proposed order and expected results carefully. A model can leave out a requirement.
+If it is unavailable, dictate **“Create plan Garden with steps choose seeds then
+prepare pots then plant seeds.”** Use two to five distinct steps of up to 160
+characters each. Dictated plans and the interview template work without an LLM.
+
+Plans share the project list and use the same local database. Use **“List my
+projects”** and **“Switch to project Garden”** to return to a plan. End an
+unrelated saved focus session before starting a new one. The new commands keep
+plan text out of chat history and detailed audit records. A changed project or
+focus invalidates a pending approval. The model receives no tools. Plan steps
+guide your work, and their wording cannot trigger other PC actions. Nandi relies
+on your completion report. The scheduling commands below can run in the background.
+
+## Verified background work
+
+With an active plan, say **“Start next plan step in 10 minutes for 25 minutes.”**
+Nandi reads back the step, the time window and which schedule sources it can check.
+Confirm with a separate **“yes”** or **“haan”**. The timer starts counting from
+confirmation. One job can be pending or active per session.
+
+| Command | Effect |
+|---|---|
+| Run plan checks in the background | Checks the next 25 minutes for calendar events and pending timed reminders. Leaves focus unchanged. |
+| Run plan checks for 45 minutes | Checks a different window once. |
+| Focus on my plan for 25 minutes | Starts or resumes focus on the first open step if the check passes. Automatically pauses at the end. |
+| Show plan job | Reports the latest job, its approved window, source coverage and any pending retry. |
+| Cancel plan job | After confirmation, cancels pending work or pauses the running session it owns. |
+| Retry plan job | Offers a new window of the same length starting after fresh approval if the previous job failed, expired or encountered a conflict. |
+
+Use whole numbers of minutes. Blocks last 1 to 180 minutes and can start up to
+24 hours later. A running Nandi process checks the queue every ten seconds.
+While Nandi is closed, the queue stays on disk. A restart during a window can
+use its remaining time. A missed start expires, and an overdue pause runs when
+the scheduler returns. Edits to the plan or focus invalidate pending work.
+Manually pausing or replacing focus prevents a timer from changing the newer session.
+
+Checks use the calendar and reminders enabled in the local brief. Without a
+calendar export, Nandi checks reminders alone and says so. An overlapping event
+(including an all-day event) or a pending reminder due during the window blocks
+the start. The check is a snapshot, so later changes and meetings missing from
+the export can still cause conflicts. A configured but unreadable or unsupported
+calendar triggers retries. Events using DURATION, RDATE or RECURRENCE-ID need
+manual review. The Windows notification is silent and contains no step details.
+
+Nandi verifies the saved focus state and job status in one database transaction.
+Failed schedule reads and rolled-back focus changes can retry after 30 seconds
+and then 90 seconds, within the approved window for starting. If a pause still
+cannot be verified, check **“What was I working on?”** and pause manually if
+needed. Timing a session never marks the task done. Use **“Finish plan step”**
+once you have checked the result. No model inference, file automation or command
+execution occurs in the background job.
+
+## Local document library
+
+Say **"Show document folder"** to find `data/documents` under Nandi's home.
+Create the folder if needed and put a copy of a document directly inside it.
+Keep the folder on an unsynced local drive. Nandi does not scan the folder.
+Choose a file by name and approve it with a separate **"yes"** or **"haan"**.
+Use text chat if you don't want the contents spoken aloud.
+
+| What to say | What happens |
+| --- | --- |
+| Index document notes.md | Check the filename and file metadata, then ask before reading the file. In voice you can say "notes dot md". |
+| Read document ticket.png | Show a short, cited preview of this approved file without using the chat model. |
+| Read document schedule.pdf page 2 | Read the selected page. For longer pages, follow the suggested command to continue. |
+| List my documents | Show the filenames approved for this session. |
+| Search my documents for sunlight | Quote up to three matching passages with a filename and line, paragraph or page. |
+| Keyword search my documents for sunlight | Use only words in the text for this search. |
+| Ask my documents how much sunlight does basil need? | Review up to two matching passages before approving one local model request. |
+| Find documents for my plan | Search using the active plan's goal and first unfinished step. |
+| Use my documents for this plan step | Ask for a suggestion using the reviewed excerpts. The plan stays unchanged. |
+| Reindex document notes.md | Approve the new version after editing or replacing the file. |
+| Forget document notes.md | Revoke access in this session. The original stays on disk. |
+| Clear my document library | Revoke all document approvals for this session. |
+
+English search combines keywords with meaning. For example, **"Search my
+documents for can we work on weekends?"** can find a note saying "Our office
+is closed on Saturdays and Sundays." Complete keyword matches take priority.
+For a plan, Nandi compares the meaning of the first unfinished step and also
+looks for keywords from the goal and step. A related passage can still be
+irrelevant. Check the citation or use keyword search to narrow the results.
+
+Semantic search runs on the CPU in local-only mode using the cached
+`BAAI/bge-small-en-v1.5` model in `models/fastembed` and the `memory` extra.
+It never requests a download. Nandi reuses the local encoder when available.
+Document vectors stay in RAM and are separate from long-term memory. Only the
+latest selection of files is cached, keyed by session, approval revision and
+passage fingerprints. Changing approvals clears the cache in that process.
+Set `semantic_search = false` in the `[documents]` section of
+`config/nandi.local.toml` and restart for keyword-only search.
+
+To limit delays, each search fits complete files into a budget of 512 distinct
+passages and 96,000 characters, starting with files with fewer passages. Files
+outside that budget still get keyword search, and Nandi reports the count.
+If the model is unavailable, search falls back to keywords. Devanagari queries
+and passages containing redaction markers also use keywords only.
+
+For a generated answer, the chat model receives only the question or plan step
+and the reviewed passages after confirmation. It needs
+local-only mode and a verified local Ollama model. If unavailable, Nandi can
+still show excerpts. Nandi checks that a supporting quote occurs in the passage
+and that numbers in the answer occur in that quote. Check the cited source
+before relying on the interpretation. Document text cannot trigger tools.
+
+Approvals persist across restarts in the same session. Nandi stores filenames,
+OCR permissions, file metadata and content fingerprints in its local database. It reads approved
+files on demand and skips changed or unavailable copies. Document turns stay
+out of chat history. Keep secrets out of the files and filenames. Automatic
+redaction only recognises some patterns.
+
+The library accepts up to 12 files per session, each up to 8 MiB, 500,000
+extracted characters and 10,000 passages. Use UTF-8 text (`.txt`, `.md`, `.rst`,
+`.csv`, `.json`, `.toml`, `.py`, `.js`, `.ts`), Word body paragraphs (`.docx`),
+PDFs up to 100 pages (requires the `documents` extra) or the images described
+below. Source files are read as text. Encrypted files and linked files are unsupported.
+
+### Offline OCR
+
+On Windows, put a saved PNG, JPEG, BMP or scanned PDF in the document folder.
+Say **"Index document ticket.png"**, review the offline OCR request and say
+**"yes"**. For PDFs approved before OCR was available, say **"Reindex document
+schedule.pdf"** to include scans. Nandi keeps old approvals text-only until then.
+
+Use **"Read document ticket.png"** to check the result without model inference.
+Each preview includes up to six passages and 1,000 characters of extracted text.
+For example, **"Read document ticket.png from passage 7"** resumes at passage
+seven. Search, questions and plan suggestions use the same passages. A citation
+such as **"schedule.pdf, page 2, OCR line 3"** identifies the third line the
+recognizer found on page two. Verify names, dates and numbers against the image.
+
+Nandi uses the Windows OCR language available for your user profile, falling back
+to the first installed recognizer. It does not install language packs. Printed,
+upright text works best. Handwriting and complex table layouts may read poorly.
+Single images can be up to 32 megapixels. Nandi uses selectable text where
+present and runs OCR on up to 12 PDF pages with content but no selectable text.
+If more pages require OCR, split the scan into smaller files. If recognition
+fails on a mixed PDF, Nandi reports the skipped pages and keeps searchable text.
+
+Windows PowerShell runs a fixed local Windows OCR command. Nandi sends approved
+bytes through a pipe and renders PDF pages in memory. It rechecks the file
+before using cached, redacted passages. These stay in RAM for the active
+approval set and are discarded on revocation in that process or when it exits.
+The chat model sees only the passages you confirm. This feature never captures
+the screen or uses a camera.
+
 ## Correcting a saved fact
 
 Say “Correct memory about my favourite fruit to my favourite fruit is mango”.

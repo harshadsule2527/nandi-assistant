@@ -145,6 +145,11 @@ embed_model = "nomic-embed-text"         # used only when embedder is ollama
 top_k = 4                                # memories retrieved per chat turn
 min_score = 0                            # similarity threshold (0..1); 0 = the embedder's own default
 
+[documents]
+# English semantic search uses the cached CPU model in local-only mode.
+# Set false to search approved documents by keyword only.
+semantic_search = true
+
 [logging]
 level = "INFO"                           # DEBUG | INFO | WARNING | ERROR (log file)
 console_level = "WARNING"                # what's printed in the terminal (keeps chat readable)

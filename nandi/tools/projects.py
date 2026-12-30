@@ -120,6 +120,8 @@ class ProjectsTool(Tool):
             if not 0 <= index < len(project["tasks"]):
                 return ToolResult(False, 'No such task. Say "list project tasks" for the numbers.')
             task = project["tasks"][index]
+            if op == "complete" and project.get("plan") and any(not t["done"] for t in project["tasks"][:index]):
+                return ToolResult(False, "Finish the earlier plan steps first.")
             if op != "edit" and task["done"] == (op == "complete"):
                 return ToolResult(False, "That task is already complete." if task["done"] else
                                   "That task is already open.")
