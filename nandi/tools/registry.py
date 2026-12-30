@@ -105,7 +105,7 @@ class ToolRegistry:
         """Claim saved text before embedded commands or reminder times are parsed."""
         personal = personal_candidate(text)
         if not personal and not re.search(r"\b(?:projects?|routines?|usually|usual work time|aam taur)\b"
-                         r"|\b(?:check[ -]?ins?|follow[ -]?ups?)\b"
+                         r"|\b(?:check[ -]?ins?|follow[ -]?ups?|proactive assistance)\b"
                          r"|\b(?:focus\s+session|work|working|interrupted|back|kaam|main\s+kya|main\s+wapas)\b"
                          r"|what should i work on next|correct\s+(?:my\s+)?(?:memory|saved\s+fact)",
                          text, re.I):

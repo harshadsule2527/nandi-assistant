@@ -37,6 +37,11 @@ then "Add commitment for Riya to send the photos". Confirm each change with
 "yes" or "haan". Ask "What did I promise Riya?" or "Show my personal memory"
 to review what Nandi saved.
 
+For [personal advice](docs/PHASE2.md#personal-advice), ask "Using my personal goals
+and preferences, how should I plan tomorrow?" or "Use personal memories 1 and 2
+to suggest a message I could write." Review the selection and say "yes" or "haan"
+to let the local model use those records for one answer. Say "no" to cancel.
+
 [Focus sessions](docs/PHASE2.md#focus-sessions) let you pause and resume work across
 restarts. Try "Start a focus session on editing the interview", "Pause my work,
 check the last paragraph", then "What was I working on?" Confirm changes with
@@ -46,6 +51,12 @@ check the last paragraph", then "What was I working on?" Confirm changes with
 day. Say "Enable smart check-ins" in the default session and confirm. Try
 "Why did you check in?" or "Bad time for a check-in". You can ask "Show my
 reminder follow-ups" even with automatic prompts off.
+
+[Personal check-ins](docs/PHASE2.md#personal-check-ins) can suggest following up
+on a promise, setting aside ten minutes for a goal or preparing for a scheduled
+item. Say "Enable personal check-ins" and confirm in your default session.
+Automatic prompts leave out names and notes. Ask "What's my personal next step?"
+for details, or say "Snooze check-ins for an hour" to pause them.
 
 [Conversational follow-ups](docs/PHASE2.md#conversational-follow-ups) work in chat
 and voice. Try "Make that shorter", "Explain the second one", "Hinglish mein

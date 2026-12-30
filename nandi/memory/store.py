@@ -254,7 +254,7 @@ class MemoryStore:
                 "SELECT revision,state FROM smart_check_in WHERE session=?", (session,)).fetchone()
         return (row[0], json.loads(row[1])) if row else (0, {})
 
-    def save_smart_check_in(self, session, revision, state, *, work_version=None):
+    def save_smart_check_in(self, session, revision, state, *, work_version=None, personal_revision=None):
         """A notification and its daily limit commit together, even across processes."""
         with self._lock, self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
@@ -265,6 +265,11 @@ class MemoryStore:
             if work_version is not None:
                 if self._work_version(session) != work_version:
                     return False
+                if personal_revision is not None:
+                    current = self._conn.execute(
+                        "SELECT revision FROM personal_memory WHERE session=?", (session,)).fetchone()
+                    if (current[0] if current else 0) != personal_revision:
+                        return False
                 if self._conn.execute(
                         "SELECT 1 FROM reply_preferences WHERE session=? AND setting='suggestions' "
                         "AND value='requested'", (session,)).fetchone():
@@ -274,6 +279,17 @@ class MemoryStore:
             self._conn.execute("INSERT OR REPLACE INTO smart_check_in(session,revision,state) VALUES (?,?,?)",
                                (session, revision + 1, json.dumps(state)))
             return True
+
+    def open_personal_kinds(self, session: str) -> tuple[int, set[str]]:
+        """The background job gets a revision and categories only, never names, IDs or notes."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT DISTINCT p.revision, json_extract(e.value, '$.kind') "
+                "FROM personal_memory p LEFT JOIN json_each(p.entries) e "
+                "ON json_extract(e.value, '$.kind') IN ('commitment','goal') "
+                "AND NOT COALESCE(json_extract(e.value, '$.done'), 0) WHERE p.session=?",
+                (session,)).fetchall()
+        return (rows[0][0] if rows else 0), {row[1] for row in rows if row[1]}
 
     def personal_state(self, session: str) -> tuple[int, dict]:
         """Read one session's structured records independently of chat and semantic recall."""

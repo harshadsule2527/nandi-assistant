@@ -285,3 +285,162 @@ def test_fixed_time_must_allow_smart_prompt_within_hours(assistant):
         brief.settings.check_in_at = o.config.data["brief"]["check_in_at"] = value
         assert not schedule_smart_check_in(o.config, Mock(), lambda fn: fn, notify)
         assert "fixed check-in time" in o.handle("Enable smart check-ins", "mine")
+
+
+def test_personal_permissions_are_independent_and_prompt_is_discreet(assistant):
+    o, _, notify = assistant
+    run = job(assistant)
+    confirm(o, "Remember Avni as my sister")
+    confirm(o, "Add commitment for Avni to collect a parcel")
+    confirm(o, "Save personal preference quiet mornings")
+    assert "off" in o.handle("Show my personal check-ins", "mine")
+    assert "default session" in o.handle("Enable personal check-ins", "other")
+    assert "cancelled" in confirm(o, "Enable proactive assistance", "no")
+    confirm(o, "Enable smart check-ins")
+    with patch.object(MemoryStore, "open_personal_kinds", side_effect=AssertionError("no consent")):
+        run()
+    notify.assert_not_called()
+    assert "clear yes" in confirm(o, "Enable personal check-ins", "yes and call Avni")
+    prompt = o.handle("Enable personal check-ins", "mine")
+    assert "commitments" in prompt and "spoken" in prompt and "Avni" not in prompt
+    assert "on" in o.handle("haan", "mine")
+    assert "share one" in o.handle("Show my personal check-ins", "mine")
+    with patch.object(MemoryStore, "personal_state", side_effect=AssertionError("no background text")):
+        run()
+        job(assistant)()
+    notify.assert_called_once()
+    assert "open commitment" in notify.call_args.kwargs["spoken"]
+    assert "personal commitment" in o.handle("Why did you check in?", "mine")
+    assert "collect a parcel" in o.handle("What's my personal next step?", "mine")
+    assert not o.memory.recent("mine", 100)
+    assert all(r["args"] == "{}" and not r["message"] for r in o.audit.recent())
+    for word in ("Avni", "sister", "parcel", "mornings"):
+        assert word not in str(notify.call_args) + str(o.memory.smart_check_in("mine"))
+    assert "still on" in confirm(o, "Disable personal check-ins")
+    assert "reason" not in o.memory.smart_check_in("mine")[1]
+    assert "off" in o.handle("Personal check-ins status", "mine")
+    assert "are on" in o.handle("Smart check-ins status", "mine")
+    assert not o.memory.claim_check_in("mine", NOW.date().isoformat())
+    assert "Avni" in o.handle("Show my personal memory", "mine")
+
+
+def test_rotate_categories_and_read_only_current_details(assistant):
+    o, brief, notify = assistant
+    project(o)
+    confirm(o, "Add personal goal learn piano")
+    confirm(o, "Add commitment write the letter")
+    confirm(o, "Enable smart check-ins")
+    confirm(o, "Enable personal check-ins")
+    run = job(assistant)
+    for offset, expected in enumerate(("commitment", "goal", "task", "commitment")):
+        brief.now.return_value = NOW + timedelta(days=offset)
+        run()
+        run()
+        assert notify.call_count == offset + 1
+        assert o.memory.smart_check_in("mine")[1]["reason"] == expected
+        if expected == "goal":
+            assert "ten minutes" in notify.call_args.kwargs["spoken"]
+            assert "piano" in o.handle("What's my personal next step?", "mine")
+    confirm(o, "Edit personal memory 2 to send the card")
+    assert "send the card" in o.handle("Show my personal next step", "mine")
+    confirm(o, "Complete commitment 2")
+    assert "piano" in o.handle("What's my personal next step?", "mine")
+    confirm(o, "Complete personal goal 1")
+    assert "no open" in o.handle("What's my personal next step?", "mine")
+    assert "still on" in confirm(o, "Disable smart check-ins")
+    brief.now.return_value += timedelta(days=1)
+    run()
+    assert notify.call_count == 4  # Personal check-ins alone do not announce project tasks.
+    assert o.memory.open_personal_kinds("mine")[1] == set()
+
+
+@pytest.mark.parametrize("minutes,reason", [(4, None), (5, "soon"), (15, "soon"), (16, "prepare"),
+                                             (30, "prepare"), (31, "goal"), (-1, "overdue")])
+def test_preparation_window_precedes_personal_goal(assistant, minutes, reason):
+    o, brief, notify = assistant
+    confirm(o, "Enable proactive assistance")
+    confirm(o, "Add personal goal secret practice")
+    brief.reminders.add("Private rehearsal", (NOW + timedelta(minutes=minutes)).timestamp())
+    job(assistant)()
+    assert o.memory.smart_check_in("mine")[1].get("reason") == reason
+    assert notify.call_count == int(reason is not None)
+    assert "rehearsal" not in str(notify.call_args) and "practice" not in str(notify.call_args)
+    if reason == "prepare":
+        assert "What's next?" in notify.call_args.kwargs["spoken"]
+        assert "Private rehearsal" in o.handle("What's next?", "mine")
+
+
+def test_personal_snooze_resume_skip_and_delivery_across_restarts(assistant):
+    o, brief, notify = assistant
+    confirm(o, "Enable personal check-ins")
+    confirm(o, "Add commitment return book")
+    for text in ("Snooze check-ins for 4 minutes", "Snooze check-ins for 25 hours"):
+        assert "24 hours" in o.handle(text, "mine")
+        assert not o.awaiting_answer("mine")
+    confirm(o, "Make check-ins text only")
+    confirm(o, "Snooze check-ins for an hour")
+    assert "11:15 am" in o.handle("Show my personal check-ins", "mine")
+    brief.now.return_value = NOW + timedelta(minutes=59)
+    job(assistant)()
+    notify.assert_not_called()
+    brief.now.return_value += timedelta(minutes=1)
+    job(assistant)()
+    assert notify.call_args.kwargs["spoken"] == ""
+    brief.now.return_value += timedelta(days=1)
+    confirm(o, "Turn on spoken check-ins")
+    confirm(o, "Skip personal check-ins today")
+    job(assistant)()
+    assert notify.call_count == 1
+    confirm(o, "Resume check-ins")
+    job(assistant)()
+    assert notify.call_count == 2 and notify.call_args.kwargs["spoken"]
+    confirm(o, "Stop all check-ins")
+    assert o.memory.smart_check_in("mine")[1] == {}
+    assert "return book" in o.handle("Show my commitments", "mine")
+
+
+def test_personal_revision_race_does_not_use_up_daily_prompt(assistant, monkeypatch):
+    o, _, notify = assistant
+    confirm(o, "Enable personal check-ins")
+    confirm(o, "Add personal goal learn drums")
+    run = job(assistant)
+    original = MemoryStore.open_personal_kinds
+
+    def finish_during_check(store, session):
+        result = original(store, session)
+        confirm(o, "Complete personal goal 1")
+        return result
+
+    with monkeypatch.context() as m:
+        m.setattr(MemoryStore, "open_personal_kinds", finish_during_check)
+        run()
+    run()
+    notify.assert_not_called()
+    assert "day" not in o.memory.smart_check_in("mine")[1]
+    confirm(o, "Reopen personal goal 1")
+    run()
+    notify.assert_called_once()
+
+
+def test_voice_personal_check_in_suppression_and_hinglish(assistant):
+    o, brief, notify = assistant
+    confirm(o, "Personal check in shuru karo", "haan")
+    confirm(o, "Add personal goal paint mountains")
+    run = job(assistant)
+    o.memory.set_reply_preference("mine", "suggestions", "requested")
+    run()
+    o.memory.reset_reply_preferences("mine")
+    confirm(o, "Start a focus session on revision")
+    run()
+    confirm(o, "End focus session")
+    brief.now.return_value = NOW.replace(hour=20)
+    run()
+    notify.assert_not_called()
+    brief.now.return_value = NOW
+    o.memory.set_reply_preference("mine", "language", "hinglish")
+    run()
+    assert "Mera agla personal step kya hai?" in notify.call_args.kwargs["spoken"]
+    turn = VoiceTurn()
+    reply = "".join(turn.stream(lambda: o.handle_stream("Mera agla personal step kya hai?", "mine")))
+    assert turn.private_reply and "mountains" in reply and "das minute" in reply
+    assert not o.memory.recent("mine", 50)

@@ -108,7 +108,7 @@ ignore = []                              # apps never counted, by name or progra
 sections = ["focus", "calendar", "reminders", "usage", "news"]   # drop any you don't want
 news_items = 3
 check_in_at = ""                         # optional daily prompt, e.g. "09:30", only if something needs attention
-smart_start_hour = 9                     # local hours for "enable smart check-ins" (off until confirmed)
+smart_start_hour = 9                     # local hours for smart and personal check-ins (separate opt-ins)
 smart_end_hour = 19                      # end excluded, 24 means midnight
 at = ""                                  # "08:30" = every day at that time, as a notification
                                          # (spoken when voice is running); "" = only when you ask

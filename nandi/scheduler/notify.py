@@ -78,15 +78,20 @@ def deliver(title: str, text: str, tts=None, spoken: str | None = None) -> None:
 
     ``spoken`` is what to say aloud when it should differ from the written
     text (a job summary with branch names and paths reads badly as speech).
+    An explicit empty string requests text only, without Nandi's beep or speech.
     """
     from ..redact import redact
 
     title = redact(title)
     text = redact(text)
+    text_only = spoken == ""
     spoken = redact(spoken) if spoken is not None else None
     _console(f"\n\U0001f514  {title}: {text}\n")
-    _beep()
+    if not text_only:
+        _beep()
     _toast(title, text)
+    if text_only:
+        return
     with _speaker_lock:
         speak = tts.speak if tts is not None else _speaker
     if speak is None:

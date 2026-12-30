@@ -87,6 +87,19 @@ def test_deliver_speaks_through_the_registered_speaker(monkeypatch, capsys):
     assert said == ["Reminder: drink water", "The coding job is finished."]
 
 
+def test_text_only_skips_speech_and_beep_but_preserves_toast(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(notify, "_beep", lambda: calls.append("beep"))
+    monkeypatch.setattr(notify, "_toast", lambda title, text: calls.append((title, text)))
+    notify.set_speaker(calls.append)
+    try:
+        notify.deliver("Check-in", "An open commitment", spoken="")
+    finally:
+        notify.set_speaker(None)
+    assert calls == [("Check-in", "An open commitment")]
+    assert "An open commitment" in capsys.readouterr().out
+
+
 def test_deliver_survives_a_failing_speaker_and_prefers_an_explicit_tts(monkeypatch):
     _quiet(monkeypatch)
 

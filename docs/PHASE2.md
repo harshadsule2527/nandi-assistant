@@ -343,11 +343,11 @@ review recent reminders without enabling background prompts.
 |---|---|
 | Enable smart check-ins / Smart check in shuru karo | Allows a daily prompt and local timing feedback. |
 | Show my smart check-ins | Reviews the hours, today's status and any times muted by feedback. |
-| Why did you check in? | Gives the reason for today's smart prompt. The situation may have changed since then. |
+| Why did you check in? | Gives the reason for today's smart or personal prompt. The situation may have changed since then. |
 | Show my reminder follow-ups / Reminder follow ups dikhao | Reads up to three recent one-time reminders with no recorded completion, newest first. |
-| Skip smart check-ins today | Silences smart prompts through midnight. Other scheduled notifications still run. |
-| Bad time for a check-in | Records the time window of today's smart prompt, even if you respond later that day. |
-| Disable smart check-ins / Smart check in band karo | Turns them off and clears their saved reason, mute and timing feedback. |
+| Skip smart check-ins today | Silences smart and personal prompts through midnight. Other scheduled notifications still run. |
+| Bad time for a check-in | Records the time window of today's smart or personal prompt, even if you respond later that day. |
+| Disable smart check-ins / Smart check in band karo | Stops smart check-ins. Shared timing feedback stays while personal check-ins are enabled. |
 
 ### What prompts a check-in
 
@@ -398,13 +398,61 @@ and 11:30 am on different days mute 10 am to noon. The window becomes eligible
 again when fewer than two votes remain in the last 28 days. Silence alone
 teaches Nandi nothing.
 
-The local SQLite settings row holds the opt-in, revision, last smart prompt
-date, reason code and two-hour slot, any skipped date and explicit feedback
-dates and slots. Old feedback stops counting after 28 days and is pruned on
-the next prompt or feedback update. Disabling leaves a revision and the
+The local SQLite settings row holds the two opt-ins, revision, last prompt
+date, reason code and two-hour slot, any skipped date, snooze deadline,
+text-only setting and explicit feedback dates and slots. Old feedback stops
+counting after 28 days and is pruned on the next prompt or feedback update.
+Turning off both modes leaves a revision and the
 shared daily limit date. Existing backups are unchanged. These commands
 bypass the model and chat history. The action audit omits arguments and
 replies. Existing voice recording and diagnostic settings still apply.
+
+## Personal check-ins
+
+Personal check-ins start **off**, even if you already enabled smart check-ins.
+Restart Nandi after updating. In the default session, say **"Enable personal
+check-ins"** or **"Enable proactive assistance"** and confirm with **yes** or
+**haan**. The running scheduler checks every five minutes. You can use personal
+check-ins on their own or alongside smart check-ins.
+
+For example, save a promise with "Add commitment return the library books".
+When the timing is suitable, Nandi can ask whether you have a moment to follow
+up. The notification leaves out the books and any names. Ask **"What's my
+personal next step?"** to hear the current record and how to mark it done.
+If you edited or completed it since the prompt, Nandi uses your latest records.
+
+| Say or type | What happens |
+|---|---|
+| Show my personal check-ins | Reviews hours, muted windows, pauses and speech settings. |
+| Why did you check in? | Gives today's reason without reading private details. |
+| What's next? | Reads the next scheduled item after a preparation prompt. |
+| What's my personal next step? / Mera agla personal step kya hai? | Reads the oldest open item in today's suggested category. Otherwise commitments come first, followed by goals. |
+| Snooze check-ins for 30 minutes | Pauses both smart and personal prompts for 5 minutes to 24 hours. You can also say "Snooze check-ins for an hour". |
+| Skip check-ins today / Resume check-ins | Pauses through midnight or ends a temporary pause. Resuming preserves quiet hours and the daily limit. |
+| Make check-ins text only / Turn on spoken check-ins | Controls speech and Nandi's beep for both modes. Windows notification settings still apply. |
+| Disable personal check-ins | Stops personal checks and keeps your saved records. Smart check-ins keep their own opt-in. |
+| Stop all check-ins | Switches off both modes and clears their shared preferences and feedback. |
+
+**Timing.** Smart, personal and fixed daily check-ins share one prompt per
+local day. The fixed check-in has first priority. It has its own schedule,
+as do full briefs and reminder alerts. Those separately configured jobs
+keep their own delivery settings when you pause or disable these two modes.
+
+Personal checks respect the [same quiet hours and interruptions](#when-nandi-stays-quiet)
+as smart checks. The default window is 9 am to 7 pm. A known timed item in
+5 to 15 minutes, overdue reminder or calendar conflict takes priority. For an
+item more than 15 and up to 30 minutes away, Nandi suggests preparing. It
+skips the final five minutes before a scheduled item. If smart checks are
+also on, reminder follow-ups and paused work come next. Otherwise Nandi rotates
+among open commitments, goals and eligible project tasks, suggesting a small
+ten-minute step for a goal. A missing calendar means Nandi cannot see meetings.
+It never infers a deadline from the text of a promise.
+
+**Privacy.** The background query returns only which personal categories have
+open items and the session revision. It never sends records to a model, reads
+personal notes aloud, contacts anyone or changes completion status. The job
+discards a suggestion if those records change before it claims the daily slot.
+Personal advice still needs separate approval for each answer.
 
 ## Personal memory
 
@@ -438,7 +486,7 @@ saving secrets. Nandi checks for common password and code patterns.
 When you ask **"What needs my attention?"** or run `python -m nandi brief --focus`,
 urgent agenda items, current work and active project tasks take priority.
 If none apply, Nandi suggests the oldest open commitment, then the oldest
-open goal. Ordinary briefs and automatic check-ins omit these personal records.
+open goal. Ordinary briefs and automatic check-ins omit personal record text.
 A promise never schedules a reminder, opens an app or contacts anyone.
 
 These commands work without an LLM or the semantic memory index. Nandi stores
@@ -452,6 +500,45 @@ Anyone with access to the same session can ask to read its records. Voice
 answers may be heard by people nearby. Clearing removes the records from
 Nandi's active data and retains a revision counter. It does not scrub backups,
 separately enabled audio recordings, general facts or earlier chats.
+
+### Personal advice
+
+Ask a question with an explicit selection of up to five records. For example,
+save a personal goal to learn guitar and a personal preference for ten-minute
+sessions before breakfast. Then ask **"Using my personal goals and preferences,
+how should I get started tomorrow?"**
+
+Nandi reads back the question and selected records before using the model.
+Check the selection, especially when speaking. Say **yes** or **haan** by itself
+to approve one answer. Say **no** to cancel. If you want to change the selection,
+ask the question again with different numbers. Consent expires with the normal
+confirmation timeout and never carries over to another question.
+
+| Request | Records selected |
+|---|---|
+| Show my personal memory | Lists numbers for review without calling the model. |
+| Use personal memories 1 and 2 to plan a practice session | Only those two records in this session. Spoken numbers one through ten also work. |
+| Using my personal commitments, what should I tackle first? | Open commitments. The linked person's name and relationship stay out unless you select their record too. Names typed into a note or question remain part of that text. |
+| Use personal memories 3 and 4 to suggest a short message I can write | If 3 is a person and 4 is a promise linked to them, the model sees the connection. Nandi only drafts the message. |
+| Personal advice using people and preferences, what could we do together? | All saved people and preferences, subject to the five-record limit. Use numbers to narrow the selection. |
+
+Categories include open goals and commitments. A completed item is available
+only by number and is labelled completed. Nandi asks for a new selection if
+a number is missing, a category has no matching records, the selection is too
+large, or the session's personal records change while you are deciding.
+
+Personal advice requires local-only mode, Nandi's active network guard and a
+local Ollama model with verified weights. If verification fails, the request
+stops. The prompt contains your question, the selected records and fixed
+guidance based on your reply settings. This path uses no chat history, general
+fact lookup, tools or fallback model. It does not save the exchange in chat
+history, change your records or train the model. The audit records the outcome
+without the question, records or answer. The answer is still visible in your
+client and audible if you use voice.
+
+Treat suggestions and drafts as proposals. Check names, dates and details
+before relying on them. Nandi checks for some reversed timing instructions
+and unsupported action claims, but a local model can still make mistakes.
 
 ## Project memory
 

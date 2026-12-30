@@ -17,6 +17,20 @@ _HELP = ('Try "remember Riya as my sister", "add personal goal learn guitar", '
 _KINDS = {"people": "person", "goals": "goal", "preferences": "preference", "commitments": "commitment"}
 _NUMBERS = dict(zip("one two three four five six seven eight nine ten".split(), range(1, 11)))
 _PAGE = 5
+_ADVICE_HELP = ('Choose up to five records for one answer. Try "Use personal memories 1 and 2 '
+                'to plan my morning" or "Using my personal goals and preferences, where should I start?" '
+                'Say "show my personal memory" to find record numbers.')
+_ADVICE_LEAD = re.compile(r"^(?:(?:use|using|based on|give me advice using) (?:my )?personal "
+                          r"(?=memor|records?|goals?|preferences?|people|commitments?)"
+                          r"|personal advice using (?:my )?(?:personal )?)", re.I)
+_ID = r"#?(?:\d{1,12}|" + "|".join(_NUMBERS) + r")\b"
+_CATEGORY = r"(?:personal )?(?:goals|preferences|people|commitments)\b"
+_JOIN = r"(?:, (?:and )?| and )"
+_SCOPE = re.compile(rf"(?:memor(?:y|ies)|records?) (?P<ids>{_ID}(?:{_JOIN}{_ID})*)"
+                    rf"|(?P<categories>{_CATEGORY}(?:{_JOIN}{_CATEGORY})*)", re.I)
+_QUESTION = re.compile(r"(?:[,:] +| to | (?=(?:what|how|when|where|why|which|should|can|could|help|"
+                       r"give|suggest|plan)\b))(.+)", re.I)
+_TIMING = re.compile(r"\b(before|after)\s+(?:(?:my|your|the|our)\s+)?(\w+)\b", re.I)
 
 
 def personal_candidate(text: str) -> bool:
@@ -30,6 +44,64 @@ def _key(text):
 
 def _number(value):
     return str(_NUMBERS.get(value.lower(), value))
+
+
+def _advice_request(text):
+    """Only an explicit, bounded selection. Keep incomplete requests out of normal chat."""
+    lead = _ADVICE_LEAD.match(text)
+    if not lead:
+        return None
+    match = _SCOPE.match(text, lead.end())
+    question = match and _QUESTION.fullmatch(text, match.end())
+    if not question or not question[1].strip(".?! "):
+        return {"op": "advice_help"}
+    args = {"op": "advice", "question": question[1]}
+    if match["ids"]:
+        args["ids"] = [_number(v.lstrip("#")) for v in re.findall(_ID, match["ids"], re.I)]
+    else:
+        args["kinds"] = [_KINDS[v.lower().split()[-1]] for v in re.findall(_CATEGORY, match["categories"], re.I)]
+    return args
+
+
+def timing_conflict(records, answer):
+    """Catch simple before/after inversions without interpreting a whole schedule."""
+    saved = set(_TIMING.findall(" ".join(records).casefold()))
+    for direction, anchor in _TIMING.findall(answer.casefold()):
+        opposite = "before" if direction == "after" else "after"
+        if (opposite, anchor) in saved and (direction, anchor) not in saved:
+            return True
+    return False
+
+
+def _advice_records(entries, args):
+    """Build the review and model input from the same fields, without following unselected links."""
+    if len(args["question"]) > 500 or has_secret(args["question"]):
+        raise ValueError("Use a question of up to 500 characters without passwords, keys or codes.")
+    if "ids" in args:
+        ids = list(dict.fromkeys(args["ids"]))
+        if any(i not in entries for i in ids):
+            raise ValueError('I could not find every record. Check "show my personal memory" and try again.')
+    else:
+        ids = [i for i, entry in entries.items() if entry["kind"] in args["kinds"] and not entry.get("done")]
+        if set(args["kinds"]) != {entries[i]["kind"] for i in ids}:
+            raise ValueError("At least one selected category has no open records. Choose another selection.")
+    if not 1 <= len(ids) <= 5:
+        raise ValueError("Choose up to five records by number so you can review them before I answer.")
+    records = []
+    for i in ids:
+        entry = entries[i]
+        label = entry["kind"]
+        if label == "person":
+            label = "relationship with " + entry["name"]
+        if entry.get("person") in ids:
+            label += " for " + entries[entry["person"]]["name"]
+        if entry.get("done"):
+            label += " (completed)"
+        record = f'{i}. {label}, {entry["text"]}'
+        if has_secret(record):
+            raise ValueError("I can't use a record that appears to contain a secret.")
+        records.append(record)
+    return records
 
 
 def _person(entries, name):
@@ -48,16 +120,27 @@ def _line(entries, i):
     return f'{i}. {label}, {entry["text"]}{status}.'
 
 
-def personal_focus(memory, session, mixed):
-    """Oldest open promise first, then a goal. No guesses about urgency or dates."""
+def personal_focus(memory, session, mixed, *, check_in_kind=None):
+    """Prefer the category suggested today for a check-in follow-up. Otherwise promises first."""
     _, entries = memory.personal_state(session)
-    for kind in ("commitment", "goal"):
-        for entry in entries.values():
+    kinds = ("goal", "commitment") if check_in_kind == "goal" else ("commitment", "goal")
+    for kind in kinds:
+        for number, entry in entries.items():
             if entry["kind"] == kind and not entry.get("done"):
                 label = "personal goal" if kind == "goal" else "commitment"
                 if "person" in entry:
                     name = entries[entry["person"]]["name"]
                     label = f"{name} ke liye commitment" if mixed else f"commitment to {name}"
+                if check_in_kind:
+                    detail = (f'Aapka {label} hai "{entry["text"]}".' if mixed else
+                              f'Your {label} is "{entry["text"]}".')
+                    if kind == "goal":
+                        hint = ("Agar waqt hai, das minute ka ek chhota step lo." if mixed else
+                                "If you have ten minutes, pick one small part to start.")
+                    else:
+                        hint = ("Agar kaam ho gaya hai, bolo" if mixed else "If it's finished, say")
+                        hint += f' "Complete commitment {number}".'
+                    return f"{detail} {hint}"
                 return (f'Agla {label}, {entry["text"]}.' if mixed else
                         f'Consider your {label}, {entry["text"]}.')
     return ""
@@ -72,8 +155,11 @@ class PersonalMemoryTool(Tool):
         self.memory = memory
 
     def match(self, text):
-        text = " ".join(text.split()).rstrip(".!?").strip()
+        text = " ".join(text.split())
         text = re.sub(r"^(?:(?:hey |hi )?nandi[ ,]+)?(?:please )?", "", text, flags=re.I)
+        if advice := _advice_request(text):
+            return advice
+        text = text.rstrip(".!?").strip()
         if m := re.fullmatch(r"(?:show|list|review|read) (?:my )?(?:(open) )?"
                              r"(personal memory|personal memories|personal profile|(?:personal )?(?:people|goals|commitments)|"
                              r"personal preferences)(?: page (\d{1,6}))?", text, re.I):
@@ -119,7 +205,9 @@ class PersonalMemoryTool(Tool):
         return None
 
     def confirm_action_for(self, args):
-        return None if args["op"] in ("list", "person", "help") else "personal_change"
+        if args["op"] == "advice":
+            return "personal_advice"
+        return None if args["op"] in ("list", "person", "help", "advice_help") else "personal_change"
 
     def _review(self, entries, args):
         page = args["page"]
@@ -212,6 +300,8 @@ class PersonalMemoryTool(Tool):
         return change.rstrip(".")
 
     def validate(self, args):
+        if args["op"] == "advice_help":
+            return ToolResult(False, _ADVICE_HELP)
         if args["op"] == "help":
             return ToolResult(False, _HELP)
         if self.confirm_action_for(args):
@@ -219,7 +309,12 @@ class PersonalMemoryTool(Tool):
             if args.setdefault("revision", revision) != revision:
                 return ToolResult(False, _CHANGED)
             try:
-                args["review"] = self._change(entries, args, revision)
+                if args["op"] == "advice":
+                    records = _advice_records(entries, args)
+                    args["review"] = (f'ask the local model to answer "{args["question"].rstrip("?.!")}" '
+                                      'once using only these personal records — ' + ". ".join(records))
+                else:
+                    args["review"] = self._change(entries, args, revision)
             except ValueError as error:
                 return ToolResult(False, str(error))
         return None
@@ -228,6 +323,8 @@ class PersonalMemoryTool(Tool):
         return args["review"]
 
     def run(self, args):
+        if args["op"] == "advice_help":
+            return ToolResult(False, _ADVICE_HELP)
         if args["op"] == "help":
             return ToolResult(False, _HELP)
         session = args["session"]
@@ -236,6 +333,8 @@ class PersonalMemoryTool(Tool):
             return self._review(entries, args)
         if revision != args.get("revision"):
             return ToolResult(False, _CHANGED)
+        if args["op"] == "advice":
+            return ToolResult(True, "", {"records": _advice_records(entries, args)})
         self._change(entries, args, revision)
         if not self.memory.save_personal(session, revision, entries):
             return ToolResult(False, _CHANGED)
