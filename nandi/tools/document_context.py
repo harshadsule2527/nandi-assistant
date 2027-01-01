@@ -66,6 +66,10 @@ def prepare(memory, args):
 
 def review(args):
     parts = []
+    if goal := args.get("count_goal"):
+        rule, value, unit, label = goal
+        return (f'Check the goal "{rule} {value} {unit} for {label}" locally. '
+                f'Only the label "{label}" and metric "{unit}" go with the image. ')
     if args.get("previous"):
         parts.append(f'The previous question was "{args["previous"]}".')
     if args.get("context"):

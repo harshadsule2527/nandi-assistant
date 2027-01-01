@@ -78,10 +78,11 @@ def test_route_audit_discriminates_policy_gaps_and_wrong_arguments():
         {"id": "c", "say": "what time is it", "tool": "clock", "args": {"what": "date"}},
         {"id": "d", "say": "hello", "tool": None},
         {"id": "e", "say": "read out what I have planned", "tool": "calendar_read"},
+        {"id": "f", "say": "Explain photosynthesis in one sentence", "tool": None},
     ]
     with bench.sandbox("http://localhost:1") as orch:
         assert [x["outcome"] for x in bench.routing(orch, items)] == [
-            "policy_response", "restricted_fallback", "misroute", "chat", "needs_model"]
+            "policy_response", "restricted_fallback", "misroute", "local_reply", "needs_model", "chat"]
 
 
 def test_comparison_pins_model_never_runs_tools_and_survives_load_failure(tmp_path, monkeypatch):

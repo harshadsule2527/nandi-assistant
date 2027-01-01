@@ -115,6 +115,45 @@ mode for up to four follow-ups. It checks recent messages for that request.
 “What should I do now?” explicitly invites advice. A new subject or a private
 command can end the listening context.
 
+## Everyday requests
+
+Nandi chooses a route for each request. This works in voice, typed chat and
+the local service. No extra model is needed to choose a route.
+
+| Try saying | What Nandi does |
+| --- | --- |
+| Are you there? | Replies directly using your language preference |
+| What is 17 times 23? | Calculates 391 without loading a model |
+| How much is 25% off 800? | Returns the discounted total of 600 |
+| 1,00,000 ka 15 percent kitna hai? | Calculates 15000 |
+| Convert 90 minutes to hours | Returns 1.5 hours |
+| Explain photosynthesis in one sentence | Asks a local chat model without sending tool descriptions or prior conversation |
+| Explain the second one | Uses the existing conversation follow-up rules |
+
+Short greetings, thanks, arithmetic and unit conversions can run during
+model startup or a screen read. The calculator accepts two numbers written
+as digits, including decimals and common English operator names. It supports
+percentages, discounts and conversions within length, mass or duration.
+Rounded results use up to eight decimal places. Longer expressions and
+unsupported units go through normal routing. No expression runs as code.
+
+For a standalone question such as a definition, Nandi checks which model
+is loaded. With the default Qwen 7B configuration, it can reuse
+`qwen3:4b-instruct` when the 7B is absent and the 4B has the expected
+context size. If that check fails, Nandi stays with the configured model.
+If the 4B fails before producing output, the configured model gets one
+attempt. Nandi never retries a partial answer with a second model.
+Cold model starts can still take a minute or more.
+
+These ordinary exchanges use the existing local chat history, so "Repeat
+that" works. Pending confirmations, private requests and direct commands
+take precedence. Explicit heavy-model requests keep their existing route.
+
+In `config/nandi.local.toml`, set `reuse_warm_small = false` under
+`[routing]` to keep the default model for short answers. Set
+`enabled = false` there to disable the new shortcuts as well. The existing
+Hinglish and explicit Hindi controls are separate.
+
 ## Voice response time
 
 Voice, local chat and the service load the model in the background. With the
@@ -343,11 +382,11 @@ review recent reminders without enabling background prompts.
 |---|---|
 | Enable smart check-ins / Smart check in shuru karo | Allows a daily prompt and local timing feedback. |
 | Show my smart check-ins | Reviews the hours, today's status and any times muted by feedback. |
-| Why did you check in? | Gives the reason for today's smart or personal prompt. The situation may have changed since then. |
+| Why did you check in? | Gives the reason for today's smart, personal or work prompt. The situation may have changed since then. |
 | Show my reminder follow-ups / Reminder follow ups dikhao | Reads up to three recent one-time reminders with no recorded completion, newest first. |
-| Skip smart check-ins today | Silences smart and personal prompts through midnight. Other scheduled notifications still run. |
-| Bad time for a check-in | Records the time window of today's smart or personal prompt, even if you respond later that day. |
-| Disable smart check-ins / Smart check in band karo | Stops smart check-ins. Shared timing feedback stays while personal check-ins are enabled. |
+| Skip smart check-ins today | Silences smart, personal and work prompts through midnight. Other scheduled notifications still run. |
+| Bad time for a check-in | Records the time window of today's prompt, even if you respond later that day. |
+| Disable smart check-ins / Smart check in band karo | Stops smart check-ins. Shared timing feedback stays while another mode is enabled. |
 
 ### What prompts a check-in
 
@@ -398,14 +437,52 @@ and 11:30 am on different days mute 10 am to noon. The window becomes eligible
 again when fewer than two votes remain in the last 28 days. Silence alone
 teaches Nandi nothing.
 
-The local SQLite settings row holds the two opt-ins, revision, last prompt
+The local SQLite settings row holds the opt-ins, revision, last prompt
 date, reason code and two-hour slot, any skipped date, snooze deadline,
 text-only setting and explicit feedback dates and slots. Old feedback stops
 counting after 28 days and is pruned on the next prompt or feedback update.
-Turning off both modes leaves a revision and the
+Turning off all three modes leaves a revision and the
 shared daily limit date. Existing backups are unchanged. These commands
 bypass the model and chat history. The action audit omits arguments and
 replies. Existing voice recording and diagnostic settings still apply.
+
+## Work check-ins
+
+After restarting Nandi, ask **"Show my work window"** or **"Abhi kya kaam
+karun?"** in any session. Nandi checks that session's saved focus and return
+note or the first unfinished task on the active project. It reads the current
+schedule again each time you ask. For example, with a meeting in 20 minutes
+and no conflicts, it can suggest a 15-minute focus block. It flags missing
+schedule sources and never starts a session or changes a task on its own.
+
+Automatic work check-ins start **off**. In the default session, say **"Enable
+work check-ins"** or **"Work check in shuru karo"** and confirm with **yes**
+or **haan**. The running scheduler checks every five minutes during the
+[smart check-in hours](#when-nandi-stays-quiet). With unfinished work, any
+one of these signals can trigger a prompt.
+
+- You returned after at least 15 minutes of Windows inactivity observed at
+  the previous check. Restarting Nandi clears this observation.
+- A timed event on your local calendar ended in the last 15 minutes.
+- You usually record project progress around this time. This signal requires
+  separate consent for routine learning.
+
+On Windows, all three signals require input within the last five minutes.
+Nandi checks only the duration since the last input. It keeps the break
+observation in memory and saves only the prompt date and work revision numbers
+alongside shared check-in settings to avoid repeating unchanged work for seven
+days. It uses no model, screen capture or keystroke content for these checks.
+
+Work prompts wait during focus, meetings, calendar conflicts, overdue
+reminders and the last 20 minutes before a known timed item. An unreadable
+configured schedule suppresses the check. Without a connected calendar,
+Nandi cannot see meetings. Enabling work check-ins also replaces the generic
+paused-work and project prompts from smart check-ins with these timing rules.
+
+Notifications are text only and omit project names, meeting titles and notes.
+Windows may still play its own notification sound. Ask **"Show my work
+check-ins"** to review settings or **"Why did you check in?"** for today's
+reason. **"Disable work check-ins"** stops this mode and keeps saved work.
 
 ## Personal check-ins
 
@@ -427,16 +504,16 @@ If you edited or completed it since the prompt, Nandi uses your latest records.
 | Why did you check in? | Gives today's reason without reading private details. |
 | What's next? | Reads the next scheduled item after a preparation prompt. |
 | What's my personal next step? / Mera agla personal step kya hai? | Reads the oldest open item in today's suggested category. Otherwise commitments come first, followed by goals. |
-| Snooze check-ins for 30 minutes | Pauses both smart and personal prompts for 5 minutes to 24 hours. You can also say "Snooze check-ins for an hour". |
+| Snooze check-ins for 30 minutes | Pauses smart, personal and work prompts for 5 minutes to 24 hours. You can also say "Snooze check-ins for an hour". |
 | Skip check-ins today / Resume check-ins | Pauses through midnight or ends a temporary pause. Resuming preserves quiet hours and the daily limit. |
-| Make check-ins text only / Turn on spoken check-ins | Controls speech and Nandi's beep for both modes. Windows notification settings still apply. |
+| Make check-ins text only / Turn on spoken check-ins | Controls speech and Nandi's beep for smart and personal prompts. Work prompts always stay text only. |
 | Disable personal check-ins | Stops personal checks and keeps your saved records. Smart check-ins keep their own opt-in. |
-| Stop all check-ins | Switches off both modes and clears their shared preferences and feedback. |
+| Stop all check-ins | Switches off smart, personal and work prompts and clears their shared preferences and feedback. |
 
-**Timing.** Smart, personal and fixed daily check-ins share one prompt per
+**Timing.** Smart, personal, work and fixed daily check-ins share one prompt per
 local day. The fixed check-in has first priority. It has its own schedule,
 as do full briefs and reminder alerts. Those separately configured jobs
-keep their own delivery settings when you pause or disable these two modes.
+keep their own delivery settings when you pause or disable these three modes.
 
 Personal checks respect the [same quiet hours and interruptions](#when-nandi-stays-quiet)
 as smart checks. The default window is 9 am to 7 pm. A known timed item in
@@ -620,6 +697,53 @@ focus invalidates a pending approval. The model receives no tools. Plan steps
 guide your work, and their wording cannot trigger other PC actions. Nandi relies
 on your completion report. The scheduling commands below can run in the background.
 
+## Running a plan
+
+Restart Nandi and try **"Plan and run tomorrow's interview prep"**. Nandi
+uses the built-in interview checklist and looks for time to prepare today.
+It reads back the proposed steps, start and end times and the schedule sources
+it can check. Say **"yes"** or **"haan"** separately to save the plan and
+queue the run. Saying **"no"** leaves the current plan and schedule intact.
+
+| Say or type | What happens |
+|---|---|
+| Plan and run a balcony garden | The verified local model drafts steps and checks from the stated goal. Review them for omissions. |
+| Plan and run Garden with steps choose seeds then prepare pots then plant seeds | Uses your exact checklist without a model. |
+| Run my plan / Mera plan chalao | Finds times for the active plan's unfinished steps. |
+| Run my plan for 15 minutes per step | Uses 15 minutes per remaining step. The default is 25. |
+| Show my plan run / Plan run dikhao | Reports the current block and later windows. Ask "Show my plan" for the task text. |
+| Finish plan step | Asks you to confirm completion and release the next approved block. |
+| Reschedule my plan | Rechecks the remaining work with the same block length. Add "for 10 minutes per step" to change it. The old times remain until you confirm. |
+| Cancel my plan run / Plan run band karo | After confirmation, stops the sequence and pauses the focus it started. The project and completed steps remain. |
+
+Nandi looks up to four hours ahead, ending by local midnight. It schedules
+up to five unfinished steps in order, allows 5 to 60 minutes per step and
+leaves at least five minutes between blocks. The first start is at least
+one minute after the initial search. If the whole run cannot fit, nothing
+is queued or created. Try shorter blocks or a [single timer](#verified-background-work).
+The times are local to Nandi. It does not write to your calendar.
+
+At least one schedule source must be enabled. Checks include overlapping
+events in the local calendar export and pending reminders with a due time
+inside a block. With reminders alone, Nandi cannot see meetings. It checks
+again when you approve and before each start. A new conflict stops the run.
+Use **"Reschedule my plan"** to review alternatives. Cancel an active block
+before replacing its schedule. If you edit the project, ask **"Run my plan"**
+for a fresh review.
+
+Keep Nandi running for timers. On restart it can use the time remaining in
+an approved block and pause an overdue session. If the next window has
+already ended, Nandi waits for a new schedule. A completed timer never
+marks work done. Check the actual result before confirming **"Finish plan
+step"**. A late confirmation cannot extend an approved end time.
+
+Nandi verifies the saved project, focus changes and job record in local
+SQLite. A failed write rolls back the related changes. The scheduler uses
+the [same retry rules as a single timer](#verified-background-work). Its
+record uses step numbers and times without copying task text. Updates are
+text only and omit task details. The scheduler never interprets checklist
+text as PC commands, invokes the model or opens a file.
+
 ## Verified background work
 
 With an active plan, say **“Start next plan step in 10 minutes for 25 minutes.”**
@@ -658,6 +782,83 @@ cannot be verified, check **“What was I working on?”** and pause manually if
 needed. Timing a session never marks the task done. Use **“Finish plan step”**
 once you have checked the result. No model inference, file automation or command
 execution occurs in the background job.
+
+## Windows desktop controls
+
+Restart Nandi on Windows with the system dependencies installed. These
+commands work with local-only mode enabled. Open the apps yourself. Keep
+exactly one visible window of each requested app on the same monitor.
+For layouts, use normal resizable windows. Restore maximized windows first.
+Leave the foreground window unchanged between the request and confirmation.
+
+| Say or type | What happens |
+|---|---|
+| Show desktop controls / Desktop controls dikhao | Lists supported apps without inspecting your desktop. |
+| Arrange Notepad and Calculator side by side | Places Notepad on the left and Calculator on the right. |
+| Notepad aur Calculator ko side by side rakho | Requests the same layout in Hinglish. |
+| Snap VS Code to the right | Moves and resizes the window to the right half of its monitor's work area. |
+| Scroll Notepad to 50 percent | Sets the vertical scroll position. You can also ask for the top, middle or bottom. |
+| Scroll to the bottom in Word | Requires one accessible, vertically scrollable document in that window. |
+| Undo desktop change / Desktop undo karo | Reviews the previous positions before restoring them. |
+
+Layouts support Notepad, Calculator, Paint, VS Code, Word, Excel, PowerPoint
+and File Explorer, subject to the app deny list. Matching uses the named app
+and executable, never a partial document title. For scrolling, Windows must
+expose the document's scroll position through UI Automation. Support varies
+by app version. A jump to a percentage is approximate within one percentage
+point. This command does not move the text cursor.
+
+Each change requires a separate **yes** or **haan**. Say **no** to cancel.
+Nandi checks the foreground window, target identity, monitor and original
+positions again. It verifies the result after each move. If a second move
+fails, Nandi tries to restore the first window only while its identity and
+position still match. If verification fails, inspect the windows before
+retrying. An application may enforce a minimum window size.
+
+One undo is available in the session that made the last verified change.
+It expires on restart or after another successful desktop change. Moving a
+window yourself, switching documents or changing the view can invalidate
+undo. Nandi keeps window identifiers, title fingerprints and positions in
+memory. It omits these commands and replies from chat history and detailed
+audit fields. The controls use no model, screenshots, document text,
+clipboard, simulated clicks or keystrokes. They do not change the network
+or sync settings of the apps you have open.
+
+## Private document drafts
+
+Use text chat for sensitive material. In voice mode Nandi may read proposed
+text aloud. Review each change and answer **"yes"** or **"haan"** separately
+to approve it. Say **"no"** to cancel. If another window edits the same
+draft during review, ask again to review the latest version.
+
+| What to say | What happens |
+| --- | --- |
+| `Create draft notes.md with text Order 3 kits.` | Preview version 1 without using a model. |
+| `Draft notes dot txt banao, Aaj ka kaam.` | Dictate a separate text draft. Try `Draft notes dot txt mein jodo Doosra kaam.` and `Draft notes dot txt padho`. |
+| `Draft document checklist.md about a kit delivery checklist` | Ask a verified local model for a first draft. Check the wording and facts before saving. |
+| `Copy document letter.md to draft reply.md` | Copy an approved UTF-8 document. The source stays unchanged. |
+| `Append to draft notes.md Review them on Friday.` | Add a line. |
+| `Edit draft notes.md replace "3 kits" with "7 kits"` | Change a passage that appears exactly once. |
+| `Update draft notes.md with text Order 4 kits.` | Replace the whole draft. |
+| `List my drafts` or `Mere drafts dikhao` | List drafts in this session. |
+| `Read draft notes.md` or `Read draft notes.md version 2` | Read the current version or an earlier one. |
+| `Show draft history notes.md` | List the ten most recent versions with timestamps. |
+| `Undo last edit to draft notes.md` or `Restore draft notes.md to version 1` | Save a previous version as a new one, keeping history. |
+| `Export draft notes.md as checklist.txt` | Create a new UTF-8 file. Omit `as checklist.txt` to keep the draft name. |
+| `Delete draft notes.md and all versions` | Remove this draft and its saved versions from the session. Exports and backups remain. |
+
+Use a simple `.md` or `.txt` filename without a folder path. Drafts can
+contain up to 4,000 characters. Leave passwords and other secrets out.
+Only generation uses a model. It receives the topic (up to 500 characters)
+and writing instructions. Chat history, draft names and library files stay
+out of that request. Dictation and manual edits also work without a model.
+
+Versions persist in Nandi's local SQLite database, separate from chat
+history. Session separation does not encrypt the database. Keep Nandi's
+home on an unsynced local drive. Export writes a new file under
+`data/documents` outside the session. Anyone with access to that folder
+can read it. Nandi refuses to overwrite an existing file. Index the export
+separately if you want to search it in the library.
 
 ## Local document library
 
@@ -787,6 +988,24 @@ Windows. Nandi strips image metadata and scales large images down to at most
 1,920 pixels on the longer side. For exact printed text, use the OCR commands
 above and check the line references.
 
+### Preparing the vision model
+
+Say **"Warm up vision"** or **"Get ready for image questions"**, then confirm.
+Nandi uses a blank image generated in memory to load both the vision model
+and its image encoder. This takes the first load out of your next question.
+It can still take over a minute and may unload the chat model on a small GPU.
+It opens no document, captures no screen and gives no permission to read
+another image. Wait for the ready message before asking your first question.
+
+Under `[vision]`, `saved_keep_alive = "5m"` keeps the model available after
+warmup or a saved image. Starting text generation can release it earlier.
+Other GPU workloads can also evict it. The screen reader uses the separate
+`keep_alive` setting. Older configurations without `saved_keep_alive` use
+`keep_alive` for both. The default timeout is now 180 seconds.
+Ollama may keep its working cache in local memory while loaded. Clearing
+the follow-up reference ends Nandi's ability to reuse it. It does not flush
+the model server's cache.
+
 ### Follow-ups and comparisons
 
 Start with **"Analyze chart July.png how many deliveries did West have?"**.
@@ -827,6 +1046,30 @@ This is a sample, so it can miss changes elsewhere. Confirm the excerpts for
 a local model comparison. Nandi checks for a supporting quote from each file
 and checks numbers against those quotes. If it cannot verify the response or
 the model is unavailable, it shows the original passages instead.
+
+### Checking numbers
+
+If personal memory 1 contains the goal **"reach 50 deliveries in East"**, try
+**"Analyze chart July.png did we reach the goal using personal memory 1?"**
+The preview identifies the goal. For a single named count like this, Nandi
+sends the chart, label and metric to local vision. It leaves the target,
+previous question and other records out of the model prompt. Nandi checks
+the returned label and metric, then compares the whole number locally.
+It recognizes "reach", "at least", "at most", "no more than" and "exactly".
+A missing or mismatched reading gives no verdict. Check the chart itself
+if a decision depends on the value. Vision can still misread a number.
+More complex questions use ordinary visual interpretation.
+
+For **"Compare documents June.md and July.md about East"**, suppose the
+selected passages are "East deliveries total 45." and "East deliveries
+total 60." The preview offers a local calculation. After approval, Nandi
+reports the second value is 15 higher and cites both lines without loading
+a chat model. This also works for matching labels such as "Rate: 12.5%"
+and "Rate: 14%", where the difference is 1.5 percentage points.
+The calculation requires one matching measurement per file. Other
+selections use the excerpt comparison above. When checking generated
+figures against quotes, Nandi also checks the sign, percent symbol and
+supported currency symbols.
 
 ## Correcting a saved fact
 

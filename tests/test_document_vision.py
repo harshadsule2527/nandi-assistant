@@ -428,3 +428,93 @@ def test_numeric_goal_does_not_repeat_contradictory_polarity(scene):
                                                "evidence": "East has 60 deliveries."})]
     result = _approve(o, "Analyze image Budget.png did we reach the goal using personal memory 1")
     assert "No," not in result and "50 deliveries" in result and "60 deliveries" in result
+
+
+@pytest.mark.parametrize("rule,value,met", [
+    ("reach", "60", True), ("reach", "50", True), ("at least", "49", False),
+    ("at most", "60", False), ("no more than", "50", True), ("exactly", "60", False),
+])
+def test_named_count_is_measured_blind_and_compared_locally(scene, rule, value, met):
+    o, v, _ = scene
+    _approve(o, f"add personal goal {rule} 50 deliveries in East")
+    v.backend.chat.return_value = [json.dumps({"label": "East", "unit": "deliveries", "value": value})]
+    q = "Analyze chart Budget.png did we reach the goal using personal memory 1"
+    assert "50 deliveries" in o.handle(q, "s")
+    v.backend.chat.assert_not_called()
+    result = o.handle("yes", "s")
+    prompt = v.backend.chat.call_args.args[0][1]["content"]
+    assert json.loads(prompt) == {"label": "East", "unit": "deliveries"}
+    assert ("Goal met" if met else "Goal missed") in result
+    assert f"{value} deliveries" in result and "Budget.png" in result
+    assert "50 deliveries" not in str(o._visual_topics)
+    assert not o.memory.recent("s", 20)
+
+
+@pytest.mark.parametrize("change", [
+    {"label": "West"}, {"unit": "boxes"}, {"value": "-6"}, {"value": "60%"},
+    {"value": "60 to 90"}, {"value": 60}, {"answer": "No, 60 is above 50."}, {"value": ""},
+])
+def test_bad_count_never_gets_a_verdict(change):
+    data = {"label": "East", "unit": "deliveries", "value": "60", **change}
+    assert document_vision._check_count(data, ("reach", 50, "deliveries", "East")) is None
+
+
+def test_ambiguous_count_has_no_automatic_decision():
+    args = {"question": "did we meet the goal", "context": ["1. goal, reach 50 deliveries in East"]}
+    assert document_vision._count_goal(args)
+    assert not document_vision._count_goal(dict(args, second={}))
+    assert not document_vision._count_goal(dict(args, question="why did we meet the goal"))
+    args["context"].append("Goal reach 30 deliveries in West")
+    assert not document_vision._count_goal(args)
+
+
+def test_saved_image_slot_released_on_text_generation_and_stale_timer_ignored(scene):
+    o, v, _ = scene
+    v.rewarm_hook = Mock()
+    v.slot._timer_factory = Mock(side_effect=lambda delay, run: Mock(delay=delay, run=run))
+    _approve(o, QUESTION)
+    assert v.backend.chat.call_args.kwargs["keep_alive"] == "5m"
+    first = v.slot._timer
+    assert first.delay == 303
+    _approve(o, "What about June?")
+    second = v.slot._timer
+    first.cancel.assert_called_once()
+    first.run()
+    assert v.slot._timer is second
+    v.backend.unload.assert_not_called()
+    list(o._wait_for_model(lambda: False, "s"))
+    second.cancel.assert_called_once()
+    second.run()
+    v.rewarm_hook.assert_not_called()
+    list(o._wait_for_model(lambda: False, "s"))
+    v.backend.unload.assert_called_once_with(v.settings.model, wait_secs=15)
+
+
+def test_warmup_uses_only_blank_pixels_and_never_approves_a_file(scene, monkeypatch):
+    o, v, _ = scene
+    read = Mock(side_effect=AssertionError("warmup read a document"))
+    monkeypatch.setattr(document_vision, "read_file", read)
+    assert "blank test image" in o.handle("Warm up vision", "s")
+    assert "cancelled" in o.handle("no", "s")
+    v.backend.chat.assert_not_called()
+    assert "Local vision is ready" in _approve(o, "Get ready for image questions")
+    messages = v.backend.chat.call_args.args[0]
+    with Image.open(io.BytesIO(base64.b64decode(messages[1]["images"][0]))) as image:
+        assert image.getcolors() == [(image.width * image.height, (255, 255, 255))]
+    assert not o._visual_topics and not o.memory.document_access("s")[1]
+    assert not o.memory.recent("s", 20)
+    assert "Say yes" in o.handle(QUESTION, "s")
+    read.assert_not_called()
+    v.backend.chat.assert_called_once()
+
+
+def test_warmup_unavailable_or_reconfigured(scene):
+    o, v, _ = scene
+    assert "Say yes" in o.handle("prepare for image questions", "s")
+    v.settings.enabled = False
+    assert "local" in o.handle("yes", "s")
+    v.backend.chat.assert_not_called()
+    v.settings.enabled = True
+    v.backend.loaded_models.return_value = set()
+    assert "did not stay loaded" in _approve(o, "warm up vision")
+    assert not o._visual_topics

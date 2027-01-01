@@ -660,8 +660,8 @@ def test_installed_windows_ocr_reads_synthetic_image_and_pdf():
 
 def test_two_document_comparison_uses_both_sources_and_only_those(local, folder):
     o, backend = local
-    (folder / "june.md").write_text("East deliveries total 45.\nWest confidential draft")
-    (folder / "july.md").write_text("East deliveries total 60.\nWest summary")
+    (folder / "june.md").write_text("Report. East deliveries total 45.\nWest confidential draft")
+    (folder / "july.md").write_text("Report. East deliveries total 60.\nWest summary")
     for name in ("june.md", "july.md"):
         approve(o, "index document " + name)
     q = "Compare documents june.md and july.md about East"
@@ -705,3 +705,54 @@ def test_document_comparison_rechecks_both_files_and_supports_no_model(local, fo
     reply = o.handle(q, "s")
     assert "notes.md" in reply and "garden.md" in reply and not o.awaiting_answer("s")
     backend.generate.assert_not_called()
+
+
+def test_direct_comparison_reviews_both_files_without_loading_a_model(local, folder, monkeypatch):
+    o, backend = local
+    for name, count in (("a.md", 45), ("b.md", 60)):
+        (folder / name).write_text(f"East deliveries total {count}.\nWest notes.")
+        approve(o, "index document " + name)
+    monkeypatch.setattr(o, "_wait_for_model", Mock(side_effect=AssertionError("unnecessary model wait")))
+    tool = next(t for t in o.registry.tools if t.name == "documents")
+    monkeypatch.setattr(tool.search, "scores", Mock(side_effect=AssertionError("unnecessary embedding")))
+    q = "Compare documents a.md and b.md about East"
+    preview = o.handle(q, "s")
+    assert "without a language model" in preview and "West" not in preview
+    assert "cancelled" in o.handle("no", "s")
+    result = approve(o, q)
+    assert "15 higher" in result and "a.md, line 1" in result and "b.md, line 1" in result
+    assert not o.memory.recent("s", 20)
+    backend.model = "no:cloud"
+    assert "15 lower" in approve(o, "Compare documents b.md and a.md about East")
+    assert "Say yes" in o.handle(q, "s")
+    (folder / "b.md").write_text("East deliveries total 15.")
+    assert "changed" in o.handle("yes", "s")
+    backend.generate.assert_not_called()
+
+
+@pytest.mark.parametrize("a,b,expected", [
+    ("Price: 0.1", "Price: 0.3", "0.2 higher"),
+    ("Rate: 4.5%", "Rate: 3.5%", "1.0 percentage point lower"),
+    ("Balance = -5", "Balance = -5", "in both"),
+    ("Price: 0.1", "Cost: 0.3", None),
+    ("East: 50", "East: 60%", None),
+    ("East: 50 kg", "East: 60 lb", None),
+    ("East: 5 to 6", "East: 9", None),
+    ("East: 05", "East: 09", None),
+])
+def test_direct_metric_precision_and_ambiguity(a, b, expected):
+    hits = [("a", "line 1", a), ("b", "line 2", b)]
+    result = documents.document_compare.direct_comparison(hits, ["a", "b"])
+    assert (expected in result) if expected else result is None
+
+
+@pytest.mark.parametrize("quoted,claim", [("-60", "60"), ("60%", "60"), ("60", "60%"), ("$60", "€60")])
+def test_generated_comparisons_preserve_sign_and_unit(quoted, claim):
+    a, b = f"The first value is {quoted}.", "The second value is 45."
+    args = {"op": "compare", "names": ["a", "b"], "hits": [("a", "line 1", a), ("b", "line 1", b)],
+            "notice": ""}
+    reply = {"answer": f"The values are {claim} and 45.", "quote_a": a, "quote_b": b}
+    assert documents.supported_answer(args, json.dumps(reply)) is None
+    reply["answer"] = f"The values are {quoted} and 45."
+    assert documents.supported_answer(args, json.dumps(reply))
+    assert documents.supported_answer(dict(args, op="ask"), json.dumps({"answer": claim, "quote": a})) is None

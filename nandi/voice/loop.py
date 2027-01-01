@@ -13,6 +13,8 @@ import threading
 from ..logging_setup import get_logger
 from ..orchestrator.orchestrator import VoiceTurn
 from ..tools.documents import document_candidate
+from ..tools.work_context import work_candidate
+from ..tools.desktop_workspace import desktop_candidate
 from ..tools.personal_memory import personal_candidate
 from ..tools.task_plan import plan_candidate
 from .base import Listener, TextToSpeech, WakeWord
@@ -68,8 +70,8 @@ class VoiceLoop:
             print("[heard nothing]")
             return True
         pending = getattr(self.orchestrator, "pending_personal_change", None)
-        private = (personal_candidate(text) or plan_candidate(text) or document_candidate(text)
-                   or (pending and pending(self.session)))
+        private = (personal_candidate(text) or plan_candidate(text) or document_candidate(text) or work_candidate(text)
+                   or desktop_candidate(text) or (pending and pending(self.session)))
         print(f"[you] {'[private]' if private else text}")
 
         if text.lower().strip(" .!?") in _STOP_PHRASES:

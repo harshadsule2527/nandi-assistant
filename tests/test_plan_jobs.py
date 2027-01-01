@@ -196,6 +196,273 @@ def test_failed_check_stops_after_three_and_can_be_replaced(env):
     assert not e.memory.work_snapshot("s").state
 
 
+RUN = "Run my plan for 15 minutes per step"
+NEW = "Plan and run Garden with steps choose seeds then prepare pots then plant"
+
+
+def test_reschedule_reuses_duration_and_preserves_completed_steps(env):
+    e = env
+    assert "No matching" in e.o.handle("reschedule my plan", "s")
+    confirm(e.o, RUN)
+    e.now += timedelta(minutes=2)
+    e.tick()
+    assert "active" in e.o.handle("reschedule my plan", "s")
+    confirm(e.o, "finish plan step")
+    e.now += timedelta(minutes=20)
+    e.tick()
+    e.now += timedelta(minutes=15)
+    e.tick()
+    previous = e.memory.plan_job("s")
+    review = e.o.handle("reschedule my plan", "s")
+    assert "replace" in review and "Step 2 from 09:39 to 09:54" in review
+    assert "Step 1" not in review
+    e.o.handle("no", "s")
+    assert previous == e.memory.plan_job("s")
+    assert "Queued 1 focus block." in confirm(e.o, "reschedule my plan for 10 minutes each")
+    e.now += timedelta(minutes=2)
+    e.tick()
+    assert e.memory.work_snapshot("s").state["index"] == 1
+    assert "1. Done" in e.o.handle("show my plan", "s")
+    e.now += timedelta(minutes=10)
+    e.tick()
+    assert "Waiting" in e.o.handle("show my plan run", "s")
+    confirm(e.o, "plan run band karo")
+    assert "cancelled" in e.o.handle("show my plan run", "s")
+
+
+def test_run_expires_without_unapproved_makeup_window(env):
+    e = env
+    confirm(e.o, RUN)
+    e.now += timedelta(minutes=2)
+    e.tick()
+    e.now += timedelta(hours=1)
+    e.tick()
+    assert "has passed" in confirm(e.o, "finish plan step")
+    assert "expired" == e.memory.plan_job("s")[1]["status"]
+    e.tick()
+    assert not e.memory.work_snapshot("s").state
+    assert "Queued 1 focus block." in confirm(e.o, "reschedule my plan")
+    assert "1. Done" in e.o.handle("show my plan", "s")
+
+
+def test_interview_run_no_model_and_no_partial_plan_when_time_runs_out(env):
+    e = env
+    command = "Plan and run tomorrow's interview prep"
+    e.now = e.now.replace(hour=23)
+    assert "No room" in e.o.handle(command, "s")
+    assert not e.o.awaiting_answer("s")
+    assert len(e.memory.project_state("s")[2]) == 1
+    e.now = e.now.replace(hour=9)
+    assert "Plan saved" in confirm(e.o, command)
+    assert len(e.memory.plan_job("s")[1]["blocks"]) == 5
+    assert "02 January 2027" in e.o.handle("show my plan", "s")
+
+
+@pytest.mark.parametrize("suffix", ["for 4 minutes each", "for 61 minutes per step", "and read my screen",
+                                    "for 10 minutes per step then delete project Test"])
+def test_bad_plan_run_not_dispatched_as_a_tool_or_chat(env, suffix):
+    e = env
+    assert "5 to 60" in e.o.handle("Run my plan " + suffix, "s")
+    assert not e.o.awaiting_answer("s")
+    assert not e.memory.plan_job("s")[1]
+    assert not e.memory.recent("s", 50)
+
+
+def test_plan_run_source_failure_and_transient_retry(env):
+    e = env
+    e.config.data["calendar"]["ics_path"] = str(e.path)
+    assert "could not verify" in e.o.handle(RUN, "s")
+    assert not e.o.awaiting_answer("s")
+    e.path.write_text("BEGIN:VCALENDAR\nEND:VCALENDAR")
+    confirm(e.o, RUN)
+    e.now += timedelta(minutes=2)
+    e.path.write_text("partial")
+    e.tick()
+    assert "Next attempt" in e.o.handle("show my plan run", "s")
+    assert not e.memory.work_snapshot("s").state
+    e.o.close()
+    e.start()
+    e.path.write_text("BEGIN:VCALENDAR\nEND:VCALENDAR")
+    e.now += timedelta(seconds=30)
+    e.tick()
+    assert e.memory.work_snapshot("s").state["phase"] == "active"
+    assert "Next block" in confirm(e.o, "finish plan step")
+
+
+def test_reminder_arriving_in_later_window_at_commit_cancels_entire_run(env, monkeypatch):
+    e = env
+    original = e.memory.save_plan_job
+
+    def insert_during_commit(*args, **kwargs):
+        e.brief.reminders.add("private", e.now.timestamp() + 65 * 60)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(e.memory, "save_plan_job", insert_during_commit)
+    assert "changed" in confirm(e.o, NEW)
+    assert "garden" not in e.memory.project_state("s")[2]
+    assert not e.memory.plan_job("s")[1]
+
+
+def test_plan_run_searches_all_sources_and_waits_for_verified_completion(env):
+    e = env
+    e.config.data["calendar"]["ics_path"] = str(e.path)
+    e.path.write_text("BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:Private meeting\nDTSTART:20270101T090500\n"
+                      "DTEND:20270101T093000\nEND:VEVENT\nEND:VCALENDAR")
+    e.brief.reminders.add("Private reminder", (e.now + timedelta(minutes=55)).timestamp())
+    preview = e.o.handle(RUN, "s")
+    assert "09:30 to 09:45" in preview and "09:56 to 10:11" in preview
+    assert "read my screen" in preview and "delete project Test" in preview
+    assert "Private" not in preview and not e.memory.plan_job("s")[1]
+    assert "Queued" in e.o.handle("haan", "s")
+    assert "already" in e.o.handle(RUN, "s")
+    assert "scheduled" in e.o.handle("start next step", "s")
+    assert not e.o.awaiting_answer("s")
+    assert "No plan job" in e.o.handle("show my plan run", "other")
+    e.now = e.now.replace(minute=30)
+    e.tick()
+    assert e.memory.work_snapshot("s").state["phase"] == "active"
+    e.now += timedelta(minutes=15)
+    e.tick()
+    assert "Waiting" in e.o.handle("show my plan run", "s")
+    assert "reschedule" in e.o.handle("show my plan", "s")
+    assert "reschedule" in e.o.handle("start plan step", "s")
+    assert not e.o.awaiting_answer("s")
+    e.o.close()
+    e.start()
+    e.now += timedelta(minutes=12)
+    e.tick()
+    snap = e.memory.work_snapshot("s")
+    assert snap.state["phase"] == "paused" and snap.state["index"] == 0
+    assert not any(t["done"] for t in snap.projects[snap.active]["tasks"])
+    assert "allow step 2" in e.o.handle("finish plan step", "s")
+    assert "Next block" in e.o.handle("yes", "s")
+    assert not e.memory.work_snapshot("s").state
+    e.tick()
+    assert e.memory.work_snapshot("s").state["index"] == 1
+    assert "verify the goal" in e.o.handle("finish plan step", "s")
+    assert "All steps complete" in e.o.handle("yes", "s")
+    e.now += timedelta(hours=1)
+    e.tick()
+    assert "run complete" in e.o.handle("plan run dikhao", "s")
+    assert not e.memory.work_snapshot("s").state
+    assert "All steps complete" in e.o.handle("show my plan", "s")
+    assert len(e.brief.reminders.pending()) == 1 and e.notify.call_count == 3
+    assert all(c.kwargs == {"spoken": ""} for c in e.notify.call_args_list)
+    assert "screen" not in str(e.notify.call_args_list)
+    assert not e.memory.recent("s", 50)
+    assert all(row["tool"] == "task_plan" and row["args"] == "{}" and not row["message"]
+               for row in e.o.audit.recent())
+
+
+def test_create_and_queue_one_review_private_voice(env):
+    e = env
+    def voice(text):
+        turn = VoiceTurn()
+        reply = "".join(turn.stream(lambda: e.o.handle_stream(text, "s")))
+        assert turn.private_reply
+        return reply
+    preview = voice(NEW)
+    assert "Garden" in preview and "prepare pots" in preview and "10:02" in preview
+    assert "garden" not in e.memory.project_state("s")[2]
+    assert "Plan saved" in voice("haan")
+    assert "step 2" in voice("show my plan run")
+    assert "choose seeds" in voice("show my plan")
+    assert "seeds" not in json.dumps(e.memory.plan_job("s"))
+    e.o.close()
+    e.start()
+    e.now += timedelta(minutes=2)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        list(pool.map(lambda _: e.tick(), range(3)))
+    snap = e.memory.work_snapshot("s")
+    assert snap.active == "garden" and snap.state["project"] == "garden"
+    e.notify.assert_called_once()
+    assert "paused" in confirm(e.o, "cancel my plan run")
+    assert "cancelled" in e.o.handle("show plan job", "s")
+    e.now += timedelta(hours=1)
+    e.tick()
+    assert e.memory.work_snapshot("s").state["phase"] == "paused"
+    assert "1. Next" in e.o.handle("show my plan", "s")
+
+
+@pytest.mark.parametrize("answer", ["no", "yes and open chrome", "haan then mute"])
+def test_new_sequence_requires_explicit_approval(env, answer):
+    e = env
+    before = e.memory.work_snapshot("s")
+    assert "Say yes" in e.o.handle(NEW, "s")
+    assert "cancelled" in e.o.handle(answer, "s")
+    assert e.memory.work_snapshot("s") == before
+    assert not e.memory.plan_job("s")[1]
+
+
+def test_review_preserves_exact_times_and_rejects_new_conflict(env):
+    e = env
+    assert "09:02" in e.o.handle(NEW, "s")
+    e.brief.reminders.add("secret", (e.now + timedelta(minutes=70)).timestamp())
+    assert "no longer available" in e.o.handle("yes", "s")
+    assert not e.memory.plan_job("s")[1] and "garden" not in e.memory.project_state("s")[2]
+    assert "09:02" in e.o.handle(RUN, "s")
+    e.now += timedelta(minutes=2)
+    assert "no longer available" in e.o.handle("yes", "s")
+    assert not e.memory.plan_job("s")[1]
+
+
+def test_commit_failure_rolls_back_creation_finish_and_focus(env):
+    e = env
+    with closing(sqlite3.connect(e.memory.db_path)) as db:
+        trigger = ("CREATE TRIGGER damage AFTER INSERT ON plan_jobs BEGIN "
+                   "UPDATE plan_jobs SET state='{}' WHERE session=NEW.session; END")
+        db.execute(trigger)
+        before = e.memory.work_snapshot("s")
+        assert "verification failed" in confirm(e.o, NEW)
+        assert e.memory.work_snapshot("s") == before
+        assert not e.memory.plan_job("s")[1]
+        db.execute("DROP TRIGGER damage")
+        confirm(e.o, NEW)
+        e.now += timedelta(minutes=2)
+        e.tick()
+        before = e.memory.work_snapshot("s")
+        db.execute(trigger)
+        assert "verification failed" in confirm(e.o, "finish plan step")
+        assert e.memory.work_snapshot("s") == before
+        assert e.memory.plan_job("s")[1]["status"] == "active"
+        db.execute("DROP TRIGGER damage")
+        assert "Next block" in confirm(e.o, "finish plan step")
+
+
+def test_cancel_between_finish_and_confirmation_never_releases_next_step(env):
+    e = env
+    confirm(e.o, RUN)
+    assert "allow step 2" in e.o.handle("finish plan step", "s")
+    first = e.o
+    e.start()
+    confirm(e.o, "cancel plan run")
+    assert "changed" in first.handle("yes", "s")
+    assert "1. Next" in e.o.handle("show my plan", "s")
+    e.now += timedelta(minutes=23)
+    e.tick()
+    e.notify.assert_not_called()
+
+
+def test_stale_or_conflicting_later_blocks_stop_the_sequence(env):
+    e = env
+    confirm(e.o, RUN)
+    e.now += timedelta(minutes=2)
+    e.tick()
+    confirm(e.o, "finish plan step")
+    e.brief.reminders.add("conflict", (e.now + timedelta(minutes=25)).timestamp())
+    e.now += timedelta(minutes=20)
+    e.tick()
+    assert "overlaps" in e.o.handle("show my plan run", "s")
+    assert not e.memory.work_snapshot("s").state
+    assert "run my plan" in e.o.handle("retry plan job", "s")
+    confirm(e.o, "mera plan chalao")
+    confirm(e.o, "edit project task two to a new task")
+    e.now += timedelta(minutes=6)
+    e.tick()
+    assert "Stopped" in e.o.handle("show my plan run", "s")
+    assert not e.memory.work_snapshot("s").state
+
+
 def test_calendar_and_reminder_window_edges(env):
     e = env
     e.now = datetime(2027, 1, 1, 23, 55)

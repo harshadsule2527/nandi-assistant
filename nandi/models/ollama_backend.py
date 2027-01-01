@@ -138,6 +138,17 @@ class OllamaBackend(ModelBackend):
             log.debug("could not list loaded Ollama models: %s", exc)
             return set()
 
+    def can_reuse_alternate(self, name: str) -> bool:
+        """A different context window can force a reload even when the weights are resident."""
+        try:
+            models = self._get_json("/api/ps", timeout=0.25)["models"]
+            if self.model in self._names(models):
+                return False
+            return any(name in self._names([m]) and m.get("context_length") == self.num_ctx
+                       and self.num_ctx > 0 for m in models)
+        except (KeyError, TypeError, ValueError, AttributeError, OSError, http.client.HTTPException):
+            return False
+
     def unload(self, name: str, wait_secs: float = 15.0, sleep=time.sleep) -> bool:
         """Unload one model (``keep_alive: 0``) and wait until /api/ps no longer lists it.
         Returns True if it was loaded. Raises if it won't go within ``wait_secs``."""

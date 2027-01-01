@@ -45,6 +45,16 @@ CREATE TABLE IF NOT EXISTS document_access (
     revision INTEGER NOT NULL,
     entries TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS draft_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session TEXT NOT NULL,
+    name TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    operation TEXT NOT NULL,
+    created REAL NOT NULL,
+    UNIQUE(session, name, version)
+);
 CREATE TABLE IF NOT EXISTS project_state (
     session TEXT PRIMARY KEY,
     revision INTEGER NOT NULL,
@@ -266,7 +276,8 @@ class MemoryStore:
                 "SELECT revision,state FROM smart_check_in WHERE session=?", (session,)).fetchone()
         return (row[0], json.loads(row[1])) if row else (0, {})
 
-    def save_smart_check_in(self, session, revision, state, *, work_version=None, personal_revision=None):
+    def save_smart_check_in(self, session, revision, state, *, work_version=None, personal_revision=None,
+                            routine_revision=None):
         """A notification and its daily limit commit together, even across processes."""
         with self._lock, self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
@@ -277,6 +288,11 @@ class MemoryStore:
             if work_version is not None:
                 if self._work_version(session) != work_version:
                     return False
+                if routine_revision is not None:
+                    routine = self._conn.execute(
+                        "SELECT enabled,revision FROM routine_settings WHERE session=?", (session,)).fetchone()
+                    if not routine or tuple(routine) != (1, routine_revision):
+                        return False
                 if personal_revision is not None:
                     current = self._conn.execute(
                         "SELECT revision FROM personal_memory WHERE session=?", (session,)).fetchone()
@@ -324,6 +340,53 @@ class MemoryStore:
                     "UPDATE personal_memory SET revision=revision+1, entries=? WHERE session=? AND revision=?",
                     (data, session, revision))
             return changed.rowcount == 1
+
+    def draft(self, session, name, version=None):
+        """One immutable draft snapshot. The id stays unique even after delete and recreate."""
+        with self._lock:
+            query = "SELECT id,version,body FROM draft_versions WHERE session=? AND name=?"
+            if version is None:
+                return self._conn.execute(query + " ORDER BY version DESC LIMIT 1", (session, name)).fetchone()
+            return self._conn.execute(query + " AND version=?", (session, name, version)).fetchone()
+
+    def draft_summary(self, session, name=None):
+        with self._lock:
+            if name is None:
+                return self._conn.execute(
+                    "SELECT name,MAX(version) FROM draft_versions WHERE session=? GROUP BY name ORDER BY name",
+                    (session,)).fetchall()
+            return self._conn.execute(
+                "SELECT version,operation,created FROM draft_versions WHERE session=? AND name=? "
+                "ORDER BY version DESC LIMIT 10", (session, name)).fetchall()
+
+    def save_draft(self, session, name, expected_id, operation, body, *, source_revision=None):
+        """Compare and verify under one write lock across chat and voice processes."""
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            if source_revision is not None:
+                source = self._conn.execute("SELECT revision FROM document_access WHERE session=?", (session,)).fetchone()
+                if not source or source[0] != source_revision:
+                    return False
+            head = ("SELECT id,version,body FROM draft_versions WHERE session=? AND name=? "
+                    "ORDER BY version DESC LIMIT 1")
+            previous = self._conn.execute(head, (session, name)).fetchone()
+            if (previous[0] if previous else None) != expected_id:
+                return False
+            if operation == "delete":
+                if not previous:
+                    return False
+                self._conn.execute("DELETE FROM draft_versions WHERE session=? AND name=?", (session, name))
+                if self._conn.execute(head, (session, name)).fetchone():
+                    raise sqlite3.IntegrityError("Draft deletion verification failed")
+                return True
+            version = previous[1] + 1 if previous else 1
+            cursor = self._conn.execute(
+                "INSERT INTO draft_versions(session,name,version,body,operation,created) VALUES (?,?,?,?,?,?)",
+                (session, name, version, body, operation, time.time()))
+            saved = self._conn.execute(head, (session, name)).fetchone()
+            if not saved or tuple(saved) != (cursor.lastrowid, version, body):
+                raise sqlite3.IntegrityError("Draft verification failed")
+            return True
 
     def document_access(self, session: str) -> tuple[int, dict]:
         """Only approved filenames, file metadata and digests. No passages or questions."""
@@ -403,7 +466,15 @@ class MemoryStore:
         with self._lock:
             return self._reminder_in_window(start, end)
 
-    def save_plan_job(self, session, revision, job, version, *, focus=None, check_reminders=False) -> bool:
+    def reminder_times(self, start, end):
+        """Only expose due times when looking for open plan windows."""
+        with self._lock:
+            return [row[0] for row in self._conn.execute(
+                "SELECT due_ts FROM reminders WHERE done=0 AND fired=0 AND due_ts>=? AND due_ts<?",
+                (start, end))]
+
+    def save_plan_job(self, session, revision, job, version, *, focus=None, check_reminders=False,
+                      project_update=None, review_blocks=()) -> bool:
         """Commit the verified effect and its receipt together or roll back both."""
         with self._lock, self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
@@ -414,6 +485,16 @@ class MemoryStore:
             # on the next tick rather than starting on a stale availability result.
             if check_reminders and self._reminder_in_window(job["start"], job["end"]):
                 return False
+            if any(self._reminder_in_window(start, end) for _, start, end in review_blocks):
+                return False
+            if project_update is not None:
+                active, projects = project_update
+                data = json.dumps(projects, ensure_ascii=False)
+                self._conn.execute(
+                    "INSERT INTO project_state(session,revision,active,projects) VALUES (?,?,?,?) "
+                    "ON CONFLICT(session) DO UPDATE SET revision=excluded.revision,active=excluded.active,"
+                    "projects=excluded.projects", (session, version[1] + 1, active, data))
+                self._verify_projects(session, version[1] + 1, active, data)
             if focus is not None:
                 self._write_work(session, version[0] + 1, focus)
             data = json.dumps(job)
@@ -475,11 +556,14 @@ class MemoryStore:
                     "WHERE session=? AND revision=?", (active, data, session, revision))
             if changed.rowcount == 1:
                 self._sync_work(session, active, projects)
-                row = self._conn.execute(
-                    "SELECT revision,active,projects FROM project_state WHERE session=?", (session,)).fetchone()
-                if not row or tuple(row) != (revision + 1, active, data):
-                    raise sqlite3.IntegrityError("Project verification failed")
+                self._verify_projects(session, revision + 1, active, data)
             return changed.rowcount == 1
+
+    def _verify_projects(self, session, revision, active, data):
+        row = self._conn.execute(
+            "SELECT revision,active,projects FROM project_state WHERE session=?", (session,)).fetchone()
+        if not row or tuple(row) != (revision, active, data):
+            raise sqlite3.IntegrityError("Project verification failed")
 
     def last_id(self, session: str) -> int:
         """Latest message row id for ``session`` (0 when empty)."""

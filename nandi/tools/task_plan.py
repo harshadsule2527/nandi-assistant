@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta
 
 from ..redact import has_secret
 from .base import Tool, ToolResult
-from . import plan_jobs
+from . import plan_jobs, plan_sequence
 from .priorities import Agenda
 from .projects import _key
 from .schedule import first_conflict, say_time
@@ -90,13 +90,19 @@ def _next(project):
     return next((i for i, task in enumerate(project["tasks"]) if not task["done"]), None)
 
 
-def _status(project):
+def _new_project(args):
+    return {"name": args["name"], "goal": args["goal"], "progress": "",
+            "plan": "interview" if "target" in args else "guided", "target": args.get("target"),
+            "tasks": [{"text": s, "done": False} for s in args["steps"]]}
+
+
+def _status(project, hint=""):
     items = []
     index = _next(project)
     for i, task in enumerate(project["tasks"]):
         label = "Done" if task["done"] else "Next" if i == index else "Later"
         items.append(f'{i + 1}. {label}. {task["text"].rstrip(".")}.')
-    end = "All steps complete." if index is None else 'Say "start next step" when ready.'
+    end = "All steps complete." if index is None else hint or 'Say "start next step" when ready.'
     return " ".join([project["name"] + ".", *items, end])
 
 
@@ -168,7 +174,7 @@ def _resources(snap):
 
 class TaskPlanTool(Tool):
     name = "task_plan"
-    description = "Review an ordered plan and guide one confirmed focus step at a time."
+    description = "Review an ordered plan, run scheduled focus blocks or guide one step at a time."
     answers_directly = True
 
     def __init__(self, memory, work):
@@ -182,6 +188,15 @@ class TaskPlanTool(Tool):
         for op, pattern in _COMMANDS.items():
             if re.fullmatch(pattern, t, re.I):
                 return {"op": op, "first": bool(re.search(r"\bfirst\b", t, re.I))}
+        if run := plan_sequence.match(t):
+            return run
+        if m := re.fullmatch(r"plan and (?:run|start|execute) (.+)", t, re.I):
+            goal = m[1]
+            if re.fullmatch(r"(?:prepare for )?(?:my )?tomorrow's (?:job )?interview(?: prep)?", goal, re.I):
+                args = self.match("prepare for tomorrow's interview")
+            else:
+                args = self.match("create plan " + goal)
+            return dict(args, minutes=25)
         if re.fullmatch(r"help (?:me )?with (?:this|my|the current) plan step", t, re.I):
             return {"op": "coach", "question": "Give me one concrete example for this step and a way to check it."}
         if m := re.fullmatch(r"review my practice answer(?:[,: ]+(.+))?", t, re.I):
@@ -207,7 +222,7 @@ class TaskPlanTool(Tool):
             return None if args["action"] == "status" else "plan_change"
         if args["op"] == "coach":
             return "plan_advice"
-        return "plan_change" if args["op"] in {"create", "start", "finish"} else None
+        return "plan_change" if args["op"] in {"create", "start", "finish", "sequence"} else None
 
     def validate(self, args):
         session, op = args["session"], args["op"]
@@ -224,20 +239,27 @@ class TaskPlanTool(Tool):
             if _key(args["name"]) in snap.projects:
                 return ToolResult(False, f'Project already exists. Say "switch to project {args["name"]}".')
             args["pauses"] = bool(snap.state.get("project") and snap.state["phase"] == "active")
+            if "minutes" in args and "steps" in args:
+                return plan_sequence.validate(self.memory, self.work.config, args, snap, _new_project(args),
+                                              self.work.brief.now())
             return None
         project = snap.projects.get(snap.active, {})
         if not project.get("plan"):
             return ToolResult(False, _EMPTY)
         if op in {"show", "resources", "schedule"}:
             return None
+        if op == "sequence":
+            return plan_sequence.validate(self.memory, self.work.config, args, snap, project, self.work.brief.now())
         i = _next(project)
         if i is None:
             return ToolResult(False, "All steps complete.")
         if args.get("first") and i != 0:
             return ToolResult(False, 'The first step is done. Say "start next step".')
         args.update(index=i, name=project["name"], task=project["tasks"][i]["text"])
-        if op == "finish" and all(t["done"] for t in project["tasks"][i + 1:]):
-            args["final_goal"] = project["goal"]
+        if op == "finish":
+            if all(t["done"] for t in project["tasks"][i + 1:]):
+                args["final_goal"] = project["goal"]
+            return plan_sequence.review_finish(self.memory, args, snap)
         if op == "coach":
             if "answer" in args:
                 if not 1 <= len(args["answer"]) <= 500 or has_secret(args["answer"]):
@@ -250,6 +272,8 @@ class TaskPlanTool(Tool):
             linked = snap.state.get("project") == snap.active and snap.state.get("index") == i
             if linked and snap.state["phase"] == "active":
                 return ToolResult(True, 'Already focused on this step. ' + self._guide(project, i))
+            if guidance := plan_sequence.guidance(self.memory, session, snap):
+                return ToolResult(False, guidance)
             args["work"] = {"op": "resume" if linked else "start", "session": session,
                             "version": snap.version, "value": ""}
             return self.work.validate(args["work"])
@@ -258,6 +282,8 @@ class TaskPlanTool(Tool):
     def describe(self, args):
         if args["op"] == "job":
             return plan_jobs.describe_job(args)
+        if "blocks" in args:
+            return plan_sequence.describe(args)
         name = args["name"]
         if args["op"] == "create":
             items = " ".join(f'{i}. {s.rstrip(".")}.' for i, s in enumerate(args["steps"], 1))
@@ -271,7 +297,10 @@ class TaskPlanTool(Tool):
         if args["op"] == "start":
             return f'{args["work"]["op"]} a focus session for {label}'
         check = f' after you verify the goal "{args["final_goal"]}"' if "final_goal" in args else ""
-        return f'mark {label} complete{check} and clear any focus linked to it'
+        effect = f'mark {label} complete{check} and clear any focus linked to it'
+        if "sequence" in args:
+            effect += plan_sequence.next_effect(args["sequence"], self.work.brief.now())
+        return effect
 
     def _guide(self, project, i):
         task = project["tasks"][i]["text"]
@@ -292,15 +321,15 @@ class TaskPlanTool(Tool):
         active = snap.active
         if op == "create":
             active = _key(args["name"])
-            project = {"name": args["name"], "goal": args["goal"], "progress": "",
-                       "plan": "interview" if "target" in args else "guided", "target": args.get("target"),
-                       "tasks": [{"text": s, "done": False} for s in args["steps"]]}
-            snap.projects[active] = project
-            reply = f'Saved {project["name"]}. Say "start next step" or "show my plan".'
+            snap.projects[active] = _new_project(args)
+        if "blocks" in args:
+            return plan_sequence.queue(self.memory, args, snap, active)
+        if op == "create":
+            reply = f'Saved {args["name"]}. Say "start next step" or "show my plan".'
         else:
             project = snap.projects[active]
             if op == "show":
-                return ToolResult(True, _status(project))
+                return ToolResult(True, _status(project, plan_sequence.guidance(self.memory, session, snap)))
             if op == "resources":
                 return ToolResult(True, _resources(snap))
             if op == "schedule":
@@ -315,6 +344,8 @@ class TaskPlanTool(Tool):
             if op != "finish":
                 return ToolResult(False, "Unknown plan operation.")
             project["tasks"][i]["done"] = True
+            if "sequence" in args:
+                return plan_sequence.finish(self.memory, args, snap, self.work.brief.now())
             following = _next(project)
             reply = f"Step {i + 1} complete. "
             reply += ("All steps complete." if following is None else

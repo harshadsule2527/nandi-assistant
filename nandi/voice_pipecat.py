@@ -30,6 +30,8 @@ from .orchestrator.orchestrator import VoiceTurn
 from .tools.personal_memory import personal_candidate
 from .tools.task_plan import plan_candidate
 from .tools.documents import document_candidate
+from .tools.work_context import work_candidate
+from .tools.desktop_workspace import desktop_candidate
 from .voice.transcript_filter import is_filler
 
 log = get_logger("nandi.voice_pipecat")
@@ -318,8 +320,8 @@ def _build_nandi_llm_processor(orchestrator, session: str, wake_phrases: list[st
             if not raw:
                 return
             pending_personal = getattr(self._orch, "pending_personal_change", None)
-            private = (personal_candidate(text) or plan_candidate(text) or document_candidate(text)
-                       or (pending_personal and pending_personal(self._session)))
+            private = (personal_candidate(text) or plan_candidate(text) or document_candidate(text) or work_candidate(text)
+                       or desktop_candidate(text) or (pending_personal and pending_personal(self._session)))
             heard = "[private]" if private else raw
             log.info("voice turn", extra={"session": self._session, "heard": heard})
             print(f"you> {heard}", flush=True)

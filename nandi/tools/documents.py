@@ -3,15 +3,16 @@
 import json
 import os
 import re
+import sqlite3
 import threading
 from pathlib import Path
 
 from ..redact import has_secret
-from . import document_compare, document_context, document_vision
+from . import document_compare, document_context, document_drafts, document_vision
 from .base import Tool, ToolResult
 from .document_ocr import IMAGE_TYPES
 from .document_search import DocumentSearch
-from .document_text import EXTENSIONS, DocumentError, inspect_file, passages, rank, read_file
+from .document_text import EXTENSIONS, DocumentError, figures, inspect_file, passages, rank, read_file
 
 
 _CHANGED = "Your documents or plan changed. Please ask again."
@@ -41,7 +42,7 @@ _ANSWER_SCHEMA = {"type": "object", "properties": {"answer": {"type": "string"},
 
 
 def document_candidate(text):
-    return bool(re.search(r"\bdocuments?\b", text, re.I)) or document_vision.candidate(text)
+    return bool(re.search(r"\b(?:documents?|drafts?)\b", text, re.I)) or document_vision.candidate(text)
 
 
 def _cite(hit):
@@ -84,10 +85,7 @@ def supported_answer(args, output):
             or re.search(r"\b(?:sources?|citations?)\s*[:\-]", answer, re.I)):
         return None
 
-    def numbers(s):
-        return set(re.findall(r"\d+(?:[.:,]\d+)*", s))
-
-    if not numbers(answer) <= numbers(quote):
+    if not figures(answer) <= figures(quote):
         return None
     for name, location, text in args["hits"]:
         if quote in text:
@@ -145,6 +143,8 @@ class DocumentsTool(Tool):
         return units
 
     def match(self, text):
+        if draft := document_drafts.match(text):
+            return draft
         t = text.strip().rstrip(".!?").strip()
         if visual := document_vision.match(t):
             return visual
@@ -173,6 +173,8 @@ class DocumentsTool(Tool):
         return None
 
     def confirm_action_for(self, args):
+        if args["op"] == "draft":
+            return None if args["action"] in document_drafts.READ_ONLY else "document_change"
         if args["op"] == "vision":
             return "document_vision"
         if args["op"] in _ANSWERS and not args.get("excerpts_only"):
@@ -183,9 +185,14 @@ class DocumentsTool(Tool):
 
     def validate(self, args):
         try:
-            self._prepare(args)
+            if args["op"] == "draft":
+                document_drafts.prepare(self, args)
+            else:
+                self._prepare(args)
         except DocumentError as exc:
             return ToolResult(False, str(exc))
+        except (sqlite3.Error, OSError):
+            return ToolResult(False, "I couldn't verify the local document or its storage. Please check it.")
         return None
 
     def _prepare(self, args):
@@ -322,7 +329,12 @@ class DocumentsTool(Tool):
 
     def describe(self, args):
         op = args["op"]
+        if op == "draft":
+            return document_drafts.describe(args)
         if op == "vision":
+            if args.get("warmup"):
+                return ("warm up local vision with a blank test image? This may unload the chat model. "
+                        "I won't read a file or capture the screen. Start warming up")
             return (f'show "{document_vision.source(args)}" from data/documents once to the local vision '
                     f'model, including all visible details, to answer "{args["question"]}"')
         if op == "index":
@@ -335,11 +347,20 @@ class DocumentsTool(Tool):
             return f'revoke access to "{args["value"]}" and leave the original file intact'
         if op == "clear":
             return f'revoke access to all {args["count"]} documents in this session and keep the originals'
+        if op == "compare" and args.get("calculation"):
+            return f'calculate the difference locally without a language model? {_excerpts(args)} Use this selection'
         return (f'ask the local model once about "{args["question"]}" using these passages? '
                 f'{_excerpts(args)} Use this selection')
 
     def run(self, args):
         session, op = args["session"], args["op"]
+        if op == "draft":
+            try:
+                return document_drafts.run(self, args)
+            except DocumentError as exc:
+                return ToolResult(False, str(exc))
+            except (sqlite3.Error, OSError):
+                return ToolResult(False, document_drafts.UNAVAILABLE)
         revision, docs = self.memory.document_access(session)
         if revision != args["revision"]:
             return ToolResult(False, _CHANGED)
@@ -349,6 +370,8 @@ class DocumentsTool(Tool):
             return ToolResult(True, "Visual follow-up cleared. Files and library approvals are unchanged.")
         if op == "folder":
             return ToolResult(True, f"Local document folder. {self.root}. " + _HELP)
+        if op == "compare" and args.get("calculation"):
+            return ToolResult(True, args["calculation"] + " Sources - " + _excerpts(args))
         if op in {"read", "search", "keyword", "plan_search", *_ANSWERS}:
             if "plan_version" in args and self.memory.project_state(session)[0] != args["plan_version"]:
                 return ToolResult(False, _CHANGED)

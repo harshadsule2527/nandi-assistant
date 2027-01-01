@@ -45,13 +45,14 @@ def build_orchestrator(config) -> Orchestrator:
     watch_registry(registry)
     publish_capabilities(telemetry_store(), registry, force=True)
     permissions = load_permissions(config)
-    orch = Orchestrator(config, backend, memory, registry=registry,
+    orch = Orchestrator(config, backend, memory, registry=registry, adaptive=True,
                         permissions=permissions, ltm=ltm, audit=AuditLog(db_path),
                         heavy=HeavyModel.from_config(config, backend))
     for tool in registry.tools:
         if isinstance(tool, ScreenReadTool):
             # The vision model pushes the resident one out of the GPU: bring it back after.
             tool.rewarm_hook = orch.rewarm
+            orch.vision = tool
             # While it looks, requests that need the everyday model are told to wait.
             orch.gpu_busy = lambda t=tool: GPU_BUSY if t.busy else None
     if isinstance(backend, FailoverBackend):

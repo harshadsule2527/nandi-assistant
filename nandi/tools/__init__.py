@@ -77,6 +77,8 @@ def build_registry(config, ltm=None, memory=None) -> ToolRegistry:
     ics_path = str(config.resolve_path(raw_ics)) if raw_ics else ""
 
     registry = ToolRegistry()
+    from .desktop_workspace import DesktopWorkspaceTool
+    registry.register(DesktopWorkspaceTool(perms))
     from .schedule import ScheduleTool
     registry.register(ScheduleTool())
     registry.register(RemindersTool(store))

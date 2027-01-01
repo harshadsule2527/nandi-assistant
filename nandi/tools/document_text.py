@@ -27,6 +27,12 @@ class DocumentError(Exception):
     """Only fixed, safe messages may be presented to users."""
 
 
+def figures(text):
+    """Keep signs, currency and percent symbols attached when checking a generated quote."""
+    return {re.sub(r"\s+", "", token).replace("\N{MINUS SIGN}", "-") for token in re.findall(
+        r"(?:[+\-\N{MINUS SIGN}]\s*)?(?:[$£€₹]\s*)?\d+(?:[.:,]\d+)*(?:\s*%)?", text)}
+
+
 def _plain(info):
     return not (stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) &
                 (stat.FILE_ATTRIBUTE_REPARSE_POINT | stat.FILE_ATTRIBUTE_OFFLINE))

@@ -49,13 +49,14 @@ def test_args_are_matched_loosely():
 
 def test_preview_clock_web_modes_and_blank_answer(tmp_path):
     for enabled in (False, True):
-        orch = sandbox_orchestrator(load_config(), _Scripted({"tell me a joke": ""}),
+        orch = sandbox_orchestrator(load_config(), _Scripted({"tell me a joke": "", "suggest weekend plans": ""}),
                                     tmp_path / str(enabled), web_enabled=enabled)
         try:
             assert orch.preview("what time is it").tool == "clock"
             specs = {f["function"]["name"] for f in orch.registry.function_specs()}
             assert ("web_search" in specs) == enabled
-            assert not orch.preview("tell me a joke").valid
+            assert orch.preview("tell me a joke").route == "chat"
+            assert not orch.preview("suggest weekend plans").valid
         finally:
             _close(orch)
 

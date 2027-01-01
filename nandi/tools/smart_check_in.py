@@ -12,9 +12,13 @@ from .morning_brief import BriefSettings
 from .priorities import Agenda
 from .reply_preferences import preferences
 from .schedule import first_conflict, say_time
+from . import work_window
 
 
 _COMMANDS = {
+    "work_on": r"(?:enable|start|turn on) work check ins?|work check ins? shuru karo",
+    "work_off": r"(?:disable|stop|turn off|forget) work check ins?|work check ins? band karo",
+    "work_status": r"(?:show (?:my )?|are )?work check ins?(?: status| on| enabled)?",
     "personal_on": r"(?:enable|start|turn on) (?:personal check ins?|proactive assistance)"
                    r"|personal check ins? shuru karo",
     "personal_off": r"(?:disable|stop|turn off|forget) (?:personal check ins?|proactive assistance)"
@@ -23,12 +27,12 @@ _COMMANDS = {
     "next": r"what(?:'s| is) my personal next step|show my personal next step|mera agla personal step kya hai",
     "text_only": r"(?:make|keep) (?:my )?check ins? text only|turn off spoken check ins?",
     "spoken": r"turn on spoken check ins?|read check ins? aloud",
-    "resume": r"resume (?:my )?(?:personal |smart )?check ins?",
+    "resume": r"resume (?:my )?(?:personal |smart |work )?check ins?",
     "stop_all": r"(?:disable|stop|turn off) (?:all )?check ins?",
     "enable": r"(?:enable|start|turn on) (?:smart|proactive) check ins?|smart check ins? shuru karo",
     "disable": r"(?:disable|stop|turn off|forget) (?:smart|proactive) check ins?|smart check ins? band karo",
     "status": r"(?:show (?:my )?|are )?(?:smart|proactive) check ins?(?: status| on| enabled)?",
-    "skip": r"(?:skip|mute|pause) (?:smart |personal |proactive )?check ins? (?:for )?today|aaj smart check in mat karo",
+    "skip": r"(?:skip|mute|pause) (?:smart |personal |work |proactive )?check ins? (?:for )?today|aaj smart check in mat karo",
     "bad": r"(?:that (?:was|is) a )?bad time for (?:a |that |the )?(?:smart )?check ins?"
            r"|(?:that |the )?check in (?:was|came at) a bad time",
     "why": r"why did you check in(?: today)?|why (?:that|the) (?:smart )?check in",
@@ -38,7 +42,14 @@ _COMMANDS = {
 _CHANGED = "Your check-in settings or the day changed. Please ask again."
 _OFF = 'Smart check-ins are off. Say "enable smart check-ins" to turn them on.'
 _PERSONAL_OFF = 'Personal check-ins are off. Say "enable personal check-ins" to turn them on.'
+_WORK_OFF = 'Work check-ins are off. Say "enable work check-ins" to turn them on.'
+_MODES = {"enabled": "Smart", "personal": "Personal", "work": "Work"}
+_ENABLE = {"enable": "enabled", "personal_on": "personal", "work_on": "work"}
+_DISABLE = {"disable": "enabled", "personal_off": "personal", "work_off": "work"}
+_STATUS = {"status": "enabled", "personal_status": "personal", "work_status": "work"}
+_OFF_MESSAGES = {"enabled": _OFF, "personal": _PERSONAL_OFF, "work": _WORK_OFF}
 _REASONS = {
+    **work_window.REASONS,
     "prepare": "a timed item was coming up within half an hour",
     "commitment": "you had an open personal commitment",
     "goal": "you had an open personal goal and no known timed item within 30 minutes",
@@ -59,6 +70,9 @@ _ASK = {
 
 
 def _prompt(reason, mixed):
+    if reason in work_window.REASONS:
+        return ('Jab waqt mile, poochho, "Abhi kya kaam karun?"' if mixed else
+                'Ready to pick up where you left off? Ask me, "Show my work window."')
     question = _ASK.get(reason, ("What needs my attention?", "Aaj pehle kya karun?"))[int(mixed)]
     if mixed:
         intro = {
@@ -128,7 +142,7 @@ class SmartCheckInTool(Tool):
         text = " ".join(text.lower().split()).rstrip(".?!")
         text = re.sub(r"^(?:(?:hey |hi )?nandi[ ,]+)?(?:please )?", "", text)
         text = re.sub(r"\b(check|follow)[ -]?(in|up)(s?)\b", r"\1 \2\3", text)
-        if m := re.fullmatch(r"(?:snooze|pause|mute) (?:personal |smart )?check ins? for "
+        if m := re.fullmatch(r"(?:snooze|pause|mute) (?:personal |smart |work )?check ins? for "
                              r"(\d{1,4}|one|two|an?) (minutes?|hours?)", text):
             count = int(m[1]) if m[1].isdigit() else (2 if m[1] == "two" else 1)
             return {"op": "snooze", "minutes": count * (60 if m[2].startswith("hour") else 1),
@@ -139,7 +153,7 @@ class SmartCheckInTool(Tool):
         return None
 
     def confirm_action_for(self, args):
-        return None if args["op"] in {"status", "personal_status", "why", "review", "next"} else "check_in_change"
+        return None if args["op"] in {*_STATUS, "why", "review", "next"} else "check_in_change"
 
     def validate(self, args):
         op, session = args["op"], args["session"]
@@ -152,48 +166,50 @@ class SmartCheckInTool(Tool):
         day = now.date().isoformat()
         if args.setdefault("revision", revision) != revision or args.setdefault("day", day) != day:
             return ToolResult(False, _CHANGED)
-        if op in {"enable", "personal_on"}:
-            if op == "enable" and state.get("enabled"):
-                return ToolResult(False, "Smart check-ins are already on.")
-            if op == "personal_on" and state.get("personal"):
-                return ToolResult(False, "Personal check-ins are already on.")
+        if op in _ENABLE:
+            if state.get(_ENABLE[op]):
+                return ToolResult(False, f"{_MODES[_ENABLE[op]]} check-ins are already on.")
             if not _hours(self.config, self.brief.settings):
                 return ToolResult(False, "Check the smart hours, fixed check-in time and focus section in your brief settings.")
-        elif op == "personal_off" and not state.get("personal"):
-            return ToolResult(False, _PERSONAL_OFF)
-        elif op == "disable" and not state.get("enabled"):
-            return ToolResult(False, _OFF)
+        elif op in _DISABLE and not state.get(_DISABLE[op]):
+            return ToolResult(False, _OFF_MESSAGES[_DISABLE[op]])
         elif not state:
-            return ToolResult(False, "Smart and personal check-ins are off.")
+            return ToolResult(False, "All check-ins are off.")
+        elif op in {"spoken", "text_only"} and not (state.get("enabled") or state.get("personal")):
+            return ToolResult(False, "Work check-ins always stay text only.")
         elif op == "snooze" and not 5 <= args["minutes"] <= 1440:
             return ToolResult(False, "Snooze check-ins for 5 minutes to 24 hours.")
         elif op == "resume" and state.get("skip") != day and not _snoozed(state, now):
             return ToolResult(False, "Check-ins aren't paused.")
         elif op == "bad":
             if state.get("day") != day:
-                return ToolResult(False, "I haven't sent a smart or personal check-in today.")
+                return ToolResult(False, "I haven't sent a smart, personal or work check-in today.")
             if day in state.get("feedback", {}):
                 return ToolResult(False, "I've already recorded that feedback today.")
-        args["both"] = bool(state.get("personal") and state.get("enabled"))
+        args["remaining"] = " and ".join(label for key, label in _MODES.items()
+                                          if state.get(key) and key != _DISABLE.get(op))
         return None
 
     def describe(self, args):
         if args["op"] == "snooze":
-            return f'pause smart and personal check-ins for {args["minutes"]} minutes'
+            return f'pause all adaptive check-ins for {args["minutes"]} minutes'
+        if args["op"] in _DISABLE:
+            label = _MODES[_DISABLE[args["op"]]]
+            suffix = (f'leave {args["remaining"]} check-ins on' if args["remaining"] else
+                      "clear the shared timing feedback")
+            return f"turn off {label.lower()} check-ins and {suffix}"
         return {
+            "work_on": "enable text-only work check-ins using unfinished work, your local schedule, "
+                       "enabled routines and Windows idle duration, with the shared daily limit and local feedback",
             "personal_on": "check for open commitments, goals and upcoming scheduled items locally for "
                            "one daily check-in shared with smart check-ins, which may be spoken without names or notes",
-            "personal_off": ("turn off personal check-ins and leave smart check-ins on" if args["both"] else
-                             "turn off personal check-ins and clear their timing feedback"),
-            "stop_all": "turn off smart and personal check-ins and clear their timing feedback",
+            "stop_all": "turn off smart, personal and work check-ins and clear their timing feedback",
             "text_only": "stop speech and the Nandi beep for smart and personal check-ins",
             "spoken": "allow smart and personal check-ins to be spoken aloud",
-            "resume": "cancel the temporary pause for smart and personal check-ins",
+            "resume": "cancel the temporary pause for all adaptive check-ins",
             "enable": "allow one smart check-in a day, which may be spoken, and remember timing feedback locally",
-            "disable": ("turn off smart check-ins and leave personal check-ins on" if args["both"] else
-                        "turn off smart check-ins and erase their timing feedback"),
             "bad": "remember today's check-in time as inconvenient",
-            "skip": "silence smart and personal check-ins for the rest of today",
+            "skip": "silence all adaptive check-ins for the rest of today",
         }[args["op"]]
 
     def _review(self, now, mixed):
@@ -225,21 +241,25 @@ class SmartCheckInTool(Tool):
                                             "You have no open personal commitments or goals."))
         if op == "why":
             if state.get("day") != day:
-                return ToolResult(True, "I haven't sent a smart or personal check-in today.")
+                return ToolResult(True, "I haven't sent a smart, personal or work check-in today.")
             reason = state["reason"]
             return ToolResult(True, f"I checked in because {_REASONS[reason]}.")
-        if op in {"status", "personal_status"}:
-            personal = op == "personal_status"
-            label = "Personal" if personal else "Smart"
-            if not state.get("personal" if personal else "enabled"):
-                return ToolResult(True, _PERSONAL_OFF if personal else _OFF)
+        if op in _STATUS:
+            mode = _STATUS[op]
+            label = _MODES[mode]
+            if not state.get(mode):
+                return ToolResult(True, _OFF_MESSAGES[mode])
             hours = _hours(self.config, self.brief.settings)
             if not hours:
                 return ToolResult(True, f"{label} check-ins are on but blocked by the brief settings.")
             parts = [f"{label} check-ins are on, at most once a day from {hours[0]}:00 to {hours[1]}:00."]
-            parts.append("Text only." if state.get("text_only") else "Speech is allowed.")
-            if state.get("enabled") and state.get("personal"):
-                parts.append("Smart and personal check-ins share one daily prompt.")
+            parts.append("Text only." if mode == "work" or state.get("text_only") else "Speech is allowed.")
+            if mode == "work":
+                parts.append("I look for a return from a break, a scheduled event ending or your usual work time.")
+                if work_window.already_prompted(state, self.memory.work_snapshot(session), now):
+                    parts.append("I already prompted about this work in the last seven days.")
+            if sum(bool(state.get(k)) for k in _MODES) > 1:
+                parts.append("Enabled check-ins share one daily prompt.")
             if profile["suggestions"] == "requested":
                 parts.append("Your advice-only-on-request setting keeps them silent.")
             if state.get("skip") == day:
@@ -255,26 +275,29 @@ class SmartCheckInTool(Tool):
             return ToolResult(True, " ".join(parts))
         if revision != args["revision"] or day != args["day"]:
             return ToolResult(False, _CHANGED)
-        if op in {"enable", "personal_on"}:
-            state["enabled" if op == "enable" else "personal"] = True
-            label = "Smart" if op == "enable" else "Personal"
+        if op in _ENABLE:
+            state[_ENABLE[op]] = True
+            label = _MODES[_ENABLE[op]]
             reply = f'{label} check-ins are on. Say "skip check-ins today" for a quiet day.'
             if profile["suggestions"] == "requested":
                 reply += " Your advice-only-on-request setting keeps them silent."
-        elif op in {"disable", "personal_off", "stop_all"}:
-            if op == "stop_all" or not args["both"]:
+        elif op in _DISABLE or op == "stop_all":
+            label = "All adaptive" if op == "stop_all" else _MODES[_DISABLE[op]]
+            if op == "stop_all" or not args["remaining"]:
                 state = {}
-                label = {"disable": "Smart", "personal_off": "Personal", "stop_all": "Smart and personal"}[op]
                 reply = f"{label} check-ins are off. Timing feedback cleared."
-            elif op == "personal_off":
-                state.pop("personal")
-                if state.get("reason") in {"commitment", "goal", "prepare"}:
+            else:
+                state.pop(_DISABLE[op])
+                if op == "work_off":
+                    state.pop("work_version", None)
+                    state.pop("work_day", None)
+                reason = state.get("reason")
+                if ((op == "personal_off" and reason in {"commitment", "goal", "prepare"})
+                        or (op == "work_off" and reason in work_window.REASONS)
+                        or (op == "disable" and reason in {"paused", "task", "review"})):
                     for key in ("reason", "day", "slot"):
                         state.pop(key, None)
-                reply = "Personal check-ins are off. Smart check-ins are still on."
-            else:
-                state.pop("enabled")
-                reply = "Smart check-ins are off. Personal check-ins are still on."
+                reply = f'{label} check-ins are off. {args["remaining"]} check-ins are still on.'
         elif op == "snooze":
             state["snooze_until"] = now.timestamp() + args["minutes"] * 60
             reply = f'Check-ins paused for {args["minutes"]} minutes. Reminder alerts are unchanged.'
@@ -285,9 +308,11 @@ class SmartCheckInTool(Tool):
         elif op in {"text_only", "spoken"}:
             state["text_only"] = op == "text_only"
             reply = "Check-ins are text only." if state["text_only"] else "Spoken check-ins are on."
+            if op == "spoken" and state.get("work"):
+                reply += " Work check-ins always stay text only."
         elif op == "skip":
             state["skip"] = day
-            reply = "Smart and personal check-ins are quiet for today. Scheduled notifications are unchanged."
+            reply = "Adaptive check-ins are quiet for today. Scheduled notifications are unchanged."
         elif op == "bad":
             state["feedback"] = {**_feedback(state, now), day: state["slot"]}
             reply = ("I'll avoid that two-hour window while this pattern holds."
@@ -330,7 +355,7 @@ def _rotate(kinds, last):
     return next((kind for kind in order if kind in kinds), None)
 
 
-def schedule_smart_check_in(config, sched, guard, notify, *, telemetry=None, now=datetime.now):
+def schedule_smart_check_in(config, sched, guard, notify, *, telemetry=None, now=datetime.now, idle=None):
     """Poll consent first so voice changes work without a restart."""
     from ..memory import MemoryStore
     from ..research.agent import is_idle
@@ -346,6 +371,7 @@ def schedule_smart_check_in(config, sched, guard, notify, *, telemetry=None, now
     path = config.resolve_path(config.get("memory", "db_path", default="data/nandi.db"))
     raw = str(config.get("calendar", "ics_path", default="") or "").strip()
     calendar = str(config.resolve_path(raw)) if raw and "calendar" in settings.sections else ""
+    window = work_window.WorkWindow(idle)
 
     def tick():
         stamp = now()
@@ -357,8 +383,10 @@ def schedule_smart_check_in(config, sched, guard, notify, *, telemetry=None, now
         with closing(MemoryStore(path)) as memory:
             revision, state = memory.smart_check_in(session)
             smart, personal = state.get("enabled") is True, state.get("personal") is True
-            if (not (smart or personal) or day in (state.get("day"), state.get("skip"))
+            work = state.get("work") is True
+            if (not (smart or personal or work) or day in (state.get("day"), state.get("skip"))
                     or _snoozed(state, stamp) or slot in _quiet_slots(state, stamp)):
+                window.away = None
                 return
             profile = preferences(config, memory.reply_preferences(session))
             if profile["suggestions"] == "requested" or not is_idle(telemetry, 5, stamp.timestamp()):
@@ -368,32 +396,43 @@ def schedule_smart_check_in(config, sched, guard, notify, *, telemetry=None, now
                 return
             source = ReminderStore(path) if "reminders" in settings.sections else None
             try:
-                agenda = Agenda.read(stamp, settings.sections, calendar, source)
+                agenda = Agenda.read(stamp, settings.sections, calendar, source, strict=work)
                 if (calendar and agenda.calendar_error) or (source and agenda.reminder_error):
                     return
                 timed = agenda.timed()
                 distance = timed[0][0] - stamp if timed else timedelta.max
                 if agenda.ongoing() or distance < timedelta(minutes=5):
                     return
-                reason = _reason(agenda, snap, source, smart, personal, distance)
-                personal_revision = None
-                if personal and reason in (None, "task"):
+                reason = _reason(agenda, snap, source, smart, personal, distance) if smart or personal else None
+                personal_revision = routine_revision = None
+                if work and reason in (None, "paused", "task"):
+                    # The work opt-in replaces generic project prompts with better timing.
+                    _, routine_revision = memory.routine_settings(session)
+                    reason = window.reason(memory, session, revision, state, snap, agenda, distance)
+                if personal and (reason in (None, "task") or reason in work_window.REASONS):
                     personal_revision, kinds = memory.open_personal_kinds(session)
-                    if reason == "task":
+                    if reason:
                         kinds.add("task")
-                    reason = _rotate(kinds, state.get("reason"))
+                    last = state.get("reason")
+                    selected = _rotate(kinds, "task" if last in work_window.REASONS else last)
+                    if selected != "task":
+                        reason = selected
             finally:
                 if source is not None:
                     source.close()
             if not reason or now().replace(second=0, microsecond=0) != stamp.replace(second=0, microsecond=0):
                 return
             state.update(day=day, slot=slot, reason=reason, feedback=_feedback(state, stamp))
+            work_prompt = reason in work_window.REASONS
+            if work_prompt:
+                state.update(work_day=day, work_version=list(snap.version))
             state.pop("snooze_until", None)
             if not memory.save_smart_check_in(session, revision, state, work_version=snap.version,
-                                              personal_revision=personal_revision):
+                                              personal_revision=personal_revision,
+                                              routine_revision=routine_revision if reason == "usual_work" else None):
                 return
         prompt = _prompt(reason, profile["language"] == "hinglish")
-        notify("Nandi check-in", prompt, spoken="" if state.get("text_only") else prompt)
+        notify("Nandi check-in", prompt, spoken="" if work_prompt or state.get("text_only") else prompt)
 
     sched.every("smart-check-in", 300, guard(tick))
     return True

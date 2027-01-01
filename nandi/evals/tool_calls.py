@@ -197,7 +197,7 @@ def sandbox_orchestrator(config, backend, workdir: Path, *, web_enabled: bool = 
         RecallTool(ltm),
     ])
     return Orchestrator(config, backend, MemoryStore(workdir / "memory.db"),
-                        registry=registry, permissions=perms)
+                        registry=registry, permissions=perms, adaptive=True)
 
 
 def run_eval(orchestrator, cases: list[dict], model: str = "", progress=None) -> EvalReport:

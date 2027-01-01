@@ -136,6 +136,8 @@ class HeavyModel:
 
         def run() -> None:
             with self._lock:
+                if self._timer is not timer:  # a cancelled timer may already be waking
+                    return
                 self._timer = None
             try:
                 rewarm()
@@ -146,6 +148,6 @@ class HeavyModel:
         with self._lock:
             if self._timer is not None:
                 self._timer.cancel()
-            self._timer = self._timer_factory(secs + 3, run)
+            self._timer = timer = self._timer_factory(secs + 3, run)
             self._timer.daemon = True
             self._timer.start()

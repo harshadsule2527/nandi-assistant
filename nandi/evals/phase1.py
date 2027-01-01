@@ -95,7 +95,7 @@ def sandbox(host):
         registry.register(CheckpointTool(memory))
         registry.register(ProjectsTool(memory))
         registry.register(ReplyPreferencesTool(config, memory))
-        orch = Orchestrator(config, None, memory, registry=registry)
+        orch = Orchestrator(config, None, memory, registry=registry, adaptive=True)
         try:
             yield orch
         finally:

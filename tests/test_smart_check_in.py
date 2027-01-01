@@ -32,11 +32,11 @@ def assistant(tmp_path, monkeypatch):
         yield o, brief, Mock()
 
 
-def job(assistant, telemetry=None):
+def job(assistant, telemetry=None, idle=None):
     o, brief, notify = assistant
     sched = Mock()
     guard = Mock(side_effect=lambda fn: fn)
-    assert schedule_smart_check_in(o.config, sched, guard, notify, now=brief.now, telemetry=telemetry)
+    assert schedule_smart_check_in(o.config, sched, guard, notify, now=brief.now, telemetry=telemetry, idle=idle)
     guard.assert_called_once()
     assert sched.every.call_args.args[:2] == ("smart-check-in", 300)
     return sched.every.call_args.args[2]
@@ -51,6 +51,232 @@ def confirm(o, command, answer="yes"):
 def project(o):
     confirm(o, "Start project Indigo")
     confirm(o, "Add project task review financial notes")
+
+
+def test_work_check_in_is_private_opt_in_and_details_are_fresh(assistant):
+    o, brief, notify = assistant
+    idle = Mock(side_effect=[901, 20])
+    run = job(assistant, idle=idle)
+    project(o)
+    confirm(o, "I got interrupted, find invoice")
+    assert "off" in o.handle("Show my work check-ins", "mine")
+    assert "default session" in o.handle("Enable work check-ins", "guest")
+    assert "cancelled" in confirm(o, "Enable work check-ins", "no")
+    assert "clear yes" in confirm(o, "Enable work check-ins", "yes and open Chrome")
+    run()
+    idle.assert_not_called()
+    preview = o.handle("Enable work check-ins", "mine")
+    assert "idle duration" in preview and "text-only" in preview and "daily limit" in preview
+    assert "on" in o.handle("yes", "mine")
+    assert "Text only" in o.handle("Show my work check-ins", "mine")
+    run()
+    notify.assert_not_called()
+    brief.now.return_value += timedelta(minutes=5)
+    run()
+    run()
+    notify.assert_called_once()
+    assert notify.call_args.kwargs["spoken"] == ""
+    assert "Show my work window" in notify.call_args.args[1]
+    assert "break" in o.handle("Why did you check in?", "mine")
+    for word in ["Indigo", "financial", "invoice"]:
+        assert word not in str(notify.call_args) + str(o.memory.smart_check_in("mine"))
+    confirm(o, "Edit project task one to check playback")
+    result = o.handle("Show my work window", "mine")
+    assert "playback" in result and "invoice" in result and "financial" not in result
+    assert "verify" in result and "focus block" not in result
+    assert o.memory.work_snapshot("mine").state["phase"] == "paused"
+    confirm(o, "Complete project task one")
+    assert "No saved" in o.handle("What can I work on now?", "mine")
+    assert not o.memory.recent("mine", 100)
+    assert all(row["args"] == "{}" and not row["message"] for row in o.audit.recent())
+    assert not o.memory.claim_check_in("mine", NOW.date().isoformat())
+    confirm(o, "Disable work check-ins")
+    assert o.memory.smart_check_in("mine")[1] == {}
+
+
+def calendar(assistant, tmp_path, *events):
+    o, brief, _ = assistant
+    path = tmp_path / "local.ics"
+    body = "".join("BEGIN:VEVENT\nSUMMARY:Private meeting\n"
+                   f"DTSTART:20261229T{start}00\nDTEND:20261229T{end}00\nEND:VEVENT\n" for start, end in events)
+    path.write_text("BEGIN:VCALENDAR\n" + body + "END:VCALENDAR\n")
+    brief.ics_path = o.config.data["calendar"]["ics_path"] = str(path)
+    return path
+
+
+@pytest.mark.parametrize("end,next_start,expected", [
+    ("0959", "1115", False), ("1000", "1035", True), ("1015", "1045", True),
+    ("1016", "1115", False), ("1014", "1034", False), ("1010", "1018", False),
+])
+def test_work_prompt_respects_event_boundary_and_transition_buffer(assistant, tmp_path, end, next_start, expected):
+    o, _, notify = assistant
+    project(o)
+    confirm(o, "Turn on work check-ins")
+    calendar(assistant, tmp_path, ("0900", end), (next_start, "1200"))
+    job(assistant, idle=lambda: 30)()
+    assert notify.call_count == int(expected)
+    if expected:
+        assert "scheduled event" in o.handle("Why did you check in?", "mine")
+        assert "Private meeting" not in str(notify.call_args)
+        reply = o.handle("What's my work window?", "mine")
+        assert "financial notes" in reply and "focus block" in reply
+        assert ("15-minute" if next_start == "1035" else "25-minute") in reply
+
+
+def test_work_stays_quiet_without_evidence_or_a_clear_schedule(assistant, tmp_path):
+    o, brief, notify = assistant
+    project(o)
+    confirm(o, "Enable work check-ins")
+    for idle in [0, None, 305, 960]:
+        job(assistant, idle=lambda: idle)()
+    path = calendar(assistant, tmp_path, ("0900", "1010"))
+    for idle in [None, 300]:
+        job(assistant, idle=lambda: idle)()
+    run = job(assistant, idle=lambda: 10)
+    path.write_text("broken export")
+    run()
+    calendar(assistant, tmp_path, ("0900", "1010"))
+    rid = brief.reminders.add("due soon", (NOW + timedelta(minutes=19)).timestamp())
+    run()
+    brief.reminders.complete(rid)
+    o.memory.set_reply_preference("mine", "suggestions", "requested")
+    run()
+    o.memory.reset_reply_preferences("mine")
+    confirm(o, "Start a focus session")
+    run()
+    confirm(o, "Pause my work")
+    confirm(o, "Snooze work check-ins for 30 minutes")
+    run()
+    notify.assert_not_called()
+    confirm(o, "Resume work check-ins")
+    run()
+    notify.assert_called_once()
+
+
+def test_work_notification_is_generic_text_only_and_voice_review_is_private(assistant, tmp_path, monkeypatch):
+    from nandi.health.runtime import _notify
+    from nandi.scheduler import notify as delivery
+
+    o, brief, _ = assistant
+    for name in ("_console", "_toast", "_beep", "_speaker"):
+        monkeypatch.setattr(delivery, name, Mock())
+    project(o)
+    calendar(assistant, tmp_path, ("0900", "1010"), ("1050", "1100"))
+    o.memory.set_reply_preference("mine", "language", "hinglish")
+    confirm(o, "Work check in shuru karo", "haan")
+    assert "text only" in o.handle("Turn on spoken check-ins", "mine")
+    assert not o.awaiting_answer("mine")
+    job((o, brief, _notify), idle=lambda: 10)()
+    delivery._speaker.assert_not_called()
+    delivery._beep.assert_not_called()
+    for channel in (delivery._toast, delivery._console):
+        channel.assert_called_once()
+        message = str(channel.call_args)
+        assert "Abhi kya kaam karun?" in message
+        assert all(word not in message for word in ("Indigo", "financial", "Private meeting"))
+    turn = VoiceTurn()
+    reply = "".join(turn.stream(lambda: o.handle_stream("Abhi kya kaam karun?", "mine")))
+    assert turn.private_reply and "financial notes" in reply
+    assert not o.memory.recent("mine", 100)
+
+
+def test_voice_console_hides_work_topics_notes_and_confirmation(assistant, capsys):
+    from nandi.voice.loop import VoiceLoop
+
+    o, _, _ = assistant
+    listener, tts = Mock(), Mock()
+    listener.listen.side_effect = ["Start a focus   session on private drawing", "yes",
+                                   "Pause my work, finish engraving", "yes", "Show my work window"]
+    loop = VoiceLoop(Mock(), listener, tts, o, "mine")
+    for _ in range(5):
+        assert loop.run_once()
+    assert "engraving" in str(tts.speak.call_args_list)
+    output = capsys.readouterr().out
+    assert "engraving" not in output and "drawing" not in output
+    assert not o.memory.recent("mine", 100)
+
+
+def test_work_window_without_opt_in_is_session_scoped_and_discards_stale_details(assistant, tmp_path):
+    from nandi.tools.work_window import review_window
+
+    o, _, notify = assistant
+    project(o)
+    calendar(assistant, tmp_path, ("0900", "1045"))
+    assert "No saved" in o.handle("Show my work window", "guest")
+    reply = o.handle("Show my work window", "mine")
+    assert "in progress" in reply and "financial notes" in reply and "focus block" not in reply
+
+    def edit_during_read(*args):
+        old = review_window(*args)
+        confirm(o, "Edit project task one to prepare slides")
+        return old
+
+    with patch("nandi.tools.work_window.review_window", side_effect=edit_during_read):
+        reply = o.handle("Show my work window", "mine")
+    assert "changed" in reply and "financial" not in reply
+    assert "prepare slides" in o.handle("Show my work window", "mine")
+    assert not o.memory.smart_check_in("mine")[1]
+    notify.assert_not_called()
+
+
+def test_return_needs_consecutive_samples_same_consent_and_work(assistant):
+    o, brief, notify = assistant
+    project(o)
+    confirm(o, "Enable work check-ins")
+    run = job(assistant, idle=Mock(side_effect=[1000, 10] * 3))
+    run()
+    brief.now.return_value += timedelta(minutes=20)
+    run()
+    run()
+    confirm(o, "Edit project task one to new text")
+    brief.now.return_value += timedelta(minutes=5)
+    run()
+    run()
+    confirm(o, "Disable work check-ins")
+    confirm(o, "Enable work check-ins")
+    brief.now.return_value += timedelta(minutes=5)
+    run()
+    notify.assert_not_called()
+
+
+def test_work_routine_deduplicates_and_respects_other_modes(assistant):
+    o, brief, notify = assistant
+    project(o)
+    confirm(o, "Enable smart check-ins")
+    confirm(o, "Enable work check-ins")
+    confirm(o, "Enable routine learning")
+    for day in [1, 2]:
+        o.memory.observe_routine("mine", "progress", NOW - timedelta(days=day))
+    job(assistant, idle=lambda: 3)()
+    notify.assert_not_called()
+    o.memory.observe_routine("mine", "progress", NOW - timedelta(days=3))
+    job(assistant, idle=lambda: 3)()
+    assert "usual" in o.handle("Why did you check in?", "mine")
+    brief.now.return_value += timedelta(days=6)
+    job(assistant, idle=lambda: 3)()
+    notify.assert_called_once()
+    brief.now.return_value += timedelta(days=1)
+    job(assistant, idle=lambda: 3)()
+    assert notify.call_count == 2
+    assert "still on" in confirm(o, "Disable work check-ins")
+    assert o.memory.smart_check_in("mine")[1] == {"enabled": True, "feedback": {}}
+    assert not o.memory.claim_check_in("mine", brief.now().date().isoformat())
+
+
+def test_routine_revocation_during_work_check_cancels_prompt(assistant, monkeypatch):
+    o, _, notify = assistant
+    project(o)
+    confirm(o, "Enable work check-ins")
+    confirm(o, "Enable routine learning")
+
+    def revoke(*args):
+        confirm(o, "Forget my routines")
+        return "previously matched"
+
+    monkeypatch.setattr("nandi.tools.work_window.project_hint", revoke)
+    job(assistant, idle=lambda: 3)()
+    notify.assert_not_called()
+    assert o.memory.claim_check_in("mine", NOW.date().isoformat())
 
 
 def test_default_off_confirmation_voice_scope_and_privacy(assistant):

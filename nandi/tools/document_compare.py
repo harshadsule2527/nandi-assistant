@@ -1,11 +1,12 @@
 """Balanced, cited comparisons of two explicitly named library documents."""
 
+from decimal import Decimal
 import json
 import os
 import re
 
 from ..redact import has_secret
-from .document_text import EXTENSIONS, DocumentError, rank
+from .document_text import EXTENSIONS, DocumentError, figures, rank
 
 
 _EXT = "|".join(re.escape(s[1:]) for s in sorted(EXTENSIONS))
@@ -14,6 +15,28 @@ _PAIR = re.compile(rf"{_NAME}\s+(?:and|with|vs\.?|versus)\s+{_NAME}(?:[,: ]+(.+)
 _HELP = 'Name two different approved files, as in "compare documents old.md and new.md about delivery".'
 _SCHEMA = {"type": "object", "properties": {k: {"type": "string"} for k in ("answer", "quote_a", "quote_b")},
            "required": ["answer", "quote_a", "quote_b"], "additionalProperties": False}
+_METRIC = re.compile(
+    r"(?P<label>[A-Za-z]+(?: [A-Za-z]+){0,6})(?:\s*[:=]\s*| (?:total|totaled|totalled) )"
+    r"(?P<value>-?(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,6})?)(?P<percent>%?)\.?", re.I)
+
+
+def direct_comparison(hits, names, topic=None):
+    """Compare two unambiguous measurements in file order, without generating prose."""
+    if len(hits) != 2 or [hit[0] for hit in hits] != names:
+        return None
+    a, b = (_METRIC.fullmatch(text) for _, _, text in hits)
+    if not a or not b or a["label"] != b["label"] or a["percent"] != b["percent"]:
+        return None
+    if topic and not topic.search(a["label"]):
+        return None
+    diff = Decimal(b["value"]) - Decimal(a["value"])
+    suffix = a["percent"]
+    if not diff:
+        return f'I found {a["value"]}{suffix} for {a["label"]} in both passages.'
+    change = "higher" if diff > 0 else "lower"
+    unit = (" percentage point" if abs(diff) == 1 else " percentage points") if suffix else ""
+    return (f'For {a["label"]}, I found {a["value"]}{suffix} in the first passage and {b["value"]}{suffix} '
+            f'in the second, {abs(diff):f}{unit} {change}.')
 
 
 def match(text):
@@ -42,8 +65,15 @@ def prepare(tool, args, docs):
     notices = []
     sources = [(name, tool._read_passages(args["session"], args["revision"], name, docs[name], notices))
                for name in names]
-    hits = []
+    hits, summary = [], None
     if topic:
+        # An exact metric in each source needs neither embedding nor text generation.
+        pattern = re.compile(r"\b" + re.escape(topic) + r"\b", re.I)
+        exact = [(name, loc, text) for name, units in sources for loc, text in units if pattern.search(text)]
+        summary = direct_comparison(exact, names, pattern)
+        if summary:
+            hits = exact
+    if topic and not summary:
         scores, notice = tool.search.scores(args["session"], args["revision"], topic, sources)
         if notice:
             notices.append(notice.strip())
@@ -52,17 +82,21 @@ def prepare(tool, args, docs):
             if not matches:
                 raise DocumentError(f'No matching passage in {source[0]}. Try other words or omit the topic.')
             hits.extend(matches)
-    else:
+    elif not topic:
         # Give changed passages first, even when the documents share a long preamble.
         for i, (name, units) in enumerate(sources):
             other = {text for _, text in sources[1 - i][1]}
             changed = [(loc, text) for loc, text in units if text not in other]
             hits.extend((name, loc, text) for loc, text in (changed or units)[:2])
+        summary = direct_comparison(hits, names)
     if any("OCR line" in loc for _, loc, _ in hits):
         notices.append("Check OCR text against the originals.")
     args.update(hits=hits, names=names, notice="".join(" " + n for n in notices),
                 question="Compare the selected passages" + (f" about {topic}" if topic else ""))
     tool._verify_selection(args, docs)
+    if summary:
+        args["calculation"] = summary
+        args["excerpts_only"] = False  # review the calculation even without an available model
 
 
 def model_request(args):
@@ -95,9 +129,6 @@ def supported_answer(args, parsed, cite):
         if not location:
             return None
         citations.append(cite((name, location, quote)))
-    def numbers(text):
-        return set(re.findall(r"\d+(?:[.:,]\d+)*", text))
-
-    if not numbers(answer) <= numbers(parsed["quote_a"] + " " + parsed["quote_b"]):
+    if not figures(answer) <= (figures(parsed["quote_a"]) | figures(parsed["quote_b"])):
         return None
     return answer.rstrip(".") + ". Sources — " + " ".join(citations) + args["notice"]

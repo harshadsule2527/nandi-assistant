@@ -19,6 +19,13 @@ length = "short"           # short | balanced | detailed
 language = "auto"          # auto | english | hinglish
 suggestions = "contextual" # contextual | requested
 
+[routing]
+# Handle standalone arithmetic, unit conversions and acknowledgements locally.
+# A short, self-contained question can skip the agent and its tool descriptions.
+enabled = true
+# Reuse the installed 4B for these questions only if already loaded and the default 7B is cold.
+reuse_warm_small = true
+
 [models]
 # Which backend the orchestrator uses by default: "ollama" | "mock"
 # "mock" runs fully offline with canned replies (useful before Ollama is installed).
@@ -75,6 +82,7 @@ num_predict = 1500
 enabled = true
 model = "qwen3-vl:4b-instruct"
 keep_alive = "1m"                        # follow-up questions within this stay quick
+saved_keep_alive = "5m"                  # saved images only, release earlier for local chat
 num_ctx = 4096                           # the screenshot (~2.1k tokens at 1920x1080) + prompt + answer fit;
                                          # 8192 reserved ~0.6 GB more GPU memory for nothing
 num_predict = 300                        # answer length cap (tokens)
@@ -83,7 +91,7 @@ max_side = 1920                          # screenshots larger than this are scal
 num_gpu = 99                             # all layers on the GPU. Ollama's own split left a quarter on
                                          # the CPU: a 1080p screenshot took 72 s to read instead of ~2 s
                                          # (whole look ~5 s warm). 0 = let Ollama decide.
-timeout_secs = 120
+timeout_secs = 180                       # allow time for the first image on a cold GPU
 
 [usage]
 # App usage ("what apps did I use today?", "how long was I on Chrome yesterday?",
@@ -108,7 +116,7 @@ ignore = []                              # apps never counted, by name or progra
 sections = ["focus", "calendar", "reminders", "usage", "news"]   # drop any you don't want
 news_items = 3
 check_in_at = ""                         # optional daily prompt, e.g. "09:30", only if something needs attention
-smart_start_hour = 9                     # local hours for smart and personal check-ins (separate opt-ins)
+smart_start_hour = 9                     # local hours for smart, personal and work check-ins (separate opt-ins)
 smart_end_hour = 19                      # end excluded, 24 means midnight
 at = ""                                  # "08:30" = every day at that time, as a notification
                                          # (spoken when voice is running); "" = only when you ask

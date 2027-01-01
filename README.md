@@ -22,6 +22,11 @@ Run `python -m nandi phase1` for the [offline assistant benchmark](docs/PHASE1_B
 It compares three installed models using synthetic conversations and action previews.
 It never executes a proposed tool call or trains any weights.
 
+[Everyday requests](docs/PHASE2.md#everyday-requests) can skip model loading.
+Try "What is 18% of 1,250?", "Convert 90 minutes to hours" or "500 ka 20
+percent kitna hai?" A short explanation can use an already loaded local model
+without bringing in tools or previous conversations.
+
 [Phase 2](docs/PHASE2.md) adds per-capture screen consent, saved reply preferences,
 offline scheduling, [project memory](docs/PHASE2.md#project-memory) and confirmed
 fact corrections. Try “Start project Nandi”, then “Add project task compare microphone
@@ -42,6 +47,12 @@ and preferences, how should I plan tomorrow?" or "Use personal memories 1 and 2
 to suggest a message I could write." Review the selection and say "yes" or "haan"
 to let the local model use those records for one answer. Say "no" to cancel.
 
+For [private drafts](docs/PHASE2.md#private-document-drafts), try
+"Create draft notes.md with text Order 3 kits." Review the proposed text
+and say "yes" or "haan". Use "Show draft history notes.md" to see versions.
+"Export draft notes.md" creates a new file in the local document folder
+after separate approval. Existing files stay untouched.
+
 The [local document library](docs/PHASE2.md#local-document-library) searches
 approved files by keyword and, with the cached English model, by meaning.
 Say "Show document folder", put a copy of your file there, then say
@@ -60,6 +71,13 @@ and confirm again. [Compare two files](docs/PHASE2.md#follow-ups-and-comparisons
 with "Compare charts June.png and July.png" or, for two approved text files,
 "Compare documents June.md and July.md about deliveries".
 
+Before working through a set of charts, say **"Warm up vision"** and confirm.
+Nandi runs a blank test image locally so the model can load before the first
+question. Each real image still needs approval. For a goal such as "reach 50
+deliveries in East", ask "On the same chart, did we reach the goal using
+personal memory 1?" Nandi can [check the count and compare report
+figures locally](docs/PHASE2.md#checking-numbers).
+
 [Focus sessions](docs/PHASE2.md#focus-sessions) let you pause and resume work across
 restarts. Try "Start a focus session on editing the interview", "Pause my work,
 check the last paragraph", then "What was I working on?" Confirm changes with
@@ -69,6 +87,25 @@ check the last paragraph", then "What was I working on?" Confirm changes with
 day. Say "Enable smart check-ins" in the default session and confirm. Try
 "Why did you check in?" or "Bad time for a check-in". You can ask "Show my
 reminder follow-ups" even with automatic prompts off.
+
+[Work check-ins](docs/PHASE2.md#work-check-ins) can offer a quiet reminder
+after a break or meeting, or around your usual project update time. Ask
+"Show my work window" or "Abhi kya kaam karun?" for your latest task and
+available time. Automatic prompts are off until you say "Enable work check-ins"
+in the default session and confirm.
+
+[Plan runs](docs/PHASE2.md#running-a-plan) turn a goal into scheduled focus
+blocks. Try "Plan and run tomorrow's interview prep" or "Plan and run Garden
+with steps choose seeds then prepare pots then plant seeds". Review the
+steps and times before confirming. Nandi checks for conflicts and pauses
+at each deadline. Say "Finish plan step" when you've verified the result,
+"Show my plan run" to check progress or "Reschedule my plan" for new times.
+
+[Windows desktop controls](docs/PHASE2.md#windows-desktop-controls) work in
+local-only mode. With both apps open in normal windows on one monitor, try
+"Arrange Notepad and Calculator side by side". Confirm with "yes" or "haan".
+Say "Undo desktop change" to restore the last verified change. Ask "Show
+desktop controls" for supported apps.
 
 [Personal check-ins](docs/PHASE2.md#personal-check-ins) can suggest following up
 on a promise, setting aside ten minutes for a goal or preparing for a scheduled

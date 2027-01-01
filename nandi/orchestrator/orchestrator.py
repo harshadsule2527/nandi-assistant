@@ -50,27 +50,29 @@ from ..memory import MemoryStore
 from ..observability import emit_event, mark_error, set_attributes, span, traced_iter
 from ..models.base import Message, ModelBackend, ToolCall
 from ..tools.base import Tool
-from ..tools import document_context, document_vision
+from ..tools import document_context, document_drafts, document_vision
 from ..tools.documents import document_candidate, model_request, supported_answer
 from ..tools.personal_memory import personal_candidate, timing_conflict
+from ..tools.work_context import work_candidate
+from ..tools.desktop_workspace import desktop_candidate
 from ..tools.registry import private_command
 from ..tools.task_plan import NO_DRAFT, PLAN_PROMPT, PLAN_SCHEMA, parse_draft, plan_candidate
 from ..tools.reply_preferences import guidance, model_text, preferences
 from ..tools.routines import observe
 from ..models.failover import FailoverBackend
 from .. import hinglish
-from . import conversation
+from . import conversation, routing
 
 log = get_logger("nandi.orchestrator")
 
 # Direct session tools receive a trusted session from the caller. A model-driven
 # brief must never inherit it, so the brief gets its session only in _private_turn.
 _PRIVATE_SESSION_TOOLS = frozenset({"projects", "routines", "work_context", "smart_check_in", "personal_memory",
-                                    "task_plan", "documents"})
+                                    "task_plan", "documents", "desktop_workspace"})
 _PRIVATE_TOOLS = _PRIVATE_SESSION_TOOLS | {"correct_memory", "morning_brief"}
 _SESSION_TOOLS = _PRIVATE_SESSION_TOOLS | {"checkpoint", "reply_preferences"}
-_PERSONAL_ACTIONS = {"personal_change", "personal_advice", "plan_change", "plan_advice",
-                     "document_change", "document_answer", "document_vision"}
+_PERSONAL_ACTIONS = {"personal_change", "personal_advice", "plan_change", "plan_advice", "work_change", "check_in_change",
+                     "document_change", "document_answer", "document_vision", "workspace_change"}
 _ADVICE_UNAVAILABLE = ("Personal advice needs local-only mode and a verified local Ollama model. "
                        "You can still review your records with 'show my personal memory'.")
 _COACH_UNAVAILABLE = ('Step coaching needs local-only mode and a verified local Ollama model. '
@@ -371,8 +373,10 @@ def _never() -> bool:
 
 class Orchestrator:
     def __init__(self, config, backend: ModelBackend, memory: MemoryStore,
-                 registry=None, permissions=None, ltm=None, audit=None, heavy=None):
+                 registry=None, permissions=None, ltm=None, audit=None, heavy=None, *, adaptive=False):
         self.config = config
+        # Full Nandi entry points opt in. Standalone custom tool registries keep their own dispatch.
+        self.adaptive = adaptive and config.get("routing", "enabled", default=True) is True
         self.backend = backend
         self.heavy = heavy  # nandi.models.heavy.HeavyModel, or None when there's no heavy model
         self.memory = memory
@@ -408,6 +412,7 @@ class Orchestrator:
         self._tools_broken = False  # set if the model rejects function calling
         # Returns what to say when the GPU is taken (a screen read running), else None. Set by app.
         self.gpu_busy: Callable[[], str | None] | None = None
+        self.vision = None
 
     def _gpu_busy_note(self) -> str | None:
         if self.gpu_busy is None:
@@ -467,6 +472,9 @@ class Orchestrator:
         if self._closed.is_set():
             raise TurnInterrupted()
         self._stop_if(cancelled, session)
+        if self.vision is not None:
+            self.vision.release_for_chat()
+            self._stop_if(cancelled, session)
 
     def warmup(self, extra_system: str | None = None) -> None:
         """Load the model and prime the standard prompt cache.
@@ -482,6 +490,10 @@ class Orchestrator:
                 self.backend.wait_for_startup()
             if self._closed.is_set():
                 return
+            if self.vision is not None:
+                if self.vision.busy:
+                    return
+                self.vision.release_for_chat()
             if self._agent_available():
                 messages = [
                     {"role": "system", "content": self._system_text("", extra_system, AGENT_GUIDE)},
@@ -532,6 +544,9 @@ class Orchestrator:
             hit = self.registry.dispatch(user_text)
             if hit is not None and self._allow_direct(user_text, hit[0]):
                 return Decision("fast", hit[0].name, hit[1])
+        if self.adaptive and (route := routing.decide(user_text)):
+            reply = "" if route.kind == "simple" else route.reply(preferences(self.config, {}))
+            return Decision("chat", None, None, reply)
         if _CHAT_ONLY.search(user_text) or not self._agent_available():
             return Decision("chat", None, None)
         first = self.registry.lookup_first(user_text)
@@ -608,7 +623,8 @@ class Orchestrator:
         """
         attrs = {"nandi.session": session, "nandi.input_chars": len(user_text)}
         if (self.keep_request_text and not personal_candidate(user_text) and not plan_candidate(user_text)
-                and not document_candidate(user_text) and not self.pending_personal_change(session)):
+                and not document_candidate(user_text) and not work_candidate(user_text)
+                and not desktop_candidate(user_text) and not self.pending_personal_change(session)):
             # What was asked, so a trace can show it (redacted when stored; first 200 characters).
             attrs["nandi.request"] = user_text[:200]
         return traced_iter("nandi.turn",
@@ -638,7 +654,7 @@ class Orchestrator:
             if msg is not None:
                 set_attributes(**{"nandi.intent": "confirm", "nandi.tool": pending.tool.name})
                 if pending.action in {"screen_capture", "project_change", "correct_memory", "routine_change",
-                                      "work_change", "check_in_change", *_PERSONAL_ACTIONS}:
+                                      *_PERSONAL_ACTIONS}:
                     # Do not copy sensitive tool output into the model's chat history.
                     self._mark_private(session)
                     yield from _stream_words(msg)
@@ -753,6 +769,20 @@ class Orchestrator:
                                              self._run_tool(tool, args, session, cancelled))
                 return
 
+        if self.adaptive and heavy_text is None and (route := routing.decide(user_text)):
+            self._stop_if(cancelled, session)
+            set_attributes(**{"nandi.intent": "chat", "nandi.route": route.kind})
+            if route.kind == "simple":
+                yield from self._conversation_turn(conversation.Request("simple"), user_text, session,
+                                                   [], None, extra_system, cancelled)
+                return
+            profile = preferences(self.config, self.memory.reply_preferences(session))
+            answer = route.reply(profile)
+            self._stop_if(cancelled, session)
+            self._save_chat(session, user_text, answer)
+            yield from _stream_words(answer)
+            return
+
         # The GPU is taken (a screen read is running): say so now instead of queueing on Ollama.
         # On 2026-12-18, 9 requests each waited the full 120 s behind a look, Ollama was then
         # judged down, and the next replies came from the offline fallback.
@@ -862,16 +892,20 @@ class Orchestrator:
 
         try:
             if self.backend is not None and getattr(self.backend, "name", "") != "mock":
-                use_hindi = None
+                use_small = None
+                if request.kind == "simple":
+                    use_small = self._reuse_warm_small()
+                    set_attributes(**{"nandi.route": "warm_small" if use_small else "simple"})
                 if request.language == "hindi":
-                    use_hindi = self._has_hindi_model()
-                    if (use_hindi and _voice_turn.get() and hasattr(self.backend, "loaded_models")
+                    use_small = self._has_hindi_model()
+                    if (use_small and _voice_turn.get() and hasattr(self.backend, "loaded_models")
                             and _HINDI_MODEL not in self.backend.loaded_models()):
                         yield "I'm loading the local Hindi model. "
                         check()
+                limit = {"listen": 90, "simple": 120}.get(request.kind, 280)
                 stream = self._model_stream(user_text, lambda **opts: self.backend.generate(
-                    messages, num_predict=90 if request.kind == "listen" else 280, **opts), None,
-                    use_hindi=use_hindi)
+                    messages, num_predict=limit, **opts), None,
+                    use_small=use_small)
                 try:
                     for part in _conversation_parts(stream, incremental, check):
                         check()
@@ -899,7 +933,8 @@ class Orchestrator:
     def _private_turn(self, tool, args, user_text, session, extra_system, cancelled):
         """Personal advice stops at review here. Generation requires a separate confirmation."""
         if voice := _voice_turn.get():
-            voice.private_reply = tool.name in {"personal_memory", "smart_check_in", "task_plan", "documents"} or (
+            voice.private_reply = tool.name in {"personal_memory", "smart_check_in", "task_plan", "documents",
+                                                "work_context", "desktop_workspace"} or (
                 tool.name == "morning_brief" and bool(args.get("focus")))
         set_attributes(**{"nandi.intent": "tool", "nandi.tool": tool.name})
         if tool.name == "morning_brief":
@@ -909,6 +944,18 @@ class Orchestrator:
         self._mark_private(session, revision)
         if tool.name == "documents" and args["op"] in {"ask", "plan_help", "compare"}:
             args["excerpts_only"] = not self._advice_backend() or bool(self._gpu_busy_note())
+        if tool.name == "documents" and args["op"] == "draft" and args["action"] == "compose":
+            args = {**args, "session": session}
+            if problem := tool.validate(args):
+                self._audit(session, tool, "document_change", args, "invalid", False)
+                yield from _stream_words(problem.message)
+                return
+            draft = yield from self._compose_document(args["values"][0], session, cancelled)
+            if not draft:
+                self._audit(session, tool, "document_change", args, "unavailable", False)
+                yield from _stream_words(document_drafts.NO_MODEL)
+                return
+            args["generated"] = draft
         if tool.name == "task_plan" and args["op"] == "create" and "steps" not in args:
             args = {**args, "session": session}
             if problem := tool.validate(args):
@@ -959,6 +1006,28 @@ class Orchestrator:
         if not answer or answer.startswith("[mock]") or _claims_action(answer):
             answer = summary
         yield from _stream_words(answer)
+
+    def _compose_document(self, topic, session, cancelled):
+        """Only the requested topic goes to local inference. Review the text before saving."""
+        if self._gpu_busy_note():
+            return None
+        yield from self._wait_for_model(cancelled, session)
+        backend = self._advice_backend()
+        if backend is None:
+            return None
+        messages = [Message("system", document_drafts.PROMPT), Message("user", topic)]
+        text = ""
+        try:
+            for token in backend.generate(messages, num_predict=480, temperature=0.2):
+                self._stop_if(cancelled, session)
+                if not isinstance(token, str) or len(text) + len(token) > 4000:
+                    return None
+                text += token
+            self._stop_if(cancelled, session)
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
+            return None
+        if not (_claims_action(text) or _ADVICE_ACTION.search(text)):
+            return text.strip().replace("\r\n", "\n")
 
     def _draft_plan(self, goal, session, cancelled):
         """Only the stated goal goes to local inference. Never interpret generated text as tools."""
@@ -1192,14 +1261,24 @@ class Orchestrator:
                 and not (mixed and self._prefer_resident_voice(_HINDI_MODEL))
                 and hasattr(self.backend, "has_model") and self.backend.has_model(_HINDI_MODEL))
 
+    def _reuse_warm_small(self):
+        """A short answer can reuse a loaded local 4B without replacing a warm or custom model."""
+        if (not self.config.get("routing", "reuse_warm_small", default=True)
+                or getattr(self.backend, "model", None) != "qwen2.5:7b-instruct"):
+            return False
+        backend = self._advice_backend()
+        if backend is None:
+            return False
+        return backend.can_reuse_alternate(_HINDI_MODEL)
+
     def _model_stream(self, user_text: str, generate: Callable, model_opts: dict | None, *,
-                      use_hindi: bool | None = None, **attrs):
+                      use_small: bool | None = None, **attrs):
         """Retry only the current generation, before any text or tool call was emitted."""
         alternate = _HINDI_MODEL
-        if use_hindi is None:
-            use_hindi = (model_opts is None and hinglish.is_hinglish(user_text)
+        if use_small is None:
+            use_small = (model_opts is None and hinglish.is_hinglish(user_text)
                          and self._has_hindi_model(mixed=True))
-        if use_hindi:
+        if use_small:
             started = False
             try:
                 extra = self._model_attrs(None, **attrs)
@@ -1213,7 +1292,8 @@ class Orchestrator:
             except (RuntimeError, OSError):
                 if started:
                     raise
-                log.warning("Local Hinglish model unavailable, using resident model", exc_info=True)
+                log.warning("Local 4B unavailable, using resident model")
+            set_attributes(**{"nandi.route": "resident_fallback"})
         yield from traced_iter("nandi.model", generate(**(model_opts or {})),
                                **self._model_attrs(model_opts, **attrs))
 
@@ -1538,7 +1618,8 @@ class Orchestrator:
         log.info("tool", extra={"session": session, "tool": tool.name})
         with span("nandi.tool", **{"nandi.tool": tool.name, "nandi.action": action}) as sp:
             try:
-                result = tool.run(args)
+                result = (tool.run(args, cancelled=cancelled) if tool.name == "desktop_workspace"
+                          else tool.run(args))
             except Exception as exc:  # noqa: BLE001 - a failing tool must not kill the turn
                 log.exception("tool %s failed", tool.name)
                 mark_error(f"{type(exc).__name__}: {exc}")
@@ -1587,6 +1668,10 @@ class Orchestrator:
                 return "That selection expired. Please ask me to find the file again."
             return self._run_tool(tool, {"query": path}, session, cancelled)
         # Keep compound answers to sensitive changes out of ordinary chat.
+        if action == "workspace_change" and answer != "no" and not re.fullmatch(
+                r"(?:yes|haa+n?|han|हाँ|हां)(?:,? please)?[.!]?", user_text.strip(), re.I):
+            self._audit(session, tool, action, args, "cancelled")
+            return "I need a separate yes or haan. I cancelled the desktop change."
         if action in {"document_change", "document_answer", "document_vision"} and answer != "no" and not re.fullmatch(
                 r"(?:yes|haa+n?|han|हाँ|हां)(?:,? please)?[.!]?", user_text.strip(), re.I):
             self._audit(session, tool, action, args, "cancelled")
@@ -1638,14 +1723,14 @@ class Orchestrator:
         self._stop_if(cancelled, session, tool, action, args)
         if action == "document_vision":
             if _voice_turn.get() and not tool.vision.busy:
-                yield "I'll check the saved image locally. "
+                yield ("I'll warm up local vision. " if args.get("warmup") else "I'll check the saved image locally. ")
                 self._stop_if(cancelled, session, tool, action, args)
             result = document_vision.analyze(tool, args, cancelled)
             self._stop_if(cancelled, session, tool, action, args)
             if result.ok and (_claims_action(result.message) or _ADVICE_ACTION.search(result.message)):
                 self._audit(session, tool, action, args, "invalid", False)
                 return "I couldn't give a reliable interpretation. No action was taken."
-            if result.ok:
+            if result.ok and not args.get("warmup"):
                 with self._state_lock:
                     now = time.monotonic()
                     self._visual_topics = {key: pair for key, pair in self._visual_topics.items()
@@ -1656,6 +1741,11 @@ class Orchestrator:
             self._audit(session, tool, action, args, "ran", result.ok)
             return result.message
         if action == "document_answer":
+            if args.get("calculation"):
+                # Already revalidated above. A numeric comparison needs no GPU or model warmup.
+                result = tool.run(args)
+                self._audit(session, tool, action, args, "ran", result.ok)
+                return result.message
             return (yield from self._document_answer(pending, session, cancelled))
         if action in {"personal_advice", "plan_advice"}:
             return (yield from self._personal_advice(pending, session, cancelled))
@@ -1670,6 +1760,8 @@ class Orchestrator:
         self._closed.set()
         with self._state_lock:
             self._visual_topics.clear()
+        if self.vision is not None:
+            self.vision.slot.cancel_rewarm()
         if self.heavy is not None:
             try:
                 self.heavy.cancel_rewarm()
@@ -1688,6 +1780,8 @@ class Orchestrator:
                     pass
         if self.registry is not None:
             for tool in getattr(self.registry, "_static", []):
+                if tool.name == "desktop_workspace":
+                    tool.close()
                 for attr in ("store", "usage"):
                     h = getattr(tool, attr, None)
                     if h is not None and hasattr(h, "close"):

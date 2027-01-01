@@ -92,11 +92,16 @@ class _LASTINPUTINFO(ctypes.Structure):
 
 def idle_seconds() -> float:
     """Seconds since the last keyboard or mouse input (0 off Windows)."""
+    return input_idle_seconds() or 0.0
+
+
+def input_idle_seconds() -> float | None:
+    """Distinguish an unavailable sample from actual recent input."""
     if sys.platform != "win32":
-        return 0.0
+        return None
     info = _LASTINPUTINFO(ctypes.sizeof(_LASTINPUTINFO))
     if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
-        return 0.0
+        return None
     # Both tick counts are 32-bit milliseconds that wrap every ~49.7 days.
     return ((ctypes.windll.kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000.0
 

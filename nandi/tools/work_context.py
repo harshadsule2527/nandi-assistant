@@ -17,8 +17,10 @@ from .schedule import first_conflict
 log = get_logger("nandi.work_context")
 _CHANGED = "Your work or project changed. Please ask again."
 _EMPTY = 'No focus session saved. Say "start a focus session on" followed by what you are doing.'
-_READ = {"read", "back"}
+_READ = {"read", "back", "window"}
 _COMMANDS = {
+    "window": r"(?:show (?:me )?my work window|what(?:['\u2019]s| is) my work window|"
+              r"what (?:work can i do|can i work on) (?:right )?now|abhi kya kaam karun)",
     "start": r"(?:start|begin) (?:a |my )?focus session(?: on (.+))?|focus session shuru karo",
     "pause": r"(?:(?:pause (?:my work|(?:my )?focus session)|i (?:got|was) interrupted|"
              r"kaam pause karo)(?:[,:] *(.+)| (?:at|with note|and remember) (.+))?)",
@@ -29,6 +31,14 @@ _COMMANDS = {
             r"|get me back on track|main kya kar raha tha",
     "back": r"i(?:['\u2019]m| am) back|main wapas aa gaya",
 }
+
+
+def work_candidate(text):
+    """Hide potential topics and return notes before voice or tracing prints a request."""
+    text = " ".join(text.split())
+    return bool(re.search(r"\b(?:focus session|(?:pause|resume) my work|(?:got|was) interrupted|"
+                          r"work (?:window|context|check[ -]?ins?)|kaam (?:pause|resume)|"
+                          r"what (?:was|am) i working on|abhi kya kaam karun)\b", text, re.I))
 
 
 def work_line(snapshot, mixed=False):
@@ -62,7 +72,7 @@ class WorkContextTool(Tool):
             if match:
                 value = next((g for g in match.groups() if g), "")
                 return {"op": op, "value": value.strip(),
-                        "mixed": t.lower().startswith(("kaam ", "main ")) or t.lower().endswith(" karo")}
+                        "mixed": t.lower().startswith(("kaam ", "main ", "abhi ")) or t.lower().endswith(" karo")}
         return None
 
     def confirm_action_for(self, args):
@@ -123,6 +133,12 @@ class WorkContextTool(Tool):
         profile = preferences(self.config, self.memory.reply_preferences(session))
         mixed = profile["language"] == "hinglish" or (profile["language"] == "auto" and args["mixed"])
         suggestions = profile["suggestions"] != "requested"
+        if args["op"] == "window":
+            from .work_window import review_window
+            message = review_window(self.brief, snap, mixed)
+            if self.memory.work_snapshot(session).version != snap.version:
+                return ToolResult(False, _CHANGED)
+            return ToolResult(True, message)
         if args["op"] == "back":
             # A greeting alone does not authorize reading private work aloud.
             text = "Welcome back."

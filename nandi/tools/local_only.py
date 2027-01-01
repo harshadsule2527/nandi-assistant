@@ -28,5 +28,5 @@ class LocalOnlyTool(Tool):
         if args.get("status"):
             return ToolResult(True, "Local-only mode is on. I can still save conversation history "
                               "and memories on this PC.")
-        return ToolResult(False, "I can't do that in local-only mode. Web access and external "
-                          "app actions are off.")
+        return ToolResult(False, "I can't do that in local-only mode. Web access, app launches "
+                          "and general clicking are off.")

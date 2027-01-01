@@ -189,7 +189,8 @@ class VisionSettings:
     temperature: float = 0.2
     max_side: int = 1920
     num_gpu: int = 99
-    timeout_secs: float = 120.0
+    timeout_secs: float = 180.0
+    saved_keep_alive: str = ""
 
     @classmethod
     def from_config(cls, config) -> "VisionSettings":
@@ -199,6 +200,7 @@ class VisionSettings:
             enabled=bool(v.get("enabled", d.enabled)),
             model=str(v.get("model", d.model)),
             keep_alive=str(v.get("keep_alive", d.keep_alive)),
+            saved_keep_alive=str(v.get("saved_keep_alive", d.saved_keep_alive)),
             num_ctx=int(v.get("num_ctx", d.num_ctx)),
             num_predict=int(v.get("num_predict", d.num_predict)),
             temperature=float(v.get("temperature", d.temperature)),
@@ -231,6 +233,7 @@ class ScreenReadTool(Tool):
         # The everyday model, unloaded before a look so the vision model gets the whole GPU.
         self.resident_model: str | None = None                  # set by from_config
         self._looking = threading.Lock()
+        self._saved_until = 0.0
 
     @property
     def busy(self) -> bool:
@@ -368,8 +371,29 @@ class ScreenReadTool(Tool):
         finally:
             self._looking.release()
 
+    def release_for_chat(self):
+        """Give an idle saved-image slot back before starting a text model on a small GPU."""
+        if not self._saved_until or not self._looking.acquire(blocking=False):
+            return
+        try:
+            if not self._saved_until:
+                return
+            until, self._saved_until = self._saved_until, 0.0
+            self.slot.cancel_rewarm()
+            if time.monotonic() < until and self.resident_model != self.settings.model:
+                self.backend.unload(self.settings.model, wait_secs=15)
+        except (OSError, RuntimeError, ValueError, http.client.HTTPException):
+            log.warning("Could not release the vision model early. Ollama will manage the swap.")
+        finally:
+            self._looking.release()
+
     def _infer(self, png, question, system, *, schema=None, verify=None, cancelled=None):
+        from ..models.heavy import parse_keep_alive
+
         self.slot.cancel_rewarm()
+        self._saved_until = 0.0
+        keep = (self.settings.saved_keep_alive if verify else "") or self.settings.keep_alive
+        self.slot.keep_alive = keep
         try:
             if not self._loaded():
                 self._free_gpu()
@@ -382,7 +406,7 @@ class ScreenReadTool(Tool):
             ]
             chunks = []
             for chunk in self.backend.chat(messages, model=self.settings.model,
-                                           keep_alive=self.settings.keep_alive,
+                                           keep_alive=keep,
                                            num_ctx=self.settings.num_ctx,
                                            num_predict=self.settings.num_predict,
                                            temperature=self.settings.temperature,
@@ -390,6 +414,10 @@ class ScreenReadTool(Tool):
                 if cancelled and cancelled():
                     return ""
                 chunks.append(chunk)
+            if verify:
+                duration = parse_keep_alive(keep)
+                if duration:
+                    self._saved_until = time.monotonic() + duration
             return "".join(chunks).strip()
         finally:
             if self.rewarm_hook is not None:

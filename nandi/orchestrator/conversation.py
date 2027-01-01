@@ -248,7 +248,7 @@ def resolve(request, history, memory, session, edge, mixed):
     kind = request.kind
     if kind == "dismiss":
         return ("Theek hai." if mixed else "Okay, I'll leave it there."), []
-    if kind == "complete":
+    if kind in {"complete", "simple"}:
         return None, []
     if kind == "clarify":
         return ("Kaunsa kaam? Please poora boliye." if mixed else
@@ -379,6 +379,7 @@ def usable(request, answer, mixed, user_text, history):
 
 def instruction(request):
     return {
+        "simple": "Answer this standalone question directly and briefly. If unsure, say so.",
         "complete": "The user finished a thought after pausing. Answer their complete question naturally. "
                     "For an unclear subject, ask a single specific question.",
         "resume": "Continue the earlier explanation from its last point. Briefly reconnect to the topic, "
@@ -401,6 +402,9 @@ def instruction(request):
 
 
 def fallback(request, mixed, text, history=()):
+    if request.kind == "simple":
+        return ("Abhi local model se jawab nahi mila." if mixed else
+                "I couldn't get an answer from the local model just now.")
     if request.kind in {"listen", "support"}:
         if mixed:
             if re.search(r"\bmood (?:off|kharab) hai\b", text, re.I):

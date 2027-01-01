@@ -33,6 +33,10 @@ length = "short"
 language = "auto"
 suggestions = "contextual"
 
+[routing]
+enabled = true
+reuse_warm_small = true
+
 [models]
 default = "ollama"
 fallback = "mock"
@@ -62,12 +66,13 @@ num_predict = 1500
 enabled = true
 model = "qwen3-vl:4b-instruct"
 keep_alive = "1m"
+saved_keep_alive = "5m"
 num_ctx = 4096
 num_predict = 300
 temperature = 0.2
 max_side = 1920
 num_gpu = 99
-timeout_secs = 120
+timeout_secs = 180
 
 [usage]
 enabled = true

@@ -20,7 +20,7 @@ log = get_logger("nandi.plan_jobs")
 _CHANGED = "The plan, focus or job changed. Please check the plan again."
 _BUSY = {"queued", "retrying", "active"}
 _RETRIES = (30, 90)
-_JOB = r"(?:my |the )?(?:background )?plan (?:job|timer|check)"
+_JOB = r"(?:my |the )?(?:background )?plan (?:job|timer|check|run)"
 _MINUTES = r"(\d{1,4}) (?:minutes?|mins?)"
 _BLOCK = re.compile(
     rf"(?:(?:start|schedule|run) (?:the |my )?next (?:plan )?step|focus on (?:my |the )?plan)"
@@ -30,9 +30,9 @@ _CHECK = re.compile(rf"(?:run (?:my )?plan checks?|check (?:my |the )?plan)"
 
 
 def match_job(text):
-    if re.fullmatch(rf"(?:(?:show|verify|check) {_JOB}(?: status)?|{_JOB} status|plan job dikhao)", text, re.I):
+    if re.fullmatch(rf"(?:(?:show|verify|check) {_JOB}(?: status)?|{_JOB} status|plan (?:job|run) dikhao)", text, re.I):
         return {"op": "job", "action": "status"}
-    if re.fullmatch(rf"(?:cancel|stop) {_JOB}|plan job band karo", text, re.I):
+    if re.fullmatch(rf"(?:cancel|stop) {_JOB}|plan (?:job|run) band karo", text, re.I):
         return {"op": "job", "action": "cancel"}
     if re.fullmatch(rf"retry {_JOB}", text, re.I):
         return {"op": "job", "action": "retry"}
@@ -84,14 +84,23 @@ def _paused(snap):
     return state
 
 
+def busy(job, snap):
+    waiting = job.get("blocks") and job.get("status") == "paused"
+    return bool((job.get("status") in _BUSY or waiting) and _current(job, snap))
+
+
 def _status(job, snap):
     if not job:
         return "No plan job in this session."
     state = job["status"]
     if state == "cancelled":
         return "Job cancelled."
-    if state == "stale" or state in _BUSY and not _current(job, snap):
+    if state == "completed":
+        return "Plan run complete. You confirmed the last step."
+    blocks = job.get("blocks")
+    if state == "stale" or ((state in _BUSY or blocks and state == "paused") and not _current(job, snap)):
         return "Stopped because the plan, focus or source settings changed."
+    retry = '' if blocks else ' Say "retry plan job".'
     reason = {
         "queued": "Queued.",
         "retrying": f'Verification failed. Next attempt on {_when(job.get("due", job["end"]))}.',
@@ -101,12 +110,23 @@ def _status(job, snap):
         "checked": "Window checked. No conflict found in the included sources.",
         "blocked": "A calendar event or reminder overlaps this window. I didn't start focus.",
         "expired": "The approved window has passed. I didn't start focus.",
-        "failed": 'Schedule checks failed three times. Check the local sources and say "retry plan job".',
-        "unverified": 'Focus verification failed three times. No start was saved. Say "retry plan job".',
+        "failed": "Schedule checks failed three times. Check the local sources." + retry,
+        "unverified": "Focus verification failed three times. No start was saved." + retry,
         "pause_failed": 'I could not verify the pause. Check your focus and say "pause my work" if needed.',
     }[state]
-    return (f'Plan step {job["index"] + 1}. {reason} Window from {_when(job["start"])} '
-            f'to {_when(job["end"])}. {_coverage(job["scope"])}')
+    details = (f'Plan step {job["index"] + 1}. {reason} Window from {_when(job["start"])} '
+               f'to {_when(job["end"])}. {_coverage(job["scope"])}')
+    if blocks:
+        if state not in _BUSY and state != "paused":
+            return details + ' The run stopped. Say "reschedule my plan" to review new times.'
+        if job["project"] != snap.project_revision:
+            return details + " Plan changed. Later blocks will not start."
+        if state == "paused":
+            details += ' Waiting for you to say "finish plan step" and confirm.'
+            details += ' For more time, say "reschedule my plan".'
+        for index, start, end in blocks[1:]:
+            details += f" After confirmation, step {index + 1} from {_when(start)} to {_when(end)}."
+    return details
 
 
 def validate_job(memory, config, args, snap):
@@ -116,19 +136,22 @@ def validate_job(memory, config, args, snap):
     rev, job = memory.plan_job(args["session"])
     if args.setdefault("job_revision", rev) != rev:
         return ToolResult(False, _CHANGED)
-    busy = job.get("status") in _BUSY and _current(job, snap)
+    pending = busy(job, snap)
     if action == "status":
         return None
     if action == "cancel":
-        if not busy:
+        if not pending:
             return ToolResult(False, "No pending or running plan job.")
         args["pause"] = job["status"] == "active"
+        args["sequence"] = bool(job.get("blocks"))
         return None
     if not scheduler_available():
         return ToolResult(False, "The background scheduler isn't installed. Use the manual plan steps.")
-    if busy:
+    if pending:
         return ToolResult(False, 'A plan job is already pending or running. Say "show plan job" or "cancel plan job".')
     if action == "retry":
+        if job.get("blocks"):
+            return ToolResult(False, 'Say "run my plan" to review new times for all unfinished steps.')
         if job.get("status") not in {"blocked", "expired", "failed", "unverified"} or not _current(job, snap):
             return ToolResult(False, "No failed, blocked or expired job for this step. Request a new job.")
         action = job["kind"]
@@ -156,6 +179,8 @@ def validate_job(memory, config, args, snap):
 
 def describe_job(args):
     if args["action"] == "cancel":
+        if args["sequence"]:
+            return "cancel the entire plan run" + (" and pause its focus session" if args["pause"] else "")
         return "cancel this timer and pause its focus session" if args["pause"] else "cancel the pending plan job"
     subject = f'step {args["index"] + 1} of "{args["name"]}", "{args["task"]}"'
     when = f'in {args["delay"]} minutes' if args["delay"] else "after confirmation"
@@ -219,6 +244,7 @@ def _advance(memory, config, session, clock):
         status = "stale"
     elif job["status"] == "active":
         status, focus = "paused", _paused(snap)
+        job["work"] = snap.revision + 1
     elif now >= job["end"]:
         status = "expired"
     elif job["scope"] != _scope(config):

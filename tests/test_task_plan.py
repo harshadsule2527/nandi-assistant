@@ -208,6 +208,19 @@ def test_draft_is_reviewed_once_and_no_private_context(local):
     assert len(o.memory.recent("s", 50)) == 2
 
 
+def test_local_goal_draft_and_schedule_share_one_explicit_review(local, monkeypatch):
+    o, backend = local
+    monkeypatch.setattr("nandi.tools.plan_jobs.scheduler_available", lambda: True)
+    review = o.handle("Plan and run a balcony garden", "s")
+    assert "Choose seeds" in review and "Plant seeds" in review and "15:02" in review
+    assert not o.memory.project_state("s")[2] and not o.memory.plan_job("s")[1]
+    assert "Plan saved" in o.handle("yes", "s")
+    backend.generate.assert_called_once()
+    assert o.memory.plan_job("s")[1]["status"] == "queued"
+    assert "seeds match the climate" in o.handle("show my plan", "s")
+    assert not o.memory.recent("s", 50)
+
+
 def draft(first, second):
     return json.dumps([{"task": first, "check": "first check"}, {"task": second, "check": "second check"}])
 

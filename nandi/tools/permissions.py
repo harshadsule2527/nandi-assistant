@@ -18,7 +18,7 @@ ALWAYS_CONFIRM = frozenset({MCP_CALL, CLICK_RISKY, "desktop_write", "browser_pro
                             "screen_capture", "reply_preferences", "project_change", "correct_memory",
                             "routine_change", "work_change", "check_in_change", "personal_change",
                             "personal_advice", "plan_change", "plan_advice", "document_change", "document_answer",
-                            "document_vision"})
+                            "document_vision", "workspace_change"})
 
 
 def split_command(command: str) -> list[str]:

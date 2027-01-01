@@ -38,13 +38,13 @@ class Agenda:
     reminder_error: str = ""
 
     @classmethod
-    def read(cls, now, sections, ics_path, reminders):
+    def read(cls, now, sections, ics_path, reminders, *, strict=False):
         from .calendar_read import events_between
 
         agenda = cls(now)
         if "calendar" in sections and ics_path:
             try:
-                agenda.events = events_between(ics_path, now.date(), now.date())
+                agenda.events = events_between(ics_path, now.date(), now.date(), strict=strict)
             except (OSError, ValueError, OverflowError):
                 agenda.calendar_error = "I couldn't read your calendar today."
         else:
