@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta
 
 from ..redact import has_secret
 from .base import Tool, ToolResult
-from . import plan_jobs, plan_sequence
+from . import plan_jobs, plan_sequence, workflow_plan
 from .priorities import Agenda
 from .projects import _key
 from .schedule import first_conflict, say_time
@@ -58,7 +58,8 @@ NO_DRAFT = "I couldn't get a usable plan from a verified local model. Nothing wa
 
 
 def plan_candidate(text):
-    return bool(re.search(r"\b(?:plan|steps?|interview|prepare for|practice answer)\b", text, re.I))
+    return bool(re.search(r"\b(?:plan|steps?|interview|prepare for|practice answer)\b", text, re.I)
+                or workflow_plan.candidate(text))
 
 
 def valid_steps(steps):

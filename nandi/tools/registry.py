@@ -15,6 +15,7 @@ from .personal_memory import personal_candidate
 from .task_plan import plan_candidate
 from .documents import document_candidate
 from .desktop_workspace import desktop_candidate
+from .file_organizer import organizer_candidate
 from .. import hinglish
 
 _POLITE_LEAD = re.compile(
@@ -114,9 +115,15 @@ class ToolRegistry:
         """Claim saved text before embedded commands or reminder times are parsed."""
         personal = personal_candidate(text)
         plan = plan_candidate(text)
+        # Claim the entire sequence before a constituent tool can match its first clause.
+        if plan:
+            workflow = next((t for t in self._static if t.name == "workflow"), None)
+            if workflow and (request := workflow.match(private_command(text))):
+                return workflow, request
         documents = document_candidate(text)
         desktop = desktop_candidate(text)
-        if not any((personal, plan, documents, desktop)) and not re.search(
+        organizer = organizer_candidate(text)
+        if not any((personal, plan, documents, desktop, organizer)) and not re.search(
                          r"\b(?:projects?|routines?|usually|usual work time|aam taur)\b"
                          r"|\b(?:check[ -]?ins?|follow[ -]?ups?|proactive assistance)\b"
                          r"|\b(?:focus\s+session|work|working|interrupted|back|kaam|main\s+kya|main\s+wapas)\b"
@@ -126,7 +133,8 @@ class ToolRegistry:
         bare = _POLITE_LEAD.sub("", text, count=1)
         for tool in self._static:
             if ((tool.name == "personal_memory" and personal) or (tool.name == "task_plan" and plan)
-                    or (tool.name == "documents" and documents) or (tool.name == "desktop_workspace" and desktop)):
+                    or (tool.name == "documents" and documents) or (tool.name == "desktop_workspace" and desktop)
+                    or (tool.name == "file_organizer" and organizer)):
                 args = tool.match(private_command(text))
             elif tool.name in {"projects", "correct_memory", "routines", "work_context", "smart_check_in"}:
                 args = tool.match(bare)
@@ -170,7 +178,7 @@ class ToolRegistry:
         for candidate in _candidates(text):
             for tool in tools:
                 if tool.name in {"projects", "correct_memory", "work_context", "smart_check_in", "personal_memory",
-                                 "task_plan", "documents", "desktop_workspace"}:
+                                 "task_plan", "documents", "desktop_workspace", "file_organizer", "workflow"}:
                     continue  # Never normalize or translate the user's saved text.
                 args = tool.match(candidate)
                 if args is not None:

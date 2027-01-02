@@ -9,6 +9,7 @@ import threading
 import time
 
 from .base import Tool, ToolResult
+from .app_workflow import AppWorkflow, app_candidate
 from .desktop_windows import APPS, READERS, Unavailable, View, WindowsWorkspace
 
 _ALIASES = {name.casefold(): app for app, names in APPS.items() for name in names}
@@ -20,7 +21,8 @@ _SCROLL = r"(?:the )?(top|bottom|middle|\d{1,3}\s*(?:%|percent))"
 
 
 def desktop_candidate(text):
-    return bool(re.search(r"\b(?:snap|desktop|side by side|scroll|window layout)\b", " ".join(text.split()), re.I))
+    return app_candidate(text) or bool(re.search(
+        r"\b(?:snap|desktop|side by side|scroll|window layout)\b", " ".join(text.split()), re.I))
 
 
 def _key(name):
@@ -54,19 +56,24 @@ class DesktopWorkspaceTool(Tool):
     description = "Arrange open windows or scroll a document after review."
     answers_directly = True
 
-    def __init__(self, permissions, backend=None):
+    def __init__(self, permissions, backend=None, *, config=None, memory=None):
         self.permissions = permissions
+        self.workflow = AppWorkflow(config, memory) if config is not None else None
         self.backend = backend if backend is not None else (WindowsWorkspace() if sys.platform == "win32" else None)
         self._lock = threading.Lock()
         self._last = None
         self._revision = 0
 
     def close(self):
+        if self.workflow:
+            self.workflow.close()
         if self.backend:
             self.backend.close()
         self._last = None
 
     def match(self, text):
+        if self.workflow and (request := self.workflow.match(text)):
+            return request
         t = " ".join(text.lower().split()).rstrip(" .!?")
         if t in {"show desktop controls", "desktop controls", "what desktop controls are available",
                  "desktop controls dikhao"}:
@@ -91,6 +98,8 @@ class DesktopWorkspaceTool(Tool):
         return None
 
     def confirm_action_for(self, args):
+        if args["op"] == "app":
+            return None if args["action"] in {"help", "inspect", "invalid"} else "workspace_change"
         return "workspace_change" if args["op"] not in {"help", "invalid"} else None
 
     def _allowed(self, app):
@@ -126,6 +135,8 @@ class DesktopWorkspaceTool(Tool):
         return tuple(changes)
 
     def validate(self, args):
+        if args["op"] == "app":
+            return self.workflow.validate(args)
         if args["op"] == "invalid":
             return ToolResult(False, _HELP)
         if args["op"] == "help":
@@ -152,6 +163,8 @@ class DesktopWorkspaceTool(Tool):
         return None
 
     def describe(self, args):
+        if args["op"] == "app":
+            return self.workflow.describe(args)
         names = [APPS[c.before.app][0] for c in args["changes"]]
         if args["op"] == "undo":
             return "restore the previous " + ("scroll position in " if args["changes"][0].before.scrolling
@@ -194,6 +207,8 @@ class DesktopWorkspaceTool(Tool):
         return restored
 
     def run(self, args, *, cancelled=lambda: False):
+        if args["op"] == "app":
+            return self.workflow.run(args, cancelled)
         if args["op"] == "help":
             apps = ", ".join(names[0] for app, names in APPS.items() if self._allowed(app))
             return ToolResult(True, f"Window layouts support {apps or 'no allowed apps'}. "

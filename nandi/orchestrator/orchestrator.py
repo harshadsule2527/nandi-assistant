@@ -50,11 +50,12 @@ from ..memory import MemoryStore
 from ..observability import emit_event, mark_error, set_attributes, span, traced_iter
 from ..models.base import Message, ModelBackend, ToolCall
 from ..tools.base import Tool
-from ..tools import document_context, document_drafts, document_vision
+from ..tools import document_context, document_drafts, document_vision, meeting_prep
 from ..tools.documents import document_candidate, model_request, supported_answer
 from ..tools.personal_memory import personal_candidate, timing_conflict
 from ..tools.work_context import work_candidate
 from ..tools.desktop_workspace import desktop_candidate
+from ..tools.file_organizer import organizer_candidate
 from ..tools.registry import private_command
 from ..tools.task_plan import NO_DRAFT, PLAN_PROMPT, PLAN_SCHEMA, parse_draft, plan_candidate
 from ..tools.reply_preferences import guidance, model_text, preferences
@@ -68,11 +69,12 @@ log = get_logger("nandi.orchestrator")
 # Direct session tools receive a trusted session from the caller. A model-driven
 # brief must never inherit it, so the brief gets its session only in _private_turn.
 _PRIVATE_SESSION_TOOLS = frozenset({"projects", "routines", "work_context", "smart_check_in", "personal_memory",
-                                    "task_plan", "documents", "desktop_workspace"})
+                                    "task_plan", "documents", "desktop_workspace", "file_organizer", "workflow"})
 _PRIVATE_TOOLS = _PRIVATE_SESSION_TOOLS | {"correct_memory", "morning_brief"}
 _SESSION_TOOLS = _PRIVATE_SESSION_TOOLS | {"checkpoint", "reply_preferences"}
 _PERSONAL_ACTIONS = {"personal_change", "personal_advice", "plan_change", "plan_advice", "work_change", "check_in_change",
-                     "document_change", "document_answer", "document_vision", "workspace_change"}
+                     "document_change", "document_answer", "document_vision", "workspace_change", "organizer_review",
+                     "meeting_time", "workflow_change"}
 _ADVICE_UNAVAILABLE = ("Personal advice needs local-only mode and a verified local Ollama model. "
                        "You can still review your records with 'show my personal memory'.")
 _COACH_UNAVAILABLE = ('Step coaching needs local-only mode and a verified local Ollama model. '
@@ -624,7 +626,8 @@ class Orchestrator:
         attrs = {"nandi.session": session, "nandi.input_chars": len(user_text)}
         if (self.keep_request_text and not personal_candidate(user_text) and not plan_candidate(user_text)
                 and not document_candidate(user_text) and not work_candidate(user_text)
-                and not desktop_candidate(user_text) and not self.pending_personal_change(session)):
+                and not desktop_candidate(user_text) and not organizer_candidate(user_text)
+                and not self.pending_personal_change(session)):
             # What was asked, so a trace can show it (redacted when stored; first 200 characters).
             attrs["nandi.request"] = user_text[:200]
         return traced_iter("nandi.turn",
@@ -934,7 +937,7 @@ class Orchestrator:
         """Personal advice stops at review here. Generation requires a separate confirmation."""
         if voice := _voice_turn.get():
             voice.private_reply = tool.name in {"personal_memory", "smart_check_in", "task_plan", "documents",
-                                                "work_context", "desktop_workspace"} or (
+                                                "work_context", "desktop_workspace", "file_organizer", "workflow"} or (
                 tool.name == "morning_brief" and bool(args.get("focus")))
         set_attributes(**{"nandi.intent": "tool", "nandi.tool": tool.name})
         if tool.name == "morning_brief":
@@ -942,6 +945,8 @@ class Orchestrator:
         revision = (self.memory.project_state(session)[0]
                     if tool.name == "projects" and args.get("op") == "tasks" else None)
         self._mark_private(session, revision)
+        if tool.name == "documents" and args["op"] in {"summary", "meeting"}:
+            args["voice_summary"] = bool(voice)
         if tool.name == "documents" and args["op"] in {"ask", "plan_help", "compare"}:
             args["excerpts_only"] = not self._advice_backend() or bool(self._gpu_busy_note())
         if tool.name == "documents" and args["op"] == "draft" and args["action"] == "compose":
@@ -1572,6 +1577,8 @@ class Orchestrator:
                   cancelled: Callable[[], bool] = _never, *, model_review: bool = False) -> str:
         if tool.name in _SESSION_TOOLS:
             args = {**args, "session": session}
+        if tool.name == "workflow":
+            args["voice"] = bool(_voice_turn.get())
         # Validate first: a tool may work out there what it would act on (desktop_click finds
         # the control), and whether to ask depends on that ("Delete" asks, "Back" doesn't).
         voice = _voice_turn.get()
@@ -1597,6 +1604,11 @@ class Orchestrator:
             self._audit(session, tool, action, args, "invalid", invalid.ok, invalid.message)
             return invalid.message
         self._stop_if(cancelled, session, tool, action, args)
+        if tool.name == "documents" and args.get("op") == "meeting" and args.get("ask_time"):
+            with self._state_lock:
+                self._pending[session] = _Pending(tool, args, "meeting_time", time.monotonic() + self.confirm_timeout)
+            self._audit(session, tool, "meeting_time", args, "awaiting_confirmation")
+            return args["ask_time"] + 'What time is the meeting? Say "3 pm" or "15:00", or "no" to cancel.'
         # A second-language decode can keep the verb but change a name or a number.
         # Read the proposed change back through the same expiring confirmation gate.
         clarify = (voice and voice.confirm_mixed and tool.name not in _SESSION_TOOLS and tool.name not in
@@ -1618,7 +1630,8 @@ class Orchestrator:
         log.info("tool", extra={"session": session, "tool": tool.name})
         with span("nandi.tool", **{"nandi.tool": tool.name, "nandi.action": action}) as sp:
             try:
-                result = (tool.run(args, cancelled=cancelled) if tool.name == "desktop_workspace"
+                result = (tool.run(args, cancelled=cancelled)
+                          if tool.name in {"desktop_workspace", "file_organizer", "workflow"}
                           else tool.run(args))
             except Exception as exc:  # noqa: BLE001 - a failing tool must not kill the turn
                 log.exception("tool %s failed", tool.name)
@@ -1638,6 +1651,32 @@ class Orchestrator:
             if isinstance(tool, RemindersTool) and result.data.get("due_ts") is None:
                 voice.untimed = (tool, result.data["id"])
         self._audit(session, tool, action, args, "ran", result.ok, result.message)
+        if tool.name == "workflow" and result.ok and result.data and "advance" in result.data:
+            self._stop_if(cancelled, session)
+            following = {"op": "step", "revision": result.data["advance"]}
+            return result.message + " " + self._run_tool(tool, following, session, cancelled)
+        if (result.ok and tool.name == "documents" and args.get("op") == "meeting"
+                and args["action"] == "prepare" and args.get("lead")):
+            self._stop_if(cancelled, session)
+            review = self._run_tool(tool, {"op": "meeting", "action": "remind", "starts": args["starts"],
+                                           "draft_id": result.data["draft_id"]}, session, cancelled)
+            return result.message + " " + review
+        if (result.ok and tool.name == "documents" and result.data
+                and ((args.get("op") == "summary" and args.get("notepad"))
+                     or (args.get("op") == "meeting" and args["action"] == "notepad"))):
+            self._stop_if(cancelled, session)
+            # Use only the built-in workflow and the committed row id. Never parse a
+            # document, draft body or model reply as an instruction to another tool.
+            desktop = next((t for t in self.registry._static if t.name == "desktop_workspace"), None)
+            resume = f' To continue later, say "put draft {args["name"]} in Notepad".'
+            if not desktop or not getattr(desktop, "workflow", None):
+                return result.message + " App entry is unavailable." + resume
+            request = {"op": "app", "action": "draft", "app": "notepad", "draft": args["name"].casefold(),
+                       "draft_id": result.data["draft_id"], "summary_sources": args["sources"]}
+            if args["op"] == "meeting":
+                request["meeting"] = args["row"]
+            review = self._run_tool(desktop, request, session, cancelled)
+            return result.message + " " + review + ("" if self.awaiting_answer(session) else resume)
         if result.ok and tool.name in {"morning_brief", "projects"}:
             observe(self.memory, tool.name, args, session)
         if result.ok and tool.name == "desktop_click" and (args.get("remaining") or args.get("goal")):
@@ -1658,6 +1697,15 @@ class Orchestrator:
         moved on (the action is dropped and the turn is handled normally)."""
         answer = _yes_no(user_text)
         tool, args, action = pending.tool, pending.args, pending.action
+        if action == "meeting_time":
+            if time.monotonic() >= pending.expires:
+                self._audit(session, tool, action, args, "expired")
+                return "Meeting time request expired. Please ask again."
+            request = meeting_prep.answer(args, user_text)
+            if not request:
+                self._audit(session, tool, action, args, "cancelled")
+                return "Meeting prep cancelled. No changes made."
+            return self._run_tool(tool, request, session, cancelled)
         if action == "file_choice":
             if answer == "no":
                 return "Okay, cancelled."
@@ -1668,9 +1716,20 @@ class Orchestrator:
                 return "That selection expired. Please ask me to find the file again."
             return self._run_tool(tool, {"query": path}, session, cancelled)
         # Keep compound answers to sensitive changes out of ordinary chat.
-        if action == "workspace_change" and answer != "no" and not re.fullmatch(
+        if action == "workflow_change" and answer is None:
+            control = tool.match(private_command(user_text))
+            if control and control["op"] in {"status", "cancel", "step"}:
+                self._audit(session, tool, action, args, "cancelled")
+                return self._run_tool(tool, control, session, cancelled)
+        if action == "workflow_change" and answer != "no" and not re.fullmatch(
                 r"(?:yes|haa+n?|han|हाँ|हां)(?:,? please)?[.!]?", user_text.strip(), re.I):
             self._audit(session, tool, action, args, "cancelled")
+            return "I need a separate yes or haan. No workflow change made."
+        if action in {"workspace_change", "organizer_review"} and answer != "no" and not re.fullmatch(
+                r"(?:yes|haa+n?|han|हाँ|हां)(?:,? please)?[.!]?", user_text.strip(), re.I):
+            self._audit(session, tool, action, args, "cancelled")
+            if action == "organizer_review":
+                return "I need a separate yes or haan. I cancelled the file request."
             return "I need a separate yes or haan. I cancelled the desktop change."
         if action in {"document_change", "document_answer", "document_vision"} and answer != "no" and not re.fullmatch(
                 r"(?:yes|haa+n?|han|हाँ|हां)(?:,? please)?[.!]?", user_text.strip(), re.I):
@@ -1713,6 +1772,12 @@ class Orchestrator:
             return "That request timed out, so I didn't do it. Ask me again if you still want it."
         if answer == "no":
             self._audit(session, tool, action, args, "cancelled")
+            if action == "workflow_change" and args["op"] == "step":
+                return 'Workflow paused. Say "resume workflow" or "cancel workflow".'
+            if args.get("op") == "meeting" and args["action"] in {"remind", "resume"}:
+                return "No reminder scheduled. Your meeting brief and checklist are still saved."
+            if action == "workspace_change" and args.get("summary_sources"):
+                return "Notepad entry cancelled. Your private draft is still saved."
             return "Okay, cancelled."
         # Re-check: things may have changed while we waited for the answer.
         invalid = tool.validate(args)

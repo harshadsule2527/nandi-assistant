@@ -55,6 +55,19 @@ CREATE TABLE IF NOT EXISTS draft_versions (
     created REAL NOT NULL,
     UNIQUE(session, name, version)
 );
+CREATE TABLE IF NOT EXISTS meeting_prep (
+    session TEXT NOT NULL,
+    starts REAL NOT NULL,
+    revision INTEGER NOT NULL,
+    draft_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    calendar_key TEXT NOT NULL,
+    source_revision INTEGER,
+    lead INTEGER,
+    reminder_id INTEGER,
+    completed INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(session, starts)
+);
 CREATE TABLE IF NOT EXISTS project_state (
     session TEXT PRIMARY KEY,
     revision INTEGER NOT NULL,
@@ -82,6 +95,11 @@ CREATE TABLE IF NOT EXISTS plan_jobs (
     state TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_plan_jobs_due ON plan_jobs(due);
+CREATE TABLE IF NOT EXISTS workflows (
+    session TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL,
+    state TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS routine_settings (
     session TEXT PRIMARY KEY,
     enabled INTEGER NOT NULL,
@@ -359,13 +377,17 @@ class MemoryStore:
                 "SELECT version,operation,created FROM draft_versions WHERE session=? AND name=? "
                 "ORDER BY version DESC LIMIT 10", (session, name)).fetchall()
 
-    def save_draft(self, session, name, expected_id, operation, body, *, source_revision=None):
-        """Compare and verify under one write lock across chat and voice processes."""
+    def save_draft(self, session, name, expected_id, operation, body, *, source_revision=None, plan_revision=None):
+        """Return the verified insert id, True for deletion or False on a stale review."""
         with self._lock, self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
             if source_revision is not None:
                 source = self._conn.execute("SELECT revision FROM document_access WHERE session=?", (session,)).fetchone()
                 if not source or source[0] != source_revision:
+                    return False
+            if plan_revision is not None:
+                plan = self._conn.execute("SELECT revision FROM project_state WHERE session=?", (session,)).fetchone()
+                if not plan or plan[0] != plan_revision:
                     return False
             head = ("SELECT id,version,body FROM draft_versions WHERE session=? AND name=? "
                     "ORDER BY version DESC LIMIT 1")
@@ -380,12 +402,102 @@ class MemoryStore:
                     raise sqlite3.IntegrityError("Draft deletion verification failed")
                 return True
             version = previous[1] + 1 if previous else 1
-            cursor = self._conn.execute(
-                "INSERT INTO draft_versions(session,name,version,body,operation,created) VALUES (?,?,?,?,?,?)",
-                (session, name, version, body, operation, time.time()))
-            saved = self._conn.execute(head, (session, name)).fetchone()
-            if not saved or tuple(saved) != (cursor.lastrowid, version, body):
-                raise sqlite3.IntegrityError("Draft verification failed")
+            return self._insert_draft(session, name, version, body, operation)
+
+    def _insert_draft(self, session, name, version, body, operation):
+        cursor = self._conn.execute(
+            "INSERT INTO draft_versions(session,name,version,body,operation,created) VALUES (?,?,?,?,?,?)",
+            (session, name, version, body, operation, time.time()))
+        saved = self._conn.execute("SELECT id,version,body FROM draft_versions WHERE session=? AND name=? "
+                                   "ORDER BY version DESC LIMIT 1", (session, name)).fetchone()
+        if not saved or tuple(saved) != (cursor.lastrowid, version, body):
+            raise sqlite3.IntegrityError("Draft verification failed")
+        return cursor.lastrowid
+
+    def meeting_preps(self, session, after):
+        """A meeting checklist is separate from the user's active project and focus timer."""
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM meeting_prep WHERE session=? AND starts>? ORDER BY starts",
+                                      (session, after))
+            return [dict(row) for row in rows]
+
+    def save_meeting(self, session, starts, name, body, calendar_key, source_revision, lead):
+        """Commit the reviewed draft and its progress record together, or neither."""
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            if source_revision is not None:
+                row = self._conn.execute("SELECT revision FROM document_access WHERE session=?", (session,)).fetchone()
+                if not row or row[0] != source_revision:
+                    return False
+            if (self._conn.execute("SELECT 1 FROM meeting_prep WHERE session=? AND starts=?", (session, starts)).fetchone()
+                    or self._conn.execute("SELECT 1 FROM draft_versions WHERE session=? AND name=?", (session, name)).fetchone()):
+                return False
+            draft_id = self._insert_draft(session, name, 1, body, "meeting")
+            values = session, starts, 1, draft_id, name, calendar_key, source_revision, lead
+            self._conn.execute("INSERT INTO meeting_prep(session,starts,revision,draft_id,name,calendar_key,"
+                               "source_revision,lead) VALUES (?,?,?,?,?,?,?,?)", values)
+            saved = self._conn.execute("SELECT session,starts,revision,draft_id,name,calendar_key,source_revision,"
+                                       "lead FROM meeting_prep WHERE session=? AND starts=?", (session, starts)).fetchone()
+            if not saved or tuple(saved) != values:
+                raise sqlite3.IntegrityError("Meeting preparation verification failed")
+            return draft_id
+
+    def meeting_alert(self, rid):
+        with self._lock:
+            row = self._conn.execute("SELECT due_ts,done,fired FROM reminders WHERE id=?", (rid,)).fetchone()
+            return tuple(row) if row else None
+
+    def update_meeting(self, prep, action, *, alert_text=None, expected_alert=None):
+        """Advance once. Reminder insertion/cancellation and progress share one SQLite transaction."""
+        key = prep["session"], prep["starts"]
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            row = self._conn.execute("SELECT * FROM meeting_prep WHERE session=? AND starts=?", key).fetchone()
+            if not row or dict(row) != prep:
+                return False
+            rid, completed = prep["reminder_id"], prep["completed"]
+            if action == "reset":
+                if rid and self._conn.execute("SELECT 1 FROM reminders WHERE id=? AND done=0 AND fired=0",
+                                              (rid,)).fetchone():
+                    return False
+                self._conn.execute("DELETE FROM meeting_prep WHERE session=? AND starts=?", key)
+                if self._conn.execute("SELECT 1 FROM meeting_prep WHERE session=? AND starts=?", key).fetchone():
+                    raise sqlite3.IntegrityError("Meeting reset verification failed")
+                return True
+            if action != "cancel":
+                draft = self._conn.execute("SELECT id FROM draft_versions WHERE session=? AND name=? "
+                                           "ORDER BY version DESC LIMIT 1", (key[0], prep["name"])).fetchone()
+                if not draft or draft[0] != prep["draft_id"]:
+                    return False
+            if action == "finish":
+                completed += 1
+            elif action == "remind" and not rid and prep["lead"]:
+                if prep["source_revision"] is not None:
+                    source = self._conn.execute("SELECT revision FROM document_access WHERE session=?", (key[0],)).fetchone()
+                    if not source or source[0] != prep["source_revision"]:
+                        return False
+                due = prep["starts"] - prep["lead"] * 60
+                rid = self._conn.execute("INSERT INTO reminders(text,due_ts,created_ts) VALUES (?,?,?)",
+                                         (alert_text, due, time.time())).lastrowid
+                check = self._conn.execute("SELECT text,due_ts,done,fired FROM reminders WHERE id=?", (rid,)).fetchone()
+                if not check or tuple(check) != (alert_text, due, 0, 0):
+                    raise sqlite3.IntegrityError("Meeting reminder verification failed")
+            elif action == "cancel" and rid and expected_alert:
+                changed = self._conn.execute("UPDATE reminders SET done=1 WHERE id=? AND due_ts=? AND done=0 AND fired=0",
+                                             (rid, expected_alert[0]))
+                if changed.rowcount != 1:
+                    return False
+                closed = self._conn.execute("SELECT done FROM reminders WHERE id=?", (rid,)).fetchone()
+                if not closed or closed[0] != 1:
+                    raise sqlite3.IntegrityError("Meeting reminder cancellation failed")
+            else:
+                return False
+            self._conn.execute("UPDATE meeting_prep SET revision=revision+1,reminder_id=?,completed=? "
+                               "WHERE session=? AND starts=?", (rid, completed, *key))
+            check = self._conn.execute("SELECT revision,reminder_id,completed FROM meeting_prep "
+                                       "WHERE session=? AND starts=?", key).fetchone()
+            if not check or tuple(check) != (prep["revision"] + 1, rid, completed):
+                raise sqlite3.IntegrityError("Meeting progress verification failed")
             return True
 
     def document_access(self, session: str) -> tuple[int, dict]:
@@ -450,6 +562,28 @@ class MemoryStore:
         row = self._conn.execute("SELECT revision,state FROM work_context WHERE session=?", (session,)).fetchone()
         if not row or tuple(row) != (revision, data):
             raise sqlite3.IntegrityError("Focus verification failed")
+
+    def workflow(self, session: str) -> tuple[int, dict]:
+        with self._lock:
+            row = self._conn.execute("SELECT revision,state FROM workflows WHERE session=?", (session,)).fetchone()
+        return (row[0], json.loads(row[1])) if row else (0, {})
+
+    def save_workflow(self, session: str, revision: int, state: dict) -> bool:
+        """A stale review cannot claim a step twice or replace a newer workflow."""
+        data = json.dumps(state, ensure_ascii=False)
+        with self._lock, self._conn:
+            if revision:
+                cursor = self._conn.execute(
+                    "UPDATE workflows SET revision=revision+1,state=? WHERE session=? AND revision=?",
+                    (data, session, revision))
+            else:
+                cursor = self._conn.execute("INSERT OR IGNORE INTO workflows VALUES (?,1,?)", (session, data))
+            if cursor.rowcount != 1:
+                return False
+            row = self._conn.execute("SELECT revision,state FROM workflows WHERE session=?", (session,)).fetchone()
+            if not row or tuple(row) != (revision + 1, data):
+                raise sqlite3.IntegrityError("Workflow verification failed")
+            return True
 
     def plan_job(self, session: str) -> tuple[int, dict]:
         with self._lock:

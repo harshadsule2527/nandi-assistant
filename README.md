@@ -47,6 +47,37 @@ and preferences, how should I plan tomorrow?" or "Use personal memories 1 and 2
 to suggest a message I could write." Review the selection and say "yes" or "haan"
 to let the local model use those records for one answer. Say "no" to cancel.
 
+For a [local workflow](docs/PHASE2.md#local-workflows), try "Prepare a brief
+from document notes.md about delivery in Notepad and remind me in 20 minutes
+to review it." Nandi previews the sequence and asks before each change.
+Keep a blank Notepad window active for the handoff. Say "Show my workflow",
+"Resume workflow" or "Cancel workflow" to manage progress.
+
+For [meeting preparation](docs/PHASE2.md#meeting-preparation), try
+"Prepare for my meeting tomorrow at 3 pm about delivery and remind me
+20 minutes before." Review the cited brief and checklist. A second
+confirmation schedules the reminder. Ask "Show meeting prep" to check
+progress or "Resume meeting prep" after an interruption.
+
+To [take a cited summary into Notepad](docs/PHASE2.md#document-summary-to-notepad),
+open a blank Notepad window and say "Summarize my approved documents about
+delivery as brief.md and put it in Notepad". Review the quoted passages and
+approve the private draft. A second confirmation controls entry into Notepad.
+Say "no" at that point to keep the draft and leave Notepad untouched.
+
+For [Windows app workflows](docs/PHASE2.md#windows-app-workflows), keep
+one blank Notepad window in front and say "Inspect active app". Try
+"Type Review the agenda in Notepad" or "Put draft notes.md in Notepad".
+Review the text, then say "yes" or "haan". "Undo app entry" can clear the
+last verified entry while it remains unchanged. Notepad can retain unsaved
+text, so use a local, unsynced document.
+
+To [organize local files](docs/PHASE2.md#local-file-organizer), start with
+"Show file folders". Try "Find recent PDFs in Downloads", "Find duplicates
+in Downloads" or "Preview organize Downloads". Only writable folders allow
+moves. Review the list before saying "yes" or "haan". Use "Undo file changes"
+to reverse the latest batch in the same session.
+
 For [private drafts](docs/PHASE2.md#private-document-drafts), try
 "Create draft notes.md with text Order 3 kits." Review the proposed text
 and say "yes" or "haan". Use "Show draft history notes.md" to see versions.

@@ -77,8 +77,11 @@ def build_registry(config, ltm=None, memory=None) -> ToolRegistry:
     ics_path = str(config.resolve_path(raw_ics)) if raw_ics else ""
 
     registry = ToolRegistry()
+    if local_only:
+        from .file_organizer import FileOrganizerTool
+        registry.register(FileOrganizerTool(config, perms))
     from .desktop_workspace import DesktopWorkspaceTool
-    registry.register(DesktopWorkspaceTool(perms))
+    registry.register(DesktopWorkspaceTool(perms, config=config if local_only else None, memory=memory))
     from .schedule import ScheduleTool
     registry.register(ScheduleTool())
     registry.register(RemindersTool(store))
@@ -110,6 +113,8 @@ def build_registry(config, ltm=None, memory=None) -> ToolRegistry:
         work = WorkContextTool(config, memory, brief)
         registry.register(DocumentsTool(config, memory, getattr(ltm, "embedder", None), vision))
         registry.register(TaskPlanTool(memory, work))
+        from .workflow import WorkflowTool
+        registry.register(WorkflowTool(config, memory, registry.tools))
         registry.register(PersonalMemoryTool(memory))
         registry.register(work)
         registry.register(SmartCheckInTool(config, memory, brief))

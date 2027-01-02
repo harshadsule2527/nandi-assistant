@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 
 from ..redact import has_secret
-from . import document_compare, document_context, document_drafts, document_vision
+from . import document_compare, document_context, document_drafts, document_summary, document_vision, meeting_prep
 from .base import Tool, ToolResult
 from .document_ocr import IMAGE_TYPES
 from .document_search import DocumentSearch
@@ -42,7 +42,8 @@ _ANSWER_SCHEMA = {"type": "object", "properties": {"answer": {"type": "string"},
 
 
 def document_candidate(text):
-    return bool(re.search(r"\b(?:documents?|drafts?)\b", text, re.I)) or document_vision.candidate(text)
+    return (bool(re.search(r"\b(?:documents?|drafts?)\b", text, re.I))
+            or document_vision.candidate(text) or meeting_prep.candidate(text))
 
 
 def _cite(hit):
@@ -143,6 +144,10 @@ class DocumentsTool(Tool):
         return units
 
     def match(self, text):
+        if meeting_prep.candidate(text) and (meeting := meeting_prep.match(text)):
+            return meeting
+        if summary := document_summary.match(text):
+            return summary
         if draft := document_drafts.match(text):
             return draft
         t = text.strip().rstrip(".!?").strip()
@@ -173,6 +178,10 @@ class DocumentsTool(Tool):
         return None
 
     def confirm_action_for(self, args):
+        if args["op"] == "meeting":
+            return None if "status" in args or args["action"] in {"invalid", "notepad"} else "document_change"
+        if args["op"] == "summary":
+            return "document_change" if args.get("save") else None
         if args["op"] == "draft":
             return None if args["action"] in document_drafts.READ_ONLY else "document_change"
         if args["op"] == "vision":
@@ -185,7 +194,9 @@ class DocumentsTool(Tool):
 
     def validate(self, args):
         try:
-            if args["op"] == "draft":
+            if args["op"] == "meeting":
+                meeting_prep.prepare(self, args)
+            elif args["op"] == "draft":
                 document_drafts.prepare(self, args)
             else:
                 self._prepare(args)
@@ -228,6 +239,9 @@ class DocumentsTool(Tool):
         if not docs:
             self.search.clear()
             raise DocumentError("No documents approved in this session. " + _HELP)
+        if op == "summary":
+            document_summary.prepare(self, args, docs)
+            return
         if op == "compare":
             document_compare.prepare(self, args, docs)
             return
@@ -329,6 +343,10 @@ class DocumentsTool(Tool):
 
     def describe(self, args):
         op = args["op"]
+        if op == "meeting":
+            return meeting_prep.describe(args)
+        if op == "summary":
+            return document_summary.describe(args)
         if op == "draft":
             return document_drafts.describe(args)
         if op == "vision":
@@ -354,8 +372,12 @@ class DocumentsTool(Tool):
 
     def run(self, args):
         session, op = args["session"], args["op"]
-        if op == "draft":
+        if op in {"draft", "summary", "meeting"}:
             try:
+                if op == "meeting":
+                    return meeting_prep.run(self, args)
+                if op == "summary":
+                    return document_summary.run(self, args)
                 return document_drafts.run(self, args)
             except DocumentError as exc:
                 return ToolResult(False, str(exc))

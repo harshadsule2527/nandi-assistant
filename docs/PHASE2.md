@@ -824,6 +824,265 @@ audit fields. The controls use no model, screenshots, document text,
 clipboard, simulated clicks or keystrokes. They do not change the network
 or sync settings of the apps you have open.
 
+## Local workflows
+
+In local-only mode, try **"Prepare a brief from document notes.md about
+delivery in Notepad and remind me in 20 minutes to review it."** Put the
+source in `data/documents`. If the named file still needs approval, Nandi
+includes indexing in the proposal. An already approved source skips this
+step. For a brief across existing approvals, say **"Prepare a brief from my
+documents about delivery in Notepad."**
+
+Review the proposed order and say **"yes"** or **"haan"** to save the
+workflow and begin. Read-only steps run in sequence. Each change needs
+another, separate confirmation. Review the quoted passages before saving
+the draft. For the handoff, keep a blank Notepad document active. Nandi
+checks the draft version, source approvals and editor before writing.
+It leaves the document unsaved. The reminder has its own review.
+
+### Combining steps
+
+Say **"Start a workflow to"** followed by two to six steps separated by
+**"then"**. Some sequences also work without the introductory phrase.
+
+- **"Index document notes.md, then summarize it as brief.md, then put it
+  in Notepad."** The second step uses the named document. The third uses
+  the exact saved draft. A handoff after an unsaved summary adds a draft
+  to the review.
+- **"Show my plan then start next step then remind me in 25 minutes to
+  check progress."** This starts focus on the current plan step. It leaves
+  completion up to you.
+- **"Check my calendar tomorrow then prepare for my meeting tomorrow at
+  3 pm about delivery then put it in Notepad."** The first step requires
+  a local calendar export. A meeting inside a workflow needs an explicit
+  time. Use [meeting preparation](#meeting-preparation) directly to choose
+  between calendar events or schedule a reminder relative to the meeting.
+
+Other supported steps include **"List my reminders"**, **"List my documents"**,
+**"Search my documents for invoices"**, **"Check my plan schedule"**,
+**"Find plan resources"** and **"Summarize my documents for my plan"**.
+One-time reminders accept a delay of up to 24 hours in minutes or hours,
+or a time today or tomorrow such as **"Remind me tomorrow at noon to
+review supplies."** The proposed time is fixed when you ask. A late retry
+cannot move it. Keep the local scheduler running for delivery.
+
+### Interruptions and privacy
+
+| Command | Effect |
+| --- | --- |
+| Show my workflow | Check the completed count, next step and remaining sequence. |
+| Resume workflow | Retry the unfinished step with fresh checks and a new review for changes. |
+| Cancel workflow | Review clearing the workflow. Completed actions remain in place. A step already running may finish. |
+
+Say **"no"** at a step review to pause. A missing file, unavailable editor
+or failed check stops subsequent steps. Fix the issue and resume in the
+same session, even after restarting Nandi. If the active plan, document
+approvals or relevant dates changed, you may need to cancel and request
+a fresh workflow. If a write started but its outcome could not be verified,
+inspect the result first. Nandi blocks replay. Clear the workflow and ask
+only for the remaining work.
+
+One unfinished workflow per session is stored in the local SQLite database.
+It holds step parameters, progress and any required draft reference.
+After completion the workflow record retains only a step count. Documents,
+drafts, reminders and focus sessions keep their own normal records. Workflow
+requests and replies stay out of chat history and the audit log omits their
+contents. Only supported local operations can run. Text in documents,
+calendar entries, model replies and plan checklists cannot add new actions.
+
+## Meeting preparation
+
+Try **"I have a meeting tomorrow. Go through my relevant documents, prepare
+discussion points, create a checklist and remind me before the meeting."**
+For a specific subject and time, try **"Prepare for my meeting tomorrow at
+3 pm about delivery and remind me 20 minutes before."** The supported days
+are today and tomorrow. **"Kal ki meeting ki taiyari karo"** also starts
+preparation for tomorrow.
+
+1. Nandi uses the time you give. If you omit it, Nandi checks the enabled
+   local calendar export for a single upcoming timed event on that day.
+   With several events or no match, answer the time question with a clock
+   time such as **"3 pm"** or **"15:00"**. A time reply cannot approve a change.
+2. Nandi prepares discussion questions and a checklist. It searches only
+   [documents approved in this session](#local-document-library), using your
+   topic or words from the calendar title when available. Without a topic,
+   it selects general highlights. If you explicitly request documents, first
+   approve at least one. A brief can also be created without documents.
+3. Review the proposed text. Say **"yes"** or **"haan"** to save the private
+   draft and checklist together. No active project or focus timer changes.
+4. A reminder is optional. If requested, approve its exact time separately.
+   The default lead is 15 minutes when you say "remind me before" without
+   an interval. The notification gives the meeting time and a prompt to
+   review the brief. It omits the topic, document contents and filenames.
+   Say **"no"** to keep the draft without scheduling the reminder.
+
+| What to say | Result |
+| --- | --- |
+| `Show meeting prep` | List upcoming preparation, checklist progress, the next step and reminder status. |
+| `Read meeting brief` | Read the saved brief for the upcoming meeting. |
+| `Finish meeting prep step` | Review marking just the next step complete. |
+| `Resume meeting prep` | Review a requested but unscheduled reminder after a restart or interruption. Otherwise show progress. |
+| `Put meeting prep in Notepad` | Review entry of the saved brief into an empty active [Notepad window](#windows-app-workflows). |
+| `Cancel meeting reminder` | Review cancelling this meeting's pending reminder while keeping the checklist. |
+| `Reset meeting prep` | Review clearing tracking for the selected meeting. This preserves the private draft. Cancel a pending reminder first. |
+
+For two upcoming meetings, specify the day and time, such as **"Finish
+meeting prep step tomorrow at 3 pm"**. One preparation record is supported
+per start time in each session. A saved draft stays available after the
+meeting through **"List my drafts"**. Progress is tracked separately from
+the original text. Editing the saved draft can invalidate subsequent steps.
+
+Keep Nandi's local reminder scheduler running for delivery. A calendar
+export is a snapshot. A moved or cancelled event does not automatically
+change an approved reminder. Check **"Show meeting prep"**, cancel any old
+reminder, reset tracking and prepare again against the updated export.
+When a source changes, verify the document before reindexing it. A new
+brief receives a fresh name if the previous draft still exists.
+
+## Document summary to Notepad
+
+First [approve the documents](#local-document-library) you want Nandi to use.
+Say **"List my documents"** to check the selection in this session. For the
+full workflow, keep a single blank Windows Notepad window in front and use
+voice mode. Try **"Prepare a summary from my approved documents, create a
+draft, and put it into Notepad."**
+
+1. Nandi reads the proposed summary aloud, including the sources. Say **"yes"**
+   or **"haan"** to save a private draft. Say **"no"** to discard the preview.
+2. Nandi checks the saved version and the active editor. Confirm separately
+   to enter that draft in Notepad. Say **"no"** to keep the draft only.
+3. Nandi checks the resulting text. Use **"Undo app entry"** to review clearing
+   the unchanged entry. This leaves the private draft intact.
+
+| What to say | Result |
+| --- | --- |
+| `Summarize document policy.pdf` | Read a summary of one approved document without saving it. |
+| `Summarize my documents about delivery as dispatch.md` | Review a topic-specific draft without using Notepad. |
+| `Summarize my documents for my plan as brief.md and put it in Notepad` | Use the current plan's first unfinished step to find relevant passages. The step stays open. |
+| `Mere documents ki summary banao aur Notepad mein likho` | Review a summary of approved documents and then review entry into Notepad. |
+
+Nandi selects up to five short passages using keyword overlap, recurring
+terms and concrete details such as dates and quantities. Spoken summaries
+have a shorter length budget. Each passage includes the filename and source
+location. Text extraction normalizes whitespace. Check OCR against the
+original scan. This is a selection of evidence and can omit relevant details.
+The workflow runs locally without sending document text to a model.
+
+The default draft name is `summary.md`, followed by `summary-2.md` and so on.
+An explicitly named draft must be new. Changing a source, its approval, the
+selected plan or the reviewed draft can stop the workflow. If Notepad is
+unavailable, read the saved draft before continuing with **"Put draft
+summary.md in Notepad"** using its actual name. A saved draft is an independent
+copy. Revoking access to the source leaves that copy in place.
+
+Nandi leaves the Notepad document unsaved. Notepad may retain its own copy
+of unsaved text. Keep private material in an unsynced location and use
+text mode for the summary if others could hear the preview.
+
+## Windows app workflows
+
+Use voice mode and keep the requested app in front, with only one visible
+window of that app. Nandi checks the active window again at confirmation.
+Switching to a terminal to type a reply can invalidate the request. Use
+**"Inspect active app"** to check which supported controls Windows exposes.
+Use **"Show app automation"** for command examples.
+
+| What to say | What Nandi does |
+| --- | --- |
+| `Show controls in Notepad` | List supported visible controls by role, without quoting their text. |
+| `Type Review the agenda in Notepad` | Preview the text and enter it in an empty document. |
+| `Notepad mein kal meeting hai likho` | Dictate a short note in Hinglish. |
+| `Put draft notes.md in Notepad` | Preview the latest version of this session's draft. A changed draft needs a new review. |
+| `Focus the Find field in Notepad` | Move focus to an existing Find field and verify it. |
+| `Fill Find with "March" and Replace with "April" in Notepad` | Fill two empty fields in order. Verify each one and leave the form open for your review. |
+| `Select View tab in Word` | Select a supported ribbon tab and check that Windows reports it selected. |
+| `Undo app entry` | Review clearing the last unchanged entry in this session. Window layout undo remains separate. |
+
+Open the Find or Replace panel yourself before addressing its fields.
+For speech, try **"Fill Find with March and Replace with April in Notepad"**.
+You can also fill a single field with **"Fill Find in Notepad with March"**.
+Each separate entry replaces the previous undo record. Nandi never presses
+Replace, Replace All, Save or Send.
+
+### Review and recovery
+
+Say **"yes"** or **"haan"** separately after the preview. Say **"no"** to
+cancel. Each step checks the app, window and control identities. An occupied
+field, ambiguous target or unsupported app stops entry. If a later step fails,
+check the app before continuing. A timed-out write may still finish. Nandi
+never retries it automatically. Use **"Undo app entry"** for the verified
+part of a partially completed form. Undo uses the latest verified text
+fingerprints in memory, expires on restart and refuses to clear changed text.
+Tab selection and focus are separate navigation actions without undo.
+
+### Supported controls and privacy
+
+Text entry is limited to Windows Notepad. The document needs an accessible
+native multiline editor. Find and Replace require supported English labels
+and editable Windows accessibility controls in the main window. Separate
+modal dialogs and some app versions cannot be controlled. The limit is
+4,000 characters for a document and 160 per single-line field. Keep secrets
+out of dictated text. Voice previews can be heard by others.
+
+Word, Excel, PowerPoint and Paint support a limited set of English ribbon
+tabs, such as Home and View, where Windows exposes their selection state.
+The app deny list in `config/permissions.toml` still applies. The workflow
+uses direct Windows controls without model calls, screenshots, clipboard
+access, simulated keystrokes or arbitrary clicks. Ordinary chat history and
+detailed audit fields omit the command and result. Notepad may retain
+unsaved text independently of Nandi. Use an unsynced local document.
+
+## Local file organizer
+
+In local-only mode, say **"Show file folders"**. Nandi lists existing local
+folders from `[filesystem]` in `config/permissions.toml`. Only a folder listed
+directly in `allow_write` can receive changes. A folder listed only in
+`allow_read` supports search, duplicate checks and previews. The shipped
+settings give Downloads read access and reserve writes for `~/Documents/Nandi`.
+Use an existing unsynced local folder. Keep cloud-backed folders out of both
+lists because sync software can copy files independently of Nandi.
+
+If two folders share a name, use the full path from the list or a drive
+letter, as in "Find PDFs in G drive Downloads". Restart after adding a folder
+so Nandi recognizes its name. The examples below assume an existing writable
+folder called Nandi.
+
+| What to say | What happens |
+| --- | --- |
+| `Find recent PDFs in Downloads` | List PDFs modified in the last seven calendar days, including today. |
+| `Find files named invoice in Downloads` | Search names for invoice. |
+| `Find largest files in Downloads` | Show up to ten matches ordered by size. |
+| `Downloads mein photos dikhao` | Find images. |
+| `Find duplicates in Downloads` | Review the scope and approve a local content check for equal-size files. No duplicates are deleted. |
+| `Preview organize Downloads` | Show the proposed moves without asking for approval or changing files. |
+| `Organize Nandi by type` | Review up to ten moves into category folders. Existing destination names are skipped. |
+| `Rename receipt.pdf to May receipt.pdf in Nandi` | Keep the file extension and change the name. |
+| `Move May receipt.pdf to Receipts in Nandi` | Move a file into a single child folder, creating it if needed. |
+| `Undo file changes` | Review the reverse moves for the most recent successful batch. |
+
+### Review and recovery
+
+Confirm each change or duplicate check separately with **"yes"** or **"haan"**.
+Say **"no"** to cancel. Nandi checks permissions and file identities again.
+An interrupted batch triggers an attempt to reverse completed moves without
+overwriting other files. If recovery fails, check the reported locations.
+Undo is held in memory for the current session and expires on restart or
+after another successful batch. Undo removes folders Nandi created only
+while they remain empty. If a moved file changes or its old name is taken,
+Nandi refuses the undo.
+
+### Scope and privacy
+
+The organizer checks the top level of one approved folder at a time.
+It handles common documents, spreadsheets, presentations, images, videos,
+audio and archives with simple names. It skips hidden files, links and
+unsupported formats. Searches use names and metadata. Duplicate checks
+compare local SHA-256 digests for at most 100 same-size candidates totaling
+up to 256 MiB. A scan stops if the folder exceeds 3,000 entries or takes
+too long. No model is involved. Commands and results stay out of ordinary
+chat history and detailed audit fields. Voice replies can read names aloud.
+Use text chat when other people are nearby.
+
 ## Private document drafts
 
 Use text chat for sensitive material. In voice mode Nandi may read proposed

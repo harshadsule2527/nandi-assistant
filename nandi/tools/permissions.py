@@ -18,7 +18,7 @@ ALWAYS_CONFIRM = frozenset({MCP_CALL, CLICK_RISKY, "desktop_write", "browser_pro
                             "screen_capture", "reply_preferences", "project_change", "correct_memory",
                             "routine_change", "work_change", "check_in_change", "personal_change",
                             "personal_advice", "plan_change", "plan_advice", "document_change", "document_answer",
-                            "document_vision", "workspace_change"})
+                            "document_vision", "workspace_change", "organizer_review", "workflow_change"})
 
 
 def split_command(command: str) -> list[str]:
@@ -49,13 +49,17 @@ class Permissions:
     def _section(self, name: str) -> dict:
         return self._d.get(name, {}) or {}
 
-    def _dirs(self, key: str) -> list[Path]:
+    def configured_dirs(self, key: str) -> list[Path]:
+        """Expand configured paths without probing drives or following links."""
         raw = self._section("filesystem").get(key, []) or []
         out: list[Path] = []
         for entry in raw:
             p = Path(entry).expanduser()
             out.append(p if p.is_absolute() else (self.root / p))
-        return [p for p in out if p.exists()]
+        return out
+
+    def _dirs(self, key: str) -> list[Path]:
+        return [p for p in self.configured_dirs(key) if p.exists()]
 
     @staticmethod
     def _within(path: Path, bases: list[Path]) -> bool:
